@@ -1,0 +1,139 @@
+import http from 'node:http'
+import https from 'node:https'
+import {readFileSync, mkdirSync, writeFileSync, renameSync, existsSync} from 'node:fs'
+import {randomBytes, createHash} from 'node:crypto'
+import {join} from 'node:path'
+import {WebSocketServer} from 'ws'
+import {Server} from '@modelcontextprotocol/sdk/server/index.js'
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js'
+import {allowed, validate} from './policy.mjs'
+
+const secret = () => randomBytes(24).toString('base64url')
+const hash = s => createHash('sha256').update(s).digest('hex')
+const json = (res,data,status=200) => {
+  res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
+  res.end(JSON.stringify(data))
+}
+
+export function hub(dir, tls, now=Date.now) {
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  const file = join(dir,'devices.json')
+  let devices = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : []
+  function save(next) {
+    writeFileSync(file+'.new',JSON.stringify(next),{mode:0o600})
+    renameSync(file+'.new',file)
+    devices = next
+  }
+  const admin=secret()
+  let invite
+  const live = new Map(), grants = new Map()
+  const edge = tls ? https.createServer(tls) : http.createServer()
+  edge.on('request',(_,res)=>json(res,{},404))
+  const ws = new WebSocketServer({server:edge,path:'/device',maxPayload:12*1024*1024,perMessageDeflate:false})
+  ws.on('connection',(socket,req)=>{
+    if(req.headers.origin) return socket.terminate()
+    const deadline = setTimeout(()=>socket.terminate(),10000)
+    let id, pending
+    const peer = {socket, call(params) {
+      if(pending || live.get(id)!==peer) throw Error('设备忙或离线')
+      return new Promise(resolve=>{
+        const key = secret()
+        const timer=setTimeout(()=>socket.terminate(),90000)
+        pending={key, finish(result){ clearTimeout(timer); pending=null; resolve(result) }}
+        socket.send(JSON.stringify({key,params}))
+      })
+    }}
+    socket.on('error',()=>socket.terminate())
+    socket.on('close',()=>{
+      clearTimeout(deadline)
+      if(live.get(id)===peer) live.delete(id)
+      pending?.finish({isError:true,content:[{type:'text',text:'连接中断，执行结果未知。重新观察，勿重放。'}]})
+    })
+    socket.on('message',raw=>{
+      try {
+        const msg=JSON.parse(raw.toString())
+        if(id) {
+          if(pending && msg.key===pending.key && Array.isArray(msg.result?.content)) pending.finish(msg.result)
+          return
+        }
+        if(raw.length>512000 || typeof msg.token!=='string' || !/^[A-Za-z0-9_-]{32}$/.test(msg.token)) throw Error()
+        const tools=msg.tools.filter(t=>allowed.has(t.name)).map(({name,description,inputSchema})=>({name,description,inputSchema}))
+        if(!tools.some(t=>t.name==='run_steps')) throw Error()
+        const digest=hash(msg.token)
+        let device=devices.find(d=>d.digest===digest)
+        if(!device) {
+          if(!invite || now()>=invite.until || msg.invite!==invite.code) throw Error()
+          invite=null
+          device={id:secret(),name:String(msg.name||'Windows').slice(0,60),note:'',digest}
+          save([...devices,device])
+        }
+        if(live.has(device.id)) throw Error()
+        clearTimeout(deadline)
+        id=device.id; peer.tools=tools; live.set(id,peer)
+        socket.send(JSON.stringify({paired:id}))
+      } catch {socket.terminate()}
+    })
+  })
+  const web=http.createServer(async(req,res)=>{
+    try {
+      const host='127.0.0.1:'+web.address().port
+      if(req.headers.host!==host || (req.headers.origin && req.headers.origin!=='http://'+host)) return json(res,{},403)
+      if(req.url==='/mcp'){
+        const auth=req.headers.authorization||''
+        const id=auth.startsWith('Bearer ') && grants.get(hash(auth.slice(7)))
+        if(!id) return json(res,{},401)
+        const peer=live.get(id)
+        if(!peer) return json(res,{error:'设备离线'},503)
+        if(req.method!=='POST') return json(res,{},405)
+        const server=new Server({name:'cloudwork',version:'0.1.0'},{capabilities:{tools:{}}})
+        server.setRequestHandler(ListToolsRequestSchema,()=>({tools:peer.tools}))
+        server.setRequestHandler(CallToolRequestSchema,({params})=>{
+          if(grants.get(hash(auth.slice(7)))!==id || !peer.tools.some(t=>t.name===params.name)) throw Error('未授权')
+          const call={name:params.name,arguments:params.arguments||{}}
+          if(!validate(call)) throw Error('批次或请求大小不符合要求')
+          return peer.call(call)
+        })
+        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+        res.once('close',()=>void server.close())
+        await server.connect(transport)
+        return await transport.handleRequest(req,res)
+      }
+      if(req.url==='/' && req.method==='GET'){
+        res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`})
+        return res.end(readFileSync(new URL('./index.html',import.meta.url)))
+      }
+      if(req.method!=='POST' || req.headers['x-cloudwork']!==admin) return json(res,{},403)
+      let body=''; req.setEncoding('utf8')
+      for await(const part of req){body+=part;if(body.length>4096) return json(res,{},413)}
+      const {id,name,note}=JSON.parse(body)
+      if(req.url==='/list') return json(res,devices.map(({id,name,note})=>({id,name,note,online:live.has(id)})))
+      if(req.url==='/invite'){
+        invite={code:secret(),until:now()+300000}
+        return json(res,invite)
+      }
+      if(!devices.some(d=>d.id===id)) return json(res,{},404)
+      if(req.url==='/edit' && typeof name==='string' && name.trim() && typeof note==='string') {
+        save(devices.map(d=>d.id===id?{...d,name:name.trim().slice(0,60),note:note.slice(0,500)}:d))
+      } else if(req.url==='/grant' || req.url==='/revoke'){
+        if(req.url==='/revoke') save(devices.filter(d=>d.id!==id))
+        for(const [key,target] of grants) if(target===id) grants.delete(key)
+        if(req.url==='/grant'){
+          const token=secret(); grants.set(hash(token),id); return json(res,{token})
+        }
+        live.get(id)?.socket.terminate()
+        live.delete(id)
+      } else return json(res,{},400)
+      json(res,{ok:true})
+    } catch {if(!res.headersSent) json(res,{error:'请求失败'},400);else res.end()}
+  })
+  return {web,edge,ws,admin}
+}
+
+if(import.meta.main){
+  const {CW_CERT,CW_KEY,CW_HOME}=process.env
+  const tls=CW_CERT||CW_KEY?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
+  const {web,edge,admin}=hub(CW_HOME||'.cloudwork',tls)
+  edge.listen(7576,tls?'0.0.0.0':'127.0.0.1')
+  web.listen(7575,'127.0.0.1',()=>console.log('CloudWork http://127.0.0.1:7575/#'+admin))
+}

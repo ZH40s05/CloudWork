@@ -1,0 +1,6 @@
+{
+  "name": "cloudwork-bridge", "private": true, "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {"start":"node hub.mjs", "device":"node device.mjs", "test":"node --test test.mjs"},
+  "dependencies": {"@modelcontextprotocol/sdk":"1.32.2", "ws":"^8.18.3"}
+}

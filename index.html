@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudWork · 我的电脑</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6fa;color:#192e40;font:15px/1.6 system-ui;margin:6vh auto;padding:0 22px;max-width:850px}header,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:25px;margin:6px 0}b{color:#087762;letter-spacing:1px}article,aside{background:white;border:1px solid #dae3ea;border-radius:15px;padding:20px;margin:12px 0}article div{flex:1;min-width:175px;overflow-wrap:anywhere}small{color:#607283}button{font:inherit;cursor:pointer;border:0;background:#eaf1f5;color:#24394b;padding:8px 14px;border-radius:9px}button:hover{filter:brightness(.94)}header button,article button:first-of-type{background:#08695b;color:white}article button:last-child{color:#a43b36}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere}output:not(:empty){padding:16px;background:#fff5d7;border-radius:10px}p{margin:4px 0}
+</style>
+<b>CLOUDWORK</b><header><h1>我的电脑</h1><div><button id="refresh">刷新</button> <button id="add">＋ 添加电脑</button></div></header>
+<aside>MCP · <code id="endpoint"></code><br><small>每台电脑使用独立的 Bearer 令牌。重新签发或服务重启后旧令牌失效。</small></aside>
+<output></output><main></main><small>设备由 Cua Driver 提供操作能力 · 每批请求需在设备上确认</small>
+<script type="module">
+const el=s=>document.querySelector(s), out=el('output')
+const admin=location.hash.slice(1)||sessionStorage.getItem('admin')
+if(admin) sessionStorage.setItem('admin',admin)
+history.replaceState(null,'','/')
+el('#endpoint').textContent=location.origin+'/mcp'
+async function api(path,data={}){
+ const res=await fetch('/'+path,{method:'POST',headers:{'X-CloudWork':admin},body:JSON.stringify(data)})
+ if(!res.ok){out.textContent='请求失败，请从服务终端重新打开管理链接';throw Error(res.status)}
+ return res.json()
+}
+async function load(){
+ const list=await api('list');el('main').replaceChildren()
+ if(!list.length)el('main').textContent='暂无设备。点击添加电脑，生成一次性配对码。'
+ for(const {id,name,note,online} of list){
+  const row=document.createElement('article'), info=document.createElement('div');row.append(info)
+  for(const [tag,value] of [['strong',name],['p',note],['small',(online?'● 在线':'○ 离线')+' · '+id.slice(-8)]]){
+   const item=document.createElement(tag);item.textContent=value;info.append(item)
+  }
+  function button(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;row.append(b)}
+  button('签发令牌',async()=>{if(confirm('为 '+name+' 签发新令牌并使旧令牌失效？'))out.textContent=name+' · '+id.slice(-8)+' 的 Bearer 令牌：\n'+(await api('grant',{id})).token})
+  button('编辑',async()=>{const n=prompt('名称',name);if(!n?.trim())return;const t=prompt('备注',note);if(t!==null){await api('edit',{id,name:n,note:t});await load()}})
+  button('撤销',async()=>{if(confirm('移除 '+name+' 并断开连接？已发出的动作不能撤回。')){await api('revoke',{id});out.textContent='';await load()}})
+  el('main').append(row)
+ }
+}
+el('#add').onclick=async()=>{out.textContent='一次性配对码 · 5 分钟有效，重新生成将替换旧码\n'+(await api('invite')).code}
+el('#refresh').onclick=()=>{out.textContent='';load()}
+await load()
+</script></html>

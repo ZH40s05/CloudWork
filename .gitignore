@@ -1,0 +1,13 @@
+node_modules/
+.cloudwork/
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+.env
+.env.*
+devices.json
+devices.json.new
+device.json
+*.log
