@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+umask 077
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export CW_HOME="${CW_HOME:-$HOME/.cloudwork-server}"
+exec "$base/node" "$base/server/hub.mjs"

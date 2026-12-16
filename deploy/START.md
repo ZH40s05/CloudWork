@@ -1,31 +1,29 @@
-# CloudWork Server 0.3.0
+# CloudWork Server · Linux x64
 
-## 启动
+解压后进入 `cloudwork-server` 目录，以普通用户启动。包内已附 Node.js 24.22.3 和依赖。
 
-- Windows x64：解压后双击 `Start-Server.cmd`。
-- Linux / macOS：解压后在目录运行 `./Start-Server.command`。
-- Docker Compose：解压 Docker 包，在其目录执行 `docker compose up -d`，再执行 `docker compose exec server node server/admin.mjs`。首次构建需要拉取官方 Node 基础镜像。
+```sh
+./cloudwork-server
+```
 
-在服务器本机浏览器打开终端显示的管理地址。链接含管理密钥，重启后更换。无桌面的服务器可在管理电脑使用 `ssh -N -L 7575:127.0.0.1:7575 用户@服务器`。
+默认在本机回环地址监听。管理页和 MCP 共用 7575，设备使用 7576。终端显示的管理链接含本次启动的密钥，请妥善保管。无桌面环境可从管理电脑执行 `ssh -N -L 7575:127.0.0.1:7575 用户@服务器`，再在浏览器打开该链接。
 
-原生包端口冲突时，可设置 `CW_WEB_PORT` 和 `CW_DEVICE_PORT` 为不同的空闲端口，按启动终端显示的实际端口连接。自动发现使用标准设备端口 7576。
+## 连接 Windows 电脑
 
-## 配对
+要允许跨机连接，请使用受客户端信任、匹配服务器域名的证书。先用 Ctrl+C 停止本机测试实例，再运行：
 
-1. 默认在同一台电脑测试，Windows 客户端双击托盘图标，输入 `ws://127.0.0.1:7576/device`。
-2. 管理页选择“添加电脑”，把 5 分钟有效的一次性配对码填入客户端，按需勾选 CUA。
-3. 管理页刷新后签发统一令牌。MCP 客户端配置 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp`，请求头 `Authorization: Bearer <令牌>`，调用 `devices` 和 `select_device`。
+```sh
+CW_CERT=/path/to/fullchain.pem CW_KEY=/path/to/privkey.pem ./cloudwork-server
+```
 
-## 跨机使用
+配置 TLS 后，设备端口监听所有 IPv4 接口。仅向可信网络放行 TCP 7576。管理页和 MCP 仍只监听本机。可另设 `CW_PUBLIC_URL=wss://主机名:7576/device` 启用局域网发现。若端口冲突，用 `CW_WEB_PORT` 和 `CW_DEVICE_PORT` 指定不同的空闲端口；自动发现需要标准设备端口 7576。
 
-使用客户端信任、匹配服务器域名的 TLS 证书。运行包启动前设置 `CW_CERT` 和 `CW_KEY` 指向证书链、私钥的绝对路径。原生运行包可另设 `CW_PUBLIC_URL=wss://服务器域名:7576/device` 发布 mDNS。
+1. 在管理页点击「添加电脑」，取得 5 分钟有效的一次性配对码。
+2. 双击 Windows 客户端托盘图标，选择服务器或输入 `wss://服务器域名:7576/device`，填写配对码，按需开启桌面操作。
+3. 刷新管理页，签发统一令牌。服务端本机上的 MCP 客户端使用 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp` 和请求头 `Authorization: Bearer <令牌>`。调用 `devices` 和 `select_device` 选机。
 
-Compose 包把证书链和私钥放到 `tls` 目录中，保证容器用户 UID 1000 可读，私钥仅授权必要用户。复制 `example.env` 到 `.env`，把 `CW_DEVICE_BIND` 换成宿主的局域网或 Tailnet IPv4，执行 `docker compose up -d`。容器桥接网络请优先手动输入 WSS 地址。
+## 数据与更新
 
-设备端使用 `wss://服务器域名:7576/device`。仅对信任的网络放行 7576。管理面板及 MCP 在宿主回环 7575。
+默认数据目录为 `~/.cloudwork-server`，可用 `CW_HOME` 指定。升级时停止旧实例、备份数据，将新包解压到新目录，使用相同的用户和数据目录启动。
 
-## 数据和更新
-
-原生运行包默认将设备及令牌摘要存放在当前用户的 `.cloudwork-server` 目录，设置 `CW_HOME` 可覆盖。Compose 使用命名卷 `state`，升级时沿用相同项目目录名，保留命名卷。单套数据目录同时只运行一个实例。
-
-检查更新：Windows 使用 `.\node.exe packages/update.mjs`，Linux/macOS 使用 `./node packages/update.mjs`，Docker 使用 `docker compose exec server node packages/update.mjs`。私有仓库需已登录的 GitHub CLI 或仅当前更新进程可读的 `CW_GITHUB_TOKEN`，也可登录[发行页](https://github.com/ZH40s05/CloudWork/releases)查看。
+运行 `./node packages/update.mjs` 检查更新。私有仓库需要已登录的 GitHub CLI 或仅当前进程可读的 `CW_GITHUB_TOKEN`，也可查看[发行页](https://github.com/ZH40s05/CloudWork/releases)。

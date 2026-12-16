@@ -153,17 +153,16 @@ export function hub(dir, tls, now=Date.now) {
 
 export function settings(env){
   const {CW_HOME,CW_CERT,CW_KEY,CW_PUBLIC_URL}=env
-  const container=env.CW_CONTAINER==='1'
   if(Boolean(CW_CERT)!==Boolean(CW_KEY)) throw Error('CW_CERT 和 CW_KEY 必须同时设置')
-  if(!CW_CERT && (CW_PUBLIC_URL || (container && (env.CW_DEVICE_BIND||'127.0.0.1')!=='127.0.0.1')))
+  if(!CW_CERT && CW_PUBLIC_URL)
     throw Error('对外发布设备服务需要 CW_CERT 和 CW_KEY')
   const webPort=Number(env.CW_WEB_PORT??7575),edgePort=Number(env.CW_DEVICE_PORT??7576)
   if(![webPort,edgePort].every(n=>Number.isInteger(n)&&n>0&&n<65536)||webPort===edgePort)
     throw Error('管理端口和设备端口必须为不同的有效端口')
   if(CW_PUBLIC_URL&&edgePort!==7576) throw Error('自动发现使用标准设备端口 7576')
   const tls=CW_CERT?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
-  return {webPort,edgePort,dir:CW_HOME||'.cloudwork',tls,container,url:CW_PUBLIC_URL,
-    webHost:container?'0.0.0.0':'127.0.0.1',edgeHost:container||tls?'0.0.0.0':'127.0.0.1'}
+  return {webPort,edgePort,dir:CW_HOME||'.cloudwork',tls,url:CW_PUBLIC_URL,
+    webHost:'127.0.0.1',edgeHost:tls?'0.0.0.0':'127.0.0.1'}
 }
 
 if(import.meta.main){
@@ -175,10 +174,7 @@ if(import.meta.main){
   })
   web.listen(config.webPort,config.webHost,()=>{
     const link='http://127.0.0.1:'+config.webPort+'/#'+admin
-    if(config.container){
-      writeFileSync('/tmp/cloudwork-admin',link,{mode:0o600})
-      console.log('查看管理地址：docker compose exec server node server/admin.mjs')
-    }else console.log('管理地址（请保密）：'+link)
+    console.log('管理地址（请保密）：'+link)
   })
   function stop(){
     for(const s of ws.clients)s.terminate()

@@ -8,16 +8,15 @@
 
 | 位置 | 安装包 | 操作 |
 | --- | --- | --- |
-| 任意支持 Linux 容器的 Docker 主机 | `CloudWork-Server-*-compose.zip` | 解压后执行 `docker compose up -d`，再执行 `docker compose exec server node server/admin.mjs` 取得本机管理链接 |
-| Windows x64、Linux x64/arm64、macOS Intel/Apple Silicon | 对应平台的 `CloudWork-Server-*` 运行包 | 解压，运行 `Start-Server.cmd` 或 `./Start-Server.command`，打开终端显示的链接 |
+| Linux x64 服务器 | `CloudWork-Server-*-linux-x64.tar.gz` | 解压后进入 `cloudwork-server` 目录，执行 `./cloudwork-server` |
 | 被操作的 Windows x64 电脑 | `CloudWork-Client-*-win-x64.exe` | 安装后从开始菜单启动托盘，双击配对 |
 
-Server 选择一种部署方式即可。所有原生包自带 Node.js 24.22.3。Compose 包内含运行依赖，首次构建需要拉取官方 Node 基础镜像。服务端集中管理设备并提供 MCP，客户端在登录用户的桌面运行 [Cua Driver 0.59.3](https://github.com/trycua/cua/tree/main/libs/cua-driver) 或本地固定任务。
+服务端自带 Node.js 24.22.3，集中管理设备并提供 MCP。客户端在 Windows 登录用户的桌面运行 [Cua Driver 0.59.3](https://github.com/trycua/cua/tree/main/libs/cua-driver) 或本地固定任务。
 
 ### 第一次连接
 
-1. 按[服务端部署说明](deploy/START.md)启动 Server。默认端口仅供同机使用。跨机先配置可信 TLS 证书，并将 Compose 的设备端口绑定到目标网络地址。
-2. 打开服务器管理页，点击「添加电脑」。在 Windows 托盘双击图标，选择发现的服务或手填 `wss://服务器域名:7576/device`，输入配对码，按需勾选本次使用 CUA。两端在同机时可使用 `ws://127.0.0.1:7576/device`。
+1. 按[服务端部署说明](deploy/START.md)配置可信 TLS 证书并启动 Linux Server。管理和 MCP 入口只监听服务器本机。
+2. 打开服务器管理页，点击「添加电脑」。在 Windows 托盘双击图标，选择发现的服务或手填 `wss://服务器域名:7576/device`，输入配对码，按需勾选本次使用 CUA。
 3. 刷新管理页，签发统一令牌。在服务端本机的 MCP 客户端配置 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp` 和 `Authorization: Bearer <令牌>`。
 4. 设备端点击桌面通知或「查看待授权请求」，确认完整参数。关闭窗口或 45 秒未响应会拒绝请求。已有请求待审时拒绝新的请求。
 
@@ -34,9 +33,9 @@ Server 选择一种部署方式即可。所有原生包自带 Node.js 24.22.3。
 - `server/`：HTTP 管理页、MCP 会话、设备接入和广播。
 - `packages/protocol/`：工具策略与发现协议。`packages/client-core/`：配对、任务、驱动和设备发现。
 - `clients/windows/`：WinForms 托盘、进程通信、桌面自检与 NSIS 安装定义。
-- `deploy/`：运行包构建和部署说明。源码目录也可直接执行 `docker compose up -d --build`。
+- `deploy/`：Linux 服务端与 Windows 客户端构建脚本、部署说明。
 
-在 Linux 上准备 Python 3、npm、NSIS 3。`python3 deploy/build-server.py <下载目录>` 使用构建脚本列出的五个 [Node.js 24.22.3 官方归档](https://nodejs.org/dist/v24.22.3/)，输出 Compose 包、原生包和校验文件。
+在 Linux 上准备 Python 3、npm。下载 [Node.js 24.22.3 Linux x64](https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz)，保留原文件名，运行 `python3 deploy/build-server.py <下载目录>` 生成服务端和校验文件。Windows 客户端封装另需 NSIS 3。
 
 在 Windows 的 `clients/windows` 目录编译托盘：
 
