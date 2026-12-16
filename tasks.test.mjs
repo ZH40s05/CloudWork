@@ -16,7 +16,7 @@ function fixture(t){
     "const [mode]=process.argv.slice(2)",
     "if(mode==='wait') setTimeout(()=>{},10000)",
     "else if(mode==='large') process.stdout.write('x'.repeat(90000))",
-    "else process.stdout.write(JSON.stringify({mode,cwd:process.cwd(),secret:process.env.CW_TEST_SECRET}))",
+    "else process.stdout.write(JSON.stringify({mode,cwd:process.cwd(),appData:process.env.APPDATA,secret:process.env.CW_TEST_SECRET}))",
     "process.stderr.write('诊断')",
     "process.exitCode=mode==='fail'?17:0"
   ].join('\n'))
@@ -69,7 +69,9 @@ test('真实退出码、工作目录、固定参数、环境隔离和独立输�
   const ok=await call(provider,'build')
   assert.equal(ok.isError,false)
   assert.equal(receipt(ok).exitCode,0)
-  assert.deepEqual(JSON.parse(receipt(ok).stdout),{mode:'$(literal) & *',cwd:dir})
+  const expected={mode:'$(literal) & *',cwd:dir}
+  if(process.platform==='win32' && process.env.APPDATA) expected.appData=process.env.APPDATA
+  assert.deepEqual(JSON.parse(receipt(ok).stdout),expected)
   assert.equal(receipt(ok).stderr,'诊断')
   const failed=await call(provider,'fail')
   assert.ok(failed.isError)

@@ -1,0 +1,47 @@
+"""Build from two verified upstream archives, with npm and NSIS 3."""
+import hashlib, json, shutil, subprocess, sys, tempfile, zipfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+version = json.loads((root/'package.json').read_text())['version']
+out = root/'dist'/f'CloudWork-{version}-win-x64.exe'
+out.parent.mkdir(exist_ok=True)
+modules = ('CloudWork.cmd launcher.mjs device.mjs hub.mjs policy.mjs sessions.mjs tasks.mjs '
+           'discovery.mjs index.html desktop-check.mjs check-window.ps1 update.mjs '
+           'README.md package.json package-lock.json').split()
+
+def extract(archive, expected, dest, only=None):
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+        raise ValueError(f'Wrong SHA-256: {archive}')
+    dest.mkdir(exist_ok=True)
+    with zipfile.ZipFile(archive) as z:
+        for entry in z.infolist():
+            if entry.is_dir() or entry.filename.count('/') != 1:
+                continue
+            name = entry.filename.split('/')[1]
+            if only is None or name in only:
+                (dest/name).write_bytes(z.read(entry))
+
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    stage = base/'app'
+    stage.mkdir()
+    for name in modules:
+        shutil.copyfile(root/name, stage/name)
+    subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--no-bin-links'], cwd=stage, check=True)
+    extract(Path(sys.argv[1]),'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f',stage,{'node.exe','LICENSE'})
+    (stage/'LICENSE').rename(stage/'Node-LICENSE.txt')
+    extract(Path(sys.argv[2]),'c64087ffe9b0d6b07bc1698ab792e93c90b4bc7d884017346c79b8ddb2ac4fab',stage/'driver')
+    for name in ['driver/cua-driver.exe','driver/cua-driver-uia.exe','driver/LICENSE','driver/THIRD_PARTY_NOTICES.md','node.exe']:
+        if not (stage/name).is_file(): raise FileNotFoundError(name)
+    # Delete only files we ship; preserve user files and pairing state.
+    manifest = base/'remove.nsh'
+    with manifest.open('w', encoding='utf-8') as f:
+        for path in sorted(stage.rglob('*'),reverse=True):
+            op = 'RMDir' if path.is_dir() else 'Delete'
+            rel = str(path.relative_to(stage)).replace('/', chr(92)).replace('$','$$')
+            print(op, '"$INSTDIR'+chr(92)+rel+'"', file=f)
+    subprocess.run(['makensis','-V2',f'-DVERSION={version}',f'-DSTAGE={stage}',f'-DOUTPUT={out}',f'-DCLEANUP={manifest}',str(root/'setup.nsi')],check=True)
+digest = hashlib.sha256(out.read_bytes()).hexdigest()
+out.with_suffix('.exe.sha256').write_text(f'{digest}  {out.name}\n')
+print(out, digest)

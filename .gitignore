@@ -13,3 +13,4 @@ device.json
 *.log
 tasks.json
 client.sha256*
+dist/

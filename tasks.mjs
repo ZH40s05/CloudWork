@@ -44,7 +44,8 @@ const result=(data,isError)=>({isError,content:[{type:'text',text:JSON.stringify
 
 function run(task,{program,args,cwd,timeoutMs}){
   return new Promise(resolve=>{
-    const env=process.platform==='win32' ? {SystemRoot:process.env.SystemRoot} : {}
+    // LTspice reads its first-run preferences from the roaming profile.
+    const env=process.platform==='win32' ? {SystemRoot:process.env.SystemRoot,APPDATA:process.env.APPDATA} : {}
     let proc
     try {
       proc=spawn(program,args,{cwd,env,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']})

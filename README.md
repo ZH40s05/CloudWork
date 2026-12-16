@@ -2,9 +2,24 @@
 
 在 MCP 客户端里选一台已配对的电脑，运行它提供的项目任务，或通过 [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 观察和操作窗口。服务端负责设备目录、会话选机和请求转发。
 
-当前为单用户源码版。管理页和 MCP 客户端运行在服务端本机，设备通过 WSS 主动连接。Windows 安装包和 USB 重定向仍在规划中。
+## Windows x64 试装
 
-## 启动
+从[私有发行页](https://github.com/ZH40s05/CloudWork/releases)下载安装器，核对 SHA-256 后在普通用户桌面启动。安装到 `%LOCALAPPDATA%\Programs\CloudWork`，已包含 Node.js 24.22.3、Cua Driver 0.59.3 和运行依赖。安装器尚未签名。
+
+在开始菜单打开 CloudWork：
+
+1. **桌面自检**：程序建立临时文本框，通过 `run_steps` 定向写入随机字符串，由窗口独立读回并退出。请等到控制台显示“通过”。
+2. **本机试用**：自动配对到本机回环服务并打开管理页。保持控制台运行，签发统一令牌，将 `http://127.0.0.1:7575/mcp` 配为 Streamable HTTP，认证头为 `Authorization: Bearer <令牌>`。每次请求需在设备控制台输入 `yes`。
+3. **跨机试用**：服务器选 5，按下文配置 TLS；Windows 设备选 3 开启桌面或选 4 仅启用项目任务。管理页和 MCP 端点均在服务端本机。
+4. **检查更新**：选 6，读取 GitHub 最新正式发行。私有仓库需要已登录的 GitHub CLI 或仅当前进程可用的只读 `CW_GITHUB_TOKEN`。也可使用浏览器登录后查看发行页。升级前先退出 CloudWork。
+
+数据位于 `%LOCALAPPDATA%\CloudWork\data`，本机试用使用 `local-hub` 和 `local-device`，独立运行使用 `hub` 和 `device`。任务定义放入对应设备目录。撤销后重新配对时先退出设备端，移走对应目录的 `device.json`。通过 Windows 设置卸载程序会保留上述数据。
+
+### 维护者构建
+
+在 Linux 上准备 Python 3、npm 和 NSIS 3，将 [Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 作为两个参数传给 `python3 build.py`。构建脚本核对摘要，在临时目录按锁文件安装依赖，输出安装器和校验文件到 `dist/`。
+
+## 源码启动
 
 服务端与设备端均需 Node.js 24.2+。在两端分别运行 `npm ci --ignore-scripts`，将 `CW_HOME` 指向各自用户的私有数据目录（开发默认值 `.cloudwork`）。配对凭据、任务配置和 TLS 私钥应保存在仓库外。
 
@@ -46,7 +61,7 @@
 }
 ```
 
-客户端调用 `project_task` 时只传 `{"task":"status"}`。程序和工作目录使用绝对路径，参数固定。任务以设备用户身份运行，限用于可信项目；环境变量精简为 Windows 的 `SystemRoot` 或空集合。返回退出码、信号、耗时超限标记以及分开的标准输出和错误流，每路最多 32 KiB。默认超时 30 秒，上限 60 秒，超时终止直接子进程。
+客户端调用 `project_task` 时只传 `{"task":"status"}`。程序和工作目录使用绝对路径，参数固定。任务以设备用户身份运行，限用于可信项目；环境变量精简为 Windows 的 `SystemRoot`、`APPDATA` 或其他系统的空集合。返回退出码、信号、耗时超限标记以及分开的标准输出和错误流，每路最多 32 KiB。默认超时 30 秒，上限 60 秒，超时终止直接子进程。
 
 ### 窗口操作
 
@@ -58,6 +73,13 @@
 
 - 设备显示「仅配对」：检查本机任务配置或启动参数 `--cua`。
 - 连接中断或 90 秒未收到回执：先在设备上确认执行结果。已发出的动作可能仍在执行，桥接层不会自动重放。
-- `npm test` 需要 OpenSSL 3。自动测试覆盖模拟发现、回环 WSS、MCP 会话、任务回执和模拟驱动。真实 Windows、跨机网络、意外焦点变化及 Token 开销待实测。
+- 驱动报告 `running in Windows Session 0`：在已登录用户的桌面终端启动带 `--cua` 的设备端。SSH 连接可用于项目任务。
+- `npm test` 需要 OpenSSL 3。自动测试覆盖模拟发现、回环 WSS、MCP 会话、任务回执和模拟驱动。
+
+### Windows VM 验收（2026-12-17，`4beb9d0`）
+
+Windows 上使用 Node.js 24.14.1，11 项测试通过。另用临时证书通过 Tailnet 的指定地址建立 WSS 连接，经统一 MCP 选机后执行固定任务 `node --version`，返回 `v24.14.1`、退出码 0。撤销后设备清单为空。
+
+交互桌面内，CloudWork 通过 stdio 连接 Cua Driver 0.59.3，读取到 `list_apps`、`list_windows`、`get_window_state` 和 `run_steps`。0.1.0 试装时，已通过 `run_steps` 向自检窗口定向写入随机值并由窗口独立读回。跨机桌面批次、焦点干扰、自动发现及 Token 开销待实测。
 
 上游：[trycua/cua](https://github.com/trycua/cua) · [MCP 接口](https://github.com/trycua/cua/blob/main/libs/cua-driver/docs/mcp-protocol-and-skills.md) · [历史独立驱动验证基线 0.59.3](https://github.com/trycua/cua/tree/6c4c7f9142908546eec47428e0b6878ab5a61667/libs/cua-driver)。
