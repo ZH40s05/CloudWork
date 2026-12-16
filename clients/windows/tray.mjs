@@ -65,6 +65,11 @@ export function controller(root,send,{deadline=45000}={}){
         const url=saved();send({type:'servers',url,urls:url?[url]:await discover()});break
       }
       case 'connect':return connect(m)
+      case 'reconnect':{
+        const url=saved()
+        if(!url) throw Error('请先配对服务器')
+        return connect({url,cua:m.cua})
+      }
       case 'decision':answer(m.id,m.allow);break
       case 'pause':
         if(session?.state==='online'){session.state='paused';if(session.pending)answer(session.pending.id,false);status()}

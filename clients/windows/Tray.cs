@@ -116,7 +116,9 @@ sealed class Tray : ApplicationContext {
         pipe=new StreamWriter(worker.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};
         worker.BeginOutputReadLine();worker.BeginErrorReadLine();
         icon.Visible=true;
-        if(Environment.GetCommandLineArgs().Length==1) Tell("双击配对服务器，右键可暂停、断开或检查更新。");
+        var args=Environment.GetCommandLineArgs();
+        if(args.Length==2 && args[1]=="--connect-cua") Send(new {action="reconnect",cua=true});
+        else if(args.Length==1) Tell("双击配对服务器，右键可暂停、断开或检查更新。");
     }
     void Receive(string line) {
         var m=json.Deserialize<Dictionary<string,object>>(line);

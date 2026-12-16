@@ -1,4 +1,5 @@
 import metadata from '../package.json' with {type:'json'}
+import {isIPv4} from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
 import {readFileSync, mkdirSync, writeFileSync, renameSync, existsSync} from 'node:fs'
@@ -154,7 +155,9 @@ export function hub(dir, tls, now=Date.now) {
 export function settings(env){
   const {CW_HOME,CW_CERT,CW_KEY,CW_PUBLIC_URL}=env
   if(Boolean(CW_CERT)!==Boolean(CW_KEY)) throw Error('CW_CERT 和 CW_KEY 必须同时设置')
-  if(!CW_CERT && CW_PUBLIC_URL)
+  const edgeHost=env.CW_DEVICE_BIND??(CW_CERT?'0.0.0.0':'127.0.0.1')
+  if(!isIPv4(edgeHost)) throw Error('CW_DEVICE_BIND 必须是本机 IPv4 地址')
+  if(!CW_CERT && (CW_PUBLIC_URL || edgeHost!=='127.0.0.1'))
     throw Error('对外发布设备服务需要 CW_CERT 和 CW_KEY')
   const webPort=Number(env.CW_WEB_PORT??7575),edgePort=Number(env.CW_DEVICE_PORT??7576)
   if(![webPort,edgePort].every(n=>Number.isInteger(n)&&n>0&&n<65536)||webPort===edgePort)
@@ -162,7 +165,7 @@ export function settings(env){
   if(CW_PUBLIC_URL&&edgePort!==7576) throw Error('自动发现使用标准设备端口 7576')
   const tls=CW_CERT?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
   return {webPort,edgePort,dir:CW_HOME||'.cloudwork',tls,url:CW_PUBLIC_URL,
-    webHost:'127.0.0.1',edgeHost:tls?'0.0.0.0':'127.0.0.1'}
+    webHost:'127.0.0.1',edgeHost}
 }
 
 if(import.meta.main){
@@ -174,7 +177,13 @@ if(import.meta.main){
   })
   web.listen(config.webPort,config.webHost,()=>{
     const link='http://127.0.0.1:'+config.webPort+'/#'+admin
-    console.log('管理地址（请保密）：'+link)
+    const file=process.env.CW_ADMIN_FILE
+    if(file){
+      const tmp=file+'.'+secret()
+      writeFileSync(tmp,link+'\n',{mode:0o600,flag:'wx'})
+      renameSync(tmp,file)
+      console.log('管理地址已保存至 '+file)
+    }else console.log('管理地址（请保密）：'+link)
   })
   function stop(){
     for(const s of ws.clients)s.terminate()

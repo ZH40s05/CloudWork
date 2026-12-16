@@ -5,6 +5,9 @@ import {settings} from './server/hub.mjs'
 
 test('原生服务默认回环；公开设备入口必须有完整 TLS 配置',()=>{
   const s=settings({})
+  assert.throws(()=>settings({CW_DEVICE_BIND:'0.0.0.0'}),/需要/)
+  assert.throws(()=>settings({CW_DEVICE_BIND:'localhost'}),/IPv4/)
+  assert.equal(settings({CW_DEVICE_BIND:'100.64.0.1',CW_CERT:'package.json',CW_KEY:'package.json'}).edgeHost,'100.64.0.1')
   assert.equal(s.webHost,'127.0.0.1');assert.equal(s.edgeHost,'127.0.0.1')
   assert.throws(()=>settings({CW_CERT:'a'}),/CW_KEY/)
   assert.throws(()=>settings({CW_KEY:'a'}),/CW_CERT/)

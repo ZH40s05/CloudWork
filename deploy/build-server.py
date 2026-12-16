@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
         (base/name).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(root/name, base/name)
     shutil.copyfile(root/'deploy/START.md',base/'START.md')
+    shutil.copyfile(root/'deploy/cloudwork.service',base/'cloudwork.service')
     subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-bin-links','--no-audit','--no-fund'],cwd=base,check=True)
     (base/'package-lock.json').unlink()
     (base/'package.json').write_text(json.dumps(dict(name='cloudwork-server',version=version,type='module')))

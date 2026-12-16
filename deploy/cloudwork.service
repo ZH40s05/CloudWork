@@ -1,0 +1,23 @@
+[Unit]
+Description=CloudWork Server
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/cloudwork/current/cloudwork-server
+WorkingDirectory=%h/.local/opt/cloudwork/current
+Environment=CW_HOME=%h/.cloudwork-server
+Environment=CW_CERT=%h/.config/cloudwork/server.pem
+Environment=CW_KEY=%h/.config/cloudwork/server.key
+EnvironmentFile=%h/.config/cloudwork/server.env
+RuntimeDirectory=cloudwork
+RuntimeDirectoryMode=0700
+Environment=CW_ADMIN_FILE=%t/cloudwork/admin.url
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

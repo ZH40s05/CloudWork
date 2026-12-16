@@ -16,7 +16,13 @@
 CW_CERT=/path/to/fullchain.pem CW_KEY=/path/to/privkey.pem ./cloudwork-server
 ```
 
-配置 TLS 后，设备端口监听所有 IPv4 接口。仅向可信网络放行 TCP 7576。管理页和 MCP 仍只监听本机。可另设 `CW_PUBLIC_URL=wss://主机名:7576/device` 启用局域网发现。若端口冲突，用 `CW_WEB_PORT` 和 `CW_DEVICE_PORT` 指定不同的空闲端口；自动发现需要标准设备端口 7576。
+配置 TLS 后用 `CW_DEVICE_BIND` 指定本机的 Tailnet IPv4；未设置时设备端口监听所有 IPv4 接口。仅向可信网络放行 TCP 7576。管理页和 MCP 仍只监听本机。可另设 `CW_PUBLIC_URL=wss://主机名:7576/device` 启用局域网发现。若端口冲突，用 `CW_WEB_PORT` 和 `CW_DEVICE_PORT` 指定不同的空闲端口；自动发现需要标准设备端口 7576。
+
+使用自签名证书时，核对 SHA-256 后，将公开证书放在 Windows 的 `%LOCALAPPDATA%\CloudWork\data\device\server.pem`。该证书仅供此设备的 WSS 连接使用，仍校验主机名和有效期。切换到其他信任链前移走该文件。私钥只保存在服务器上。
+
+### 用户服务
+
+可选：将程序目录链接为 `~/.local/opt/cloudwork/current`，在 `~/.config/cloudwork` 中保存 `server.pem`、`server.key` 和 `server.env`（写入 `CW_DEVICE_BIND=本机的Tailnet地址`）。配置目录权限 700、私钥 600。将包内 `cloudwork.service` 放入 `~/.config/systemd/user/`，执行 `systemctl --user daemon-reload && systemctl --user enable --now cloudwork`。使用 `loginctl show-user "$USER" -p Linger` 确认是否支持注销后运行。管理地址保存在 `$XDG_RUNTIME_DIR/cloudwork/admin.url`，随服务重启更新。
 
 1. 在管理页点击「添加电脑」，取得 5 分钟有效的一次性配对码。
 2. 双击 Windows 客户端托盘图标，选择服务器或输入 `wss://服务器域名:7576/device`，填写配对码，按需开启桌面操作。

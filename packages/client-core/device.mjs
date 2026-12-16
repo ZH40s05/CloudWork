@@ -83,10 +83,12 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
   if(!ui) console.log('服务器：',address.href)
   const invite=saved?undefined:(pairCode??(await rl.question('核对地址后输入一次性配对码：')).trim())
+  const cert=join(dir,'server.pem')
+  const ca=address.protocol==='wss:' && existsSync(cert)?readFileSync(cert):undefined
   const driver=cua?await connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp']})):null
   const device=combine(tasks,driver)
   if(!ui) console.log('本次提供：',device.tools.map(t=>t.name).join(', ')||'仅配对')
-  const socket=new WebSocket(address,{maxPayload:65536,handshakeTimeout:10000})
+  const socket=new WebSocket(address,{ca,maxPayload:65536,handshakeTimeout:10000})
   let paired=false
   socket.on('error',e=>console.error(e.message))
   const stop=()=>socket.terminate()
