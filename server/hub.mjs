@@ -1,3 +1,4 @@
+import metadata from '../package.json' with {type:'json'}
 import http from 'node:http'
 import https from 'node:https'
 import {readFileSync, mkdirSync, writeFileSync, renameSync, existsSync} from 'node:fs'
@@ -7,9 +8,9 @@ import {WebSocketServer} from 'ws'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js'
-import {allowed, channel, validate} from './policy.mjs'
+import {allowed, channel, validate} from '../packages/protocol/policy.mjs'
 import {sessionRouter} from './sessions.mjs'
-import {advertise} from './discovery.mjs'
+import {advertise} from './advertise.mjs'
 
 const secret = () => randomBytes(24).toString('base64url')
 const hash = s => createHash('sha256').update(s).digest('hex')
@@ -98,7 +99,7 @@ export function hub(dir, tls, now=Date.now) {
         const peer=live.get(id)
         if(!peer) return json(res,{error:'设备离线'},503)
         if(req.method!=='POST') return json(res,{},405)
-        const server=new Server({name:'cloudwork',version:'0.1.0'},{capabilities:{tools:{}}})
+        const server=new Server({name:'cloudwork',version:metadata.version},{capabilities:{tools:{}}})
         server.setRequestHandler(ListToolsRequestSchema,()=>({tools:peer.tools}))
         server.setRequestHandler(CallToolRequestSchema,({params})=>{
           if(grants.get(hash(auth.slice(7)))!==id || !peer.tools.some(t=>t.name===params.name)) throw Error('未授权')
@@ -150,14 +151,38 @@ export function hub(dir, tls, now=Date.now) {
   return {web,edge,ws,admin}
 }
 
+export function settings(env){
+  const {CW_HOME,CW_CERT,CW_KEY,CW_PUBLIC_URL}=env
+  const container=env.CW_CONTAINER==='1'
+  if(Boolean(CW_CERT)!==Boolean(CW_KEY)) throw Error('CW_CERT 和 CW_KEY 必须同时设置')
+  if(!CW_CERT && (CW_PUBLIC_URL || (container && (env.CW_DEVICE_BIND||'127.0.0.1')!=='127.0.0.1')))
+    throw Error('对外发布设备服务需要 CW_CERT 和 CW_KEY')
+  const webPort=Number(env.CW_WEB_PORT??7575),edgePort=Number(env.CW_DEVICE_PORT??7576)
+  if(![webPort,edgePort].every(n=>Number.isInteger(n)&&n>0&&n<65536)||webPort===edgePort)
+    throw Error('管理端口和设备端口必须为不同的有效端口')
+  if(CW_PUBLIC_URL&&edgePort!==7576) throw Error('自动发现使用标准设备端口 7576')
+  const tls=CW_CERT?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
+  return {webPort,edgePort,dir:CW_HOME||'.cloudwork',tls,container,url:CW_PUBLIC_URL,
+    webHost:container?'0.0.0.0':'127.0.0.1',edgeHost:container||tls?'0.0.0.0':'127.0.0.1'}
+}
+
 if(import.meta.main){
-  const {CW_CERT,CW_KEY,CW_HOME}=process.env
-  const tls=CW_CERT||CW_KEY?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
-  const {web,edge,admin}=hub(CW_HOME||'.cloudwork',tls)
-  const url=process.env.CW_PUBLIC_URL
-  if(url && !tls) throw Error('发布设备地址需要 CW_CERT 和 CW_KEY')
-  edge.listen(7576,tls?'0.0.0.0':'127.0.0.1',()=>{
-    if(url) edge.on('close',advertise(url))
+  const config=settings(process.env)
+  const {web,edge,admin,ws}=hub(config.dir,config.tls)
+  edge.listen(config.edgePort,config.edgeHost,()=>{
+    if(config.url) edge.on('close',advertise(config.url))
+    console.log('CloudWork Server · 设备通道 '+(config.tls?'WSS':'WS（本机）')+' :'+config.edgePort)
   })
-  web.listen(7575,'127.0.0.1',()=>console.log('CloudWork http://127.0.0.1:7575/#'+admin))
+  web.listen(config.webPort,config.webHost,()=>{
+    const link='http://127.0.0.1:'+config.webPort+'/#'+admin
+    if(config.container){
+      writeFileSync('/tmp/cloudwork-admin',link,{mode:0o600})
+      console.log('查看管理地址：docker compose exec server node server/admin.mjs')
+    }else console.log('管理地址（请保密）：'+link)
+  })
+  function stop(){
+    for(const s of ws.clients)s.terminate()
+    ws.close();edge.close();web.close();web.closeAllConnections()
+  }
+  process.once('SIGINT',stop);process.once('SIGTERM',stop)
 }

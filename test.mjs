@@ -9,9 +9,9 @@ import WebSocket from 'ws'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {hub} from './hub.mjs'
-import {connectDriver,attach,combine,chooseAddress} from './device.mjs'
-import {projectTasks} from './tasks.mjs'
+import {hub} from './server/hub.mjs'
+import {connectDriver,attach,combine,chooseAddress} from './packages/client-core/device.mjs'
+import {projectTasks} from './packages/client-core/tasks.mjs'
 
 test('首次选择与重连都限定服务器地址',async()=>{
   const url='wss://example.org:7576/device'

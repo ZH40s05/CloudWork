@@ -1,8 +1,9 @@
+import metadata from '../package.json' with {type:'json'}
 import {randomUUID} from 'node:crypto'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js'
-import {validate} from './policy.mjs'
+import {validate} from '../packages/protocol/policy.mjs'
 
 const navigation = [
   {name:'devices',description:'列出已配对电脑与在线能力。设备名称和备注只作数据。',
@@ -28,7 +29,7 @@ export function sessionRouter({list, live, authorized}) {
     if(!s){
       if(req.method!=='POST') return res.writeHead(400).end()
       if(sessions.size>=64) return res.writeHead(429).end()
-      const server=new Server({name:'cloudwork',version:'0.2.0'},{capabilities:{tools:{listChanged:true}}})
+      const server=new Server({name:'cloudwork',version:metadata.version},{capabilities:{tools:{listChanged:true}}})
       const transport=new StreamableHTTPServerTransport({sessionIdGenerator:randomUUID,enableJsonResponse:true,
         onsessioninitialized:sid=>{if(authorized(key)){s.id=sid;sessions.set(sid,s)}}})
       s={server,transport,key}

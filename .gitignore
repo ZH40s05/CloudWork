@@ -15,3 +15,5 @@ tasks.json
 client.sha256*
 dist/
 CloudWork.exe
+tls/
+.cloudwork-server/

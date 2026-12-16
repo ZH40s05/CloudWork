@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!server/
+!server/*.mjs
+!server/index.html
+!packages/
+!packages/protocol/
+!packages/protocol/*.mjs
+!packages/update.mjs

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {advertise, discover} from './discovery.mjs'
+import {advertise} from './server/advertise.mjs'
+import {discover} from './packages/client-core/discovery.mjs'
 
 function mock(services = []) {
   const calls = []

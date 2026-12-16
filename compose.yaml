@@ -1,0 +1,29 @@
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:rw,nosuid,noexec,size=8m,mode=1777"]
+    environment:
+      CW_CONTAINER: "1"
+      CW_HOME: /data
+      CW_DEVICE_BIND: ${CW_DEVICE_BIND:-127.0.0.1}
+      CW_CERT: ${CW_CERT:-}
+      CW_KEY: ${CW_KEY:-}
+    ports:
+      - "127.0.0.1:7575:7575"
+      - "${CW_DEVICE_BIND:-127.0.0.1}:7576:7576"
+    volumes:
+      - state:/data
+      - ./tls:/tls:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7575/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+volumes:
+  state:

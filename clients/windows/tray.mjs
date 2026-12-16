@@ -1,16 +1,14 @@
-import {once} from 'node:events'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
 import {join} from 'node:path'
-import {existsSync, readFileSync} from 'node:fs'
-import {hub} from './hub.mjs'
-import {startDevice} from './device.mjs'
-import {discover} from './discovery.mjs'
-import {latest,newer} from './update.mjs'
+import {existsSync, readFileSync, rmSync} from 'node:fs'
+import {startDevice} from '../../packages/client-core/device.mjs'
+import {discover} from '../../packages/client-core/discovery.mjs'
+import {latest,newer} from '../../packages/update.mjs'
 
 // Only the parent tray process owns these two anonymous pipes.
-export function controller(root,send,{webPort=7575,edgePort=7576,deadline=45000}={}){
-  let service, session, closing=false
+export function controller(root,send,{deadline=45000}={}){
+  let session, closing=false
   const saved=()=>{
     const file=join(root,'device','device.json')
     return existsSync(file)?JSON.parse(readFileSync(file,'utf8')).url:''
@@ -27,35 +25,12 @@ export function controller(root,send,{webPort=7575,edgePort=7576,deadline=45000}
     if(session?.pending) answer(session.pending.id,false)
     const old=session;session=null;old?.socket?.terminate();status()
   }
-  function closeHub(h){
-    if(!h) return
-    for(const socket of h.ws.clients) socket.terminate()
-    h.ws.close();h.edge.close();h.web.close();h.web.closeAllConnections()
-  }
-  async function panel(){
-    if(!service){
-      const h=hub(join(root,'local-hub'))
-      try {
-        h.edge.listen(edgePort,'127.0.0.1');await once(h.edge,'listening')
-        h.web.listen(webPort,'127.0.0.1');await once(h.web,'listening')
-        service=h
-      }catch(e){closeHub(h);throw e}
-    }
-    return 'http://127.0.0.1:'+service.web.address().port
-  }
-  async function connect({local,cua,url,invite}){
+  async function connect({cua,url,invite}){
     if(session) throw Error('请先断开当前设备')
     const s={state:'connecting',address:''};session=s;status()
     try {
-      const base=local?await panel():null
-      const manual=local?'ws://127.0.0.1:'+service.edge.address().port+'/device':url?.trim()
-      if(!manual || (!local&&!saved()&&!invite?.trim())) throw Error('请填写地址和配对码')
-      const localInvite=async()=>{
-        if(!local) return invite.trim()
-        const res=await fetch(base+'/invite',{method:'POST',headers:{'X-CloudWork':service.admin},body:'{}',redirect:'error'})
-        if(!res.ok) throw Error('本机配对失败')
-        return (await res.json()).code
-      }
+      const manual=url?.trim()
+      if(!manual || (!saved()&&!invite?.trim())) throw Error('请填写地址和配对码')
       const ui={
         paired(address){
           if(session!==s) return
@@ -75,18 +50,21 @@ export function controller(root,send,{webPort=7575,edgePort=7576,deadline=45000}
           })
         }
       }
-      s.socket=await startDevice({dir:join(root,local?'local-device':'device'),manual,cua:cua===true,localInvite,ui})
+      s.socket=await startDevice({dir:join(root,'device'),manual,cua:cua===true,pairCode:invite?.trim(),ui})
       if(session!==s) s.socket.terminate()
     }catch(e){if(session===s) disconnect();throw e}
   }
   async function command(m){
     if(closing)return
     switch(m.action){
+      case 'forget':
+        if(session) throw Error('请先断开设备')
+        rmSync(join(root,'device','device.json'),{force:true})
+        send({type:'forgot'});break
       case 'discover': {
         const url=saved();send({type:'servers',url,urls:url?[url]:await discover()});break
       }
       case 'connect':return connect(m)
-      case 'panel':send({type:'panel',url:(await panel())+'/#'+service.admin});break
       case 'decision':answer(m.id,m.allow);break
       case 'pause':
         if(session?.state==='online'){session.state='paused';if(session.pending)answer(session.pending.id,false);status()}
@@ -99,14 +77,14 @@ export function controller(root,send,{webPort=7575,edgePort=7576,deadline=45000}
         catch{text='暂时无法查询私有仓库。请登录 GitHub CLI，或到发行页手动查看。'}
         send({type:'update',text});break
       }
-      case 'quit':closing=true;disconnect();closeHub(service);break
+      case 'quit':closing=true;disconnect();break
     }
   }
   return {command,status}
 }
 
 if(import.meta.main){
-  process.env.CW_DRIVER=join(import.meta.dirname,'driver','cua-driver.exe')
+  process.env.CW_DRIVER=join(import.meta.dirname,'..','..','driver','cua-driver.exe')
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
   const ctl=controller(join(process.env.LOCALAPPDATA,'CloudWork','data'),send)
   const input=createInterface({input:process.stdin,crlfDelay:Infinity})
@@ -121,6 +99,6 @@ if(import.meta.main){
       }
       await ctl.command(msg);if(msg.action==='quit')break
     }
-    catch(e){send({type:'error',text:e.code==='EADDRINUSE'?'本机端口已占用，请关闭旧版控制台。':e.message})}
+    catch(e){send({type:'error',text:e.message})}
   }
 }

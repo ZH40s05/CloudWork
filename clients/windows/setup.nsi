@@ -1,7 +1,7 @@
 Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
-Name "CloudWork ${VERSION}"
+Name "CloudWork Client ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\CloudWork"
 SetCompressor /SOLID lzma
@@ -19,10 +19,28 @@ Section
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /r "${STAGE}/*"
+  ; Only obsolete 0.2.0 program files. Pairing and server data live outside the program directory.
+  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\CloudWork" 0 clean_done
+  IfFileExists "$INSTDIR\launcher.mjs" 0 clean_done
+    Delete "$INSTDIR\hub.mjs"
+    Delete "$INSTDIR\sessions.mjs"
+    Delete "$INSTDIR\launcher.mjs"
+    Delete "$INSTDIR\index.html"
+    Delete "$INSTDIR\CloudWork.cmd"
+    Delete "$INSTDIR\tray.mjs"
+    Delete "$INSTDIR\update.mjs"
+    Delete "$INSTDIR\desktop-check.mjs"
+    Delete "$INSTDIR\device.mjs"
+    Delete "$INSTDIR\policy.mjs"
+    Delete "$INSTDIR\tasks.mjs"
+    Delete "$INSTDIR\discovery.mjs"
+    Delete "$INSTDIR\check-window.ps1"
+    Delete "$INSTDIR\README.md"
+  clean_done:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   StrCmp $INSTDIR "$LOCALAPPDATA\Programs\CloudWork" 0 done
   CreateShortcut "$SMPROGRAMS\CloudWork.lnk" "$INSTDIR\CloudWork.exe"
-  WriteRegStr HKCU "${Entry}" "DisplayName" "CloudWork"
+  WriteRegStr HKCU "${Entry}" "DisplayName" "CloudWork Client"
   WriteRegStr HKCU "${Entry}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${Entry}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${Entry}" "DisplayIcon" "$INSTDIR\CloudWork.exe"

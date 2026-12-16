@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {projectTasks} from './tasks.mjs'
+import {projectTasks} from './packages/client-core/tasks.mjs'
 
 function fixture(t){
   const dir=mkdtempSync(join(realpathSync(tmpdir()),'cloudwork-tasks-'))

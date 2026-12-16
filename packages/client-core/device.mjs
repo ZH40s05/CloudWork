@@ -1,3 +1,4 @@
+import metadata from '../../package.json' with {type:'json'}
 import {randomBytes} from 'node:crypto'
 import {hostname} from 'node:os'
 import {join} from 'node:path'
@@ -6,12 +7,12 @@ import {createInterface} from 'node:readline/promises'
 import WebSocket from 'ws'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
-import {allowed, validate, channel} from './policy.mjs'
+import {allowed, validate, channel} from '../protocol/policy.mjs'
 import {discover} from './discovery.mjs'
 import {projectTasks} from './tasks.mjs'
 
 export async function connectDriver(transport) {
-  const client=new Client({name:'cloudwork-device',version:'0.1.0'})
+  const client=new Client({name:'cloudwork-device',version:metadata.version})
   try {
     await client.connect(transport)
     const tools=[]
@@ -71,7 +72,7 @@ export async function chooseAddress(saved,manual,ask,search=discover){
   return address
 }
 
-export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,localInvite,ui}={}){
+export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,pairCode,ui}={}){
   if(!ui && !process.stdin.isTTY) throw Error('需要本机交互确认')
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
@@ -81,7 +82,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const rl=ui?null:createInterface({input:process.stdin,output:process.stdout})
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
   if(!ui) console.log('服务器：',address.href)
-  const invite=saved?undefined:(localInvite?await localInvite():(await rl.question('核对地址后输入一次性配对码：')).trim())
+  const invite=saved?undefined:(pairCode??(await rl.question('核对地址后输入一次性配对码：')).trim())
   const driver=cua?await connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp']})):null
   const device=combine(tasks,driver)
   if(!ui) console.log('本次提供：',device.tools.map(t=>t.name).join(', ')||'仅配对')

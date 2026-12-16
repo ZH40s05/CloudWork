@@ -2,13 +2,14 @@
 import hashlib, json, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
-root = Path(__file__).resolve().parent
+root = Path(__file__).resolve().parents[1]
 version = json.loads((root/'package.json').read_text())['version']
-out = root/'dist'/f'CloudWork-{version}-win-x64.exe'
+out = root/'dist'/f'CloudWork-Client-{version}-win-x64.exe'
 out.parent.mkdir(exist_ok=True)
-modules = ('CloudWork.cmd launcher.mjs device.mjs hub.mjs policy.mjs sessions.mjs tasks.mjs '
-           'discovery.mjs index.html desktop-check.mjs check-window.ps1 update.mjs '
-           'tray.mjs README.md package.json package-lock.json').split()
+modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windows/desktop-check.mjs '
+           'clients/windows/check-window.ps1 packages/client-core/device.mjs packages/client-core/tasks.mjs '
+           'packages/protocol/policy.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
+           'package.json package-lock.json').split()
 
 def extract(archive, expected, dest, only=None):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
@@ -28,8 +29,11 @@ with tempfile.TemporaryDirectory() as tmp:
     stage.mkdir()
     shutil.copyfile(sys.argv[3], stage/'CloudWork.exe')
     for name in modules:
+        (stage/name).parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root/name, stage/name)
     subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--no-bin-links'], cwd=stage, check=True)
+    (stage/'package.json').write_text(json.dumps({'name':'cloudwork-client','version':version,'type':'module'}))
+    (stage/'package-lock.json').unlink()
     extract(Path(sys.argv[1]),'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f',stage,{'node.exe','LICENSE'})
     (stage/'LICENSE').rename(stage/'Node-LICENSE.txt')
     extract(Path(sys.argv[2]),'c64087ffe9b0d6b07bc1698ab792e93c90b4bc7d884017346c79b8ddb2ac4fab',stage/'driver')
@@ -42,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
             op = 'RMDir' if path.is_dir() else 'Delete'
             rel = str(path.relative_to(stage)).replace('/', chr(92)).replace('$','$$')
             print(op, '"$INSTDIR'+chr(92)+rel+'"', file=f)
-    subprocess.run(['makensis','-V2',f'-DVERSION={version}',f'-DSTAGE={stage}',f'-DOUTPUT={out}',f'-DCLEANUP={manifest}',str(root/'setup.nsi')],check=True)
+    subprocess.run(['makensis','-V2',f'-DVERSION={version}',f'-DSTAGE={stage}',f'-DOUTPUT={out}',f'-DCLEANUP={manifest}',str(root/'clients/windows/setup.nsi')],check=True)
 digest = hashlib.sha256(out.read_bytes()).hexdigest()
 out.with_suffix('.exe.sha256').write_text(f'{digest}  {out.name}\n')
 print(out, digest)

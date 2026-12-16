@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs'
 const repo='ZH40s05/CloudWork'
 const page='https://github.com/'+repo+'/releases'
 const endpoint='/repos/'+repo+'/releases/latest'
-const current=JSON.parse(readFileSync(new URL('./package.json',import.meta.url))).version
+const current=JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version
 const version=v=>{
   if(typeof v!=='string'||!/^v?\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)) throw Error('无效发行版本')
   return v.replace(/^v/,'').split('.').map(Number)

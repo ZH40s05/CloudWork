@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {latest,newer} from './update.mjs'
-import {checkBatch} from './desktop-check.mjs'
-import {validate} from './policy.mjs'
+import {latest,newer} from './packages/update.mjs'
+import {checkBatch} from './clients/windows/desktop-check.mjs'
+import {validate} from './packages/protocol/policy.mjs'
 
 test('按数字比较稳定版本，拒绝非版本标签',()=>{
   assert.equal(newer('v0.10.1','0.9.9'),true)

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
-import {connectDriver,combine} from './device.mjs'
+import {connectDriver,combine} from '../../packages/client-core/device.mjs'
 
 export function checkBatch(pid,window_id,value){
   if(![pid,window_id].every(n=>Number.isSafeInteger(n)&&n>0)||!/^CW-[0-9a-f]{20}$/.test(value)) throw Error('无效的测试目标')

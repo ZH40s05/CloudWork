@@ -3,7 +3,7 @@
 <style>
 *{box-sizing:border-box}body{background:#f3f6fa;color:#192e40;font:15px/1.6 system-ui;margin:6vh auto;padding:0 22px;max-width:850px}header,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:25px;margin:6px 0}b{color:#087762;letter-spacing:1px}article,aside{background:white;border:1px solid #dae3ea;border-radius:15px;padding:20px;margin:12px 0}article div{flex:1;min-width:175px;overflow-wrap:anywhere}small{color:#607283}button{font:inherit;cursor:pointer;border:0;background:#eaf1f5;color:#24394b;padding:8px 14px;border-radius:9px}button:hover{filter:brightness(.94)}header button,article button:first-of-type{background:#08695b;color:white}article button:last-child{color:#a43b36}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere}output:not(:empty){padding:16px;background:#fff5d7;border-radius:10px}p{margin:4px 0}
 </style>
-<b>CLOUDWORK</b><header><h1>我的电脑</h1><div><button id="refresh">刷新</button> <button id="add">＋ 添加电脑</button></div></header>
+<b>CLOUDWORK SERVER</b><header><h1>我的电脑</h1><div><button id="refresh">刷新</button> <button id="add">＋ 添加电脑</button></div></header>
 <aside>MCP · <code id="endpoint"></code> <button id="client">签发统一令牌</button><br><small>配置一次，在每个 MCP 会话中选择电脑。重签后原统一令牌失效。</small></aside>
 <output></output><main></main><small>设备端确认每次请求。单机令牌只允许使用指定设备，重启服务后失效。</small>
 <script type="module">

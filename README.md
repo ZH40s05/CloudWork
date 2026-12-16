@@ -2,32 +2,49 @@
 
 在 MCP 客户端里选一台已配对的电脑，运行它提供的项目任务，或通过 [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 观察和操作窗口。服务端负责设备目录、会话选机和请求转发。
 
-## Windows x64 试装
+## 选择安装包
 
-从[私有发行页](https://github.com/ZH40s05/CloudWork/releases)下载安装器，核对 SHA-256 后在普通用户桌面启动。安装到 `%LOCALAPPDATA%\Programs\CloudWork`，已包含 Node.js 24.22.3、Cua Driver 0.59.3 和运行依赖。安装器尚未签名。
+从[私有发行页](https://github.com/ZH40s05/CloudWork/releases)下载，解压或安装前核对 SHA-256。Windows 安装器尚未签名。
 
-在开始菜单打开 CloudWork 后，右键 Windows 通知区域的 C 图标。灰色为未连接，蓝色为连接中，绿色为在线，橙色为暂停。首次运行可在隐藏图标中找到它。
+| 位置 | 安装包 | 操作 |
+| --- | --- | --- |
+| 任意支持 Linux 容器的 Docker 主机 | `CloudWork-Server-*-compose.zip` | 解压后执行 `docker compose up -d`，再执行 `docker compose exec server node server/admin.mjs` 取得本机管理链接 |
+| Windows x64、Linux x64/arm64、macOS Intel/Apple Silicon | 对应平台的 `CloudWork-Server-*` 运行包 | 解压，运行 `Start-Server.cmd` 或 `./Start-Server.command`，打开终端显示的链接 |
+| 被操作的 Windows x64 电脑 | `CloudWork-Client-*-win-x64.exe` | 安装后从开始菜单启动托盘，双击配对 |
 
-1. **本机试用**：选择“连接本机（CUA）”，变绿后双击图标打开本机管理面板。签发统一令牌，客户端配置 `http://127.0.0.1:7575/mcp`，请求头为 `Authorization: Bearer <令牌>`。
-2. **跨机配对**：服务器通过“桌面自检 / 控制台”选 5，按下文配置 TLS。设备选择“配对 / 连接服务器”，核实地址、填写一次性配对码，按需勾选 CUA。重连时保留配对身份。远程服务器的管理页在服务端本机打开。
-3. **操作授权**：点桌面通知或“查看待授权请求”，检查地址和参数。点“仅允许一次”放行，关闭窗口或 45 秒未响应均拒绝。每次只展示一条请求，已有待批请求时拒绝新请求。
-4. **暂停 / 断开**：暂停拒绝新请求和待批请求，恢复后可继续使用。断开设备会保留配对。已派发的动作可能仍在执行。退出托盘时关闭本机服务。
-5. **登录时启动托盘**：默认关闭，仅为当前用户启动离线托盘。登录后手动选择连接。
-6. **检查更新**：读取 GitHub 最新正式发行。私有仓库需要已登录的 GitHub CLI 或只读 `CW_GITHUB_TOKEN`。也可登录浏览器查看发行页。升级前请从菜单退出旧版本。
+Server 选择一种部署方式即可。所有原生包自带 Node.js 24.22.3。Compose 包内含运行依赖，首次构建需要拉取官方 Node 基础镜像。服务端集中管理设备并提供 MCP，客户端在登录用户的桌面运行 [Cua Driver 0.59.3](https://github.com/trycua/cua/tree/main/libs/cua-driver) 或本地固定任务。
 
-“桌面自检 / 控制台”保留旧版入口。选 1 会通过 `run_steps` 向临时窗口写入随机值并独立读回。运行独立服务器前请关闭占用相同端口的本机服务。
+### 第一次连接
 
-数据位于 `%LOCALAPPDATA%\CloudWork\data`，本机试用使用 `local-hub` 和 `local-device`，独立运行使用 `hub` 和 `device`。任务定义放入对应设备目录。撤销后重新配对时先退出设备端，移走对应目录的 `device.json`。通过 Windows 设置卸载程序会保留上述数据。
+1. 按[服务端部署说明](deploy/START.md)启动 Server。默认端口仅供同机使用。跨机先配置可信 TLS 证书，并将 Compose 的设备端口绑定到目标网络地址。
+2. 打开服务器管理页，点击「添加电脑」。在 Windows 托盘双击图标，选择发现的服务或手填 `wss://服务器域名:7576/device`，输入配对码，按需勾选本次使用 CUA。两端在同机时可使用 `ws://127.0.0.1:7576/device`。
+3. 刷新管理页，签发统一令牌。在服务端本机的 MCP 客户端配置 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp` 和 `Authorization: Bearer <令牌>`。
+4. 设备端点击桌面通知或「查看待授权请求」，确认完整参数。关闭窗口或 45 秒未响应会拒绝请求。已有请求待审时拒绝新的请求。
 
-### 维护者构建
+### Windows 托盘与升级
 
-在 Windows 的源码目录执行以下命令编译 .NET Framework 托盘：
+灰色表示未连接，蓝色连接中，绿色在线，橙色已暂停。双击离线图标打开配对，在线时查看状态或待批请求。右键可暂停、恢复、断开、清除本机配对、桌面自检和检查更新。登录时启动默认关闭，开启后只启动离线托盘。暂停阻止新请求并撤回待审批请求，已派发动作可能仍在执行。
+
+从 0.2.0 升级前先退出旧托盘。安装目录为 `%LOCALAPPDATA%\Programs\CloudWork`，远程配对和 `tasks.json` 沿用 `%LOCALAPPDATA%\CloudWork\data\device`。如需切换服务器，先断开并清除本机配对，在原管理页撤销旧设备。卸载保留数据。
+
+旧版的 `local-hub`、`hub` 和 `local-device` 数据留在原处。迁移时先停旧程序，备份所需的服务端目录，再用 `CW_HOME` 指向该服务目录启动独立 Server。旧本机试用身份与远程身份分开保存；如要继续使用本机试用，重新添加这台电脑即可。
+
+## 维护与构建
+
+- `server/`：HTTP 管理页、MCP 会话、设备接入和广播。
+- `packages/protocol/`：工具策略与发现协议。`packages/client-core/`：配对、任务、驱动和设备发现。
+- `clients/windows/`：WinForms 托盘、进程通信、桌面自检与 NSIS 安装定义。
+- `deploy/`：运行包构建和部署说明。源码目录也可直接执行 `docker compose up -d --build`。
+
+在 Linux 上准备 Python 3、npm、NSIS 3。`python3 deploy/build-server.py <下载目录>` 使用构建脚本列出的五个 [Node.js 24.22.3 官方归档](https://nodejs.org/dist/v24.22.3/)，输出 Compose 包、原生包和校验文件。
+
+在 Windows 的 `clients/windows` 目录编译托盘：
 
 ```powershell
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:CloudWork.exe Tray.cs
 ```
 
-在 Linux 上准备 Python 3、npm 和 NSIS 3，将 [Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 和编译的托盘程序依次传给 `python3 build.py node.zip driver.zip CloudWork.exe`。构建脚本核对摘要，在临时目录按锁文件安装依赖，输出安装器和校验文件到 `dist/`。
+将编译产物、[Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 传至构建机，执行 `python3 deploy/build-client.py node.zip driver.zip CloudWork.exe`。
 
 ## 源码启动
 
@@ -47,7 +64,7 @@
 | 手动连接 | 在设备启动参数中指定地址，例如 `npm run device -- wss://work.example.org:7576/device`。 |
 | 回环开发 | 省略 TLS 变量和广播地址，设备使用 `ws://127.0.0.1:7576/device`。 |
 
-发现结果仅供选择。跨机设备入口使用 7576 端口，配置 TLS 后监听所有 IPv4 接口，部署时限制到可信网络。管理和 MCP 入口始终监听本机回环地址。
+发现结果仅供选择。跨机设备入口使用 7576 端口，配置 TLS 后监听所有 IPv4 接口，部署时限制到可信网络。管理和 MCP 入口在宿主机仅发布到回环地址。
 
 ## 在会话中选电脑
 
