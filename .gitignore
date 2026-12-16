@@ -11,3 +11,5 @@ devices.json
 devices.json.new
 device.json
 *.log
+tasks.json
+client.sha256*

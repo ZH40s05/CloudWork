@@ -7,7 +7,9 @@ import {WebSocketServer} from 'ws'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js'
-import {allowed, validate} from './policy.mjs'
+import {allowed, channel, validate} from './policy.mjs'
+import {sessionRouter} from './sessions.mjs'
+import {advertise} from './discovery.mjs'
 
 const secret = () => randomBytes(24).toString('base64url')
 const hash = s => createHash('sha256').update(s).digest('hex')
@@ -28,19 +30,28 @@ export function hub(dir, tls, now=Date.now) {
   const admin=secret()
   let invite
   const live = new Map(), grants = new Map()
+  const clientFile=join(dir,'client.sha256')
+  let clientKey=existsSync(clientFile)?readFileSync(clientFile,'utf8'):null
+  const list=()=>devices.map(({id,name,note})=>{
+    const peer=live.get(id)
+    return {id,name,note,online:!!peer,capabilities:[...new Set(peer?.tools.map(t=>channel(t.name)))]}
+  })
+  const sessions=sessionRouter({live,list,authorized:key=>key===clientKey})
   const edge = tls ? https.createServer(tls) : http.createServer()
   edge.on('request',(_,res)=>json(res,{},404))
   const ws = new WebSocketServer({server:edge,path:'/device',maxPayload:12*1024*1024,perMessageDeflate:false})
   ws.on('connection',(socket,req)=>{
     if(req.headers.origin) return socket.terminate()
     const deadline = setTimeout(()=>socket.terminate(),10000)
-    let id, pending
+    let id
+    const pending=new Map()
     const peer = {socket, call(params) {
-      if(pending || live.get(id)!==peer) throw Error('设备忙或离线')
+      const lane=channel(params.name)
+      if(pending.has(lane) || live.get(id)!==peer) throw Error('设备忙或离线')
       return new Promise(resolve=>{
         const key = secret()
         const timer=setTimeout(()=>socket.terminate(),90000)
-        pending={key, finish(result){ clearTimeout(timer); pending=null; resolve(result) }}
+        pending.set(lane,{key, finish(result){ clearTimeout(timer); pending.delete(lane); resolve(result) }})
         socket.send(JSON.stringify({key,params}))
       })
     }}
@@ -48,18 +59,18 @@ export function hub(dir, tls, now=Date.now) {
     socket.on('close',()=>{
       clearTimeout(deadline)
       if(live.get(id)===peer) live.delete(id)
-      pending?.finish({isError:true,content:[{type:'text',text:'连接中断，执行结果未知。重新观察，勿重放。'}]})
+      for(const op of pending.values()) op.finish({isError:true,content:[{type:'text',text:'连接中断，执行结果未知。重新观察，勿重放。'}]})
     })
     socket.on('message',raw=>{
       try {
         const msg=JSON.parse(raw.toString())
         if(id) {
-          if(pending && msg.key===pending.key && Array.isArray(msg.result?.content)) pending.finish(msg.result)
+          for(const op of pending.values()) if(msg.key===op.key && Array.isArray(msg.result?.content)) op.finish(msg.result)
           return
         }
         if(raw.length>512000 || typeof msg.token!=='string' || !/^[A-Za-z0-9_-]{32}$/.test(msg.token)) throw Error()
-        const tools=msg.tools.filter(t=>allowed.has(t.name)).map(({name,description,inputSchema})=>({name,description,inputSchema}))
-        if(!tools.some(t=>t.name==='run_steps')) throw Error()
+        const tools=msg.tools.filter(t=>allowed.has(t.name)||t.name==='project_task').map(({name,description,inputSchema})=>({name,description,inputSchema}))
+        if(tools.some(t=>allowed.has(t.name)) && !tools.some(t=>t.name==='run_steps')) throw Error()
         const digest=hash(msg.token)
         let device=devices.find(d=>d.digest===digest)
         if(!device) {
@@ -81,6 +92,7 @@ export function hub(dir, tls, now=Date.now) {
       if(req.headers.host!==host || (req.headers.origin && req.headers.origin!=='http://'+host)) return json(res,{},403)
       if(req.url==='/mcp'){
         const auth=req.headers.authorization||''
+        if(auth.startsWith('Bearer ') && hash(auth.slice(7))===clientKey) return await sessions.route(req,res,clientKey)
         const id=auth.startsWith('Bearer ') && grants.get(hash(auth.slice(7)))
         if(!id) return json(res,{},401)
         const peer=live.get(id)
@@ -107,7 +119,14 @@ export function hub(dir, tls, now=Date.now) {
       let body=''; req.setEncoding('utf8')
       for await(const part of req){body+=part;if(body.length>4096) return json(res,{},413)}
       const {id,name,note}=JSON.parse(body)
-      if(req.url==='/list') return json(res,devices.map(({id,name,note})=>({id,name,note,online:live.has(id)})))
+      if(req.url==='/list') return json(res,list())
+      if(req.url==='/client'){
+        const token=secret()
+        writeFileSync(clientFile+'.new',hash(token),{mode:0o600})
+        renameSync(clientFile+'.new',clientFile)
+        clientKey=hash(token);sessions.clear()
+        return json(res,{token})
+      }
       if(req.url==='/invite'){
         invite={code:secret(),until:now()+300000}
         return json(res,invite)
@@ -127,6 +146,7 @@ export function hub(dir, tls, now=Date.now) {
       json(res,{ok:true})
     } catch {if(!res.headersSent) json(res,{error:'请求失败'},400);else res.end()}
   })
+  web.on('close',sessions.clear)
   return {web,edge,ws,admin}
 }
 
@@ -134,6 +154,10 @@ if(import.meta.main){
   const {CW_CERT,CW_KEY,CW_HOME}=process.env
   const tls=CW_CERT||CW_KEY?{cert:readFileSync(CW_CERT),key:readFileSync(CW_KEY)}:null
   const {web,edge,admin}=hub(CW_HOME||'.cloudwork',tls)
-  edge.listen(7576,tls?'0.0.0.0':'127.0.0.1')
+  const url=process.env.CW_PUBLIC_URL
+  if(url && !tls) throw Error('发布设备地址需要 CW_CERT 和 CW_KEY')
+  edge.listen(7576,tls?'0.0.0.0':'127.0.0.1',()=>{
+    if(url) edge.on('close',advertise(url))
+  })
   web.listen(7575,'127.0.0.1',()=>console.log('CloudWork http://127.0.0.1:7575/#'+admin))
 }

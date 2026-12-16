@@ -1,27 +1,63 @@
-# CloudWork · Cua Driver 远程外壳
+# CloudWork
 
-CloudWork 为 [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 提供远程配对、设备管理和 MCP 请求转发。电脑操作由设备上的上游驱动执行；本仓库不分发驱动源码或二进制。
+在 MCP 客户端里选一台已配对的电脑，运行它提供的项目任务，或通过 [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 观察和操作窗口。服务端负责设备目录、会话选机和请求转发。
 
-上游：[trycua/cua](https://github.com/trycua/cua) · [MCP 接口文档](https://github.com/trycua/cua/blob/main/libs/cua-driver/docs/mcp-protocol-and-skills.md) · [历史驱动验证基线 0.59.3](https://github.com/trycua/cua/tree/6c4c7f9142908546eec47428e0b6878ab5a61667/libs/cua-driver)。该基线是此前单独测试的驱动版本，不代表本外壳已完成真机联调。
+当前为单用户源码版。管理页和 MCP 客户端运行在服务端本机，设备通过 WSS 主动连接。Windows 安装包和 USB 重定向仍在规划中。
 
-单用户开发原型。不是 DSH 插件，不内置远程桌面，不实现键鼠驱动。管理端和 MCP 客户端暂时同机，设备端可经 WSS 连接。尚无 Windows 安装包。
+## 启动
 
-## 运行边界
+服务端与设备端均需 Node.js 24.2+。在两端分别运行 `npm ci --ignore-scripts`，将 `CW_HOME` 指向各自用户的私有数据目录（开发默认值 `.cloudwork`）。配对凭据、任务配置和 TLS 私钥应保存在仓库外。
 
-- 服务端和设备端均需 Node.js 24.2+，各自执行 `npm ci --ignore-scripts`。使用各自独立、仅当前用户可读的工作目录，或设置 `CW_HOME`。不要把密钥、证书或真实配对数据放入项目。
-- 在服务器私有目录设置 `CW_HOME` 后启动 `npm start`。管理页面与 MCP 只绑定 127.0.0.1:7575。打开终端打印的带临时管理密钥链接，不要分享链接或日志。
-- 默认设备入口只允许本机回环联调。跨机时服务端需配置 `CW_CERT` 和 `CW_KEY` 指向与服务器域名匹配的受信任 TLS 证书链和私钥，设备端口 7576 将监听所有 IPv4 接口，仅在受控网络使用。不要关闭证书验证。
-- Windows 交互用户应已能运行上游 `cua-driver mcp`。在设备端设好私有 `CW_HOME`，运行 `npm run device -- wss://服务器域名:7576/device`，按提示输入网页生成的 5 分钟单次配对码。首次配对后凭据存在本机，重连使用相同地址。按 Ctrl+C 断开。被撤销后重配需使用新的私有设备目录。
-- 页面刷新后按设备 ID 后缀区分同名电脑。签发设备专属令牌，在同机 MCP 客户端配置 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp` 及 `Authorization: Bearer <令牌>`。一台设备当前只保留一个有效令牌，重签或服务重启需更新客户端。设备、名称与备注持久化。
+1. **服务端**：跨机使用时，设置 `CW_CERT` 和 `CW_KEY` 为受信任的证书链和私钥路径，然后运行 `npm start`。打开终端显示的管理链接，链接含本次启动的管理密钥。
+2. **设备端**：运行 `npm run device`，按编号选择服务器，或手动填写 `wss://主机名:7576/device`。需要桌面操作时，先确认当前交互用户可以运行 `cua-driver mcp`，改用 `npm run device -- --cua`。
+3. **配对**：核对设备终端显示的服务器地址，在管理页点「添加电脑」，将一次性配对码输入设备终端。配对码 5 分钟有效，重新生成会替换旧码。刷新管理页即可修改名称和备注。重连自动沿用已绑定地址。
+4. **客户端**：点「签发统一令牌」，在 MCP 客户端配置 Streamable HTTP 地址 `http://127.0.0.1:7575/mcp`，请求头为 `Authorization: Bearer <令牌>`。统一令牌覆盖已配对设备，重启后有效，重签会注销原令牌和会话。
 
-## 执行契约
+## 服务发现
 
-只投影上游提供的 `list_apps`、`list_windows`、`get_window_state` 和 `run_steps`，不暴露独立点击或脚本入口。每次观察或整批请求都在设备终端显示，由本机用户确认；不要批准来源或目标不明的请求。与上游驱动保持同一条 stdio 连接，不对单个动作进行网络往返。优先明确窗口、按需请求截图，批次尽量使用 `observe: {}`。上游结果原样传递，不自动裁剪图片或 UI 树。
+| 场景 | 配置 |
+| --- | --- |
+| 局域网 | 服务端设置 `CW_PUBLIC_URL=wss://主机名:7576/device`，通过 mDNS 发布 `_cloudwork._tcp`。主机名需能在设备端解析并匹配证书。 |
+| Tailnet | 为服务器配置 `tag:cloudwork`。设备从本地 `tailscale status --json` 读取带该标签的在线节点，使用 MagicDNS 全名。 |
+| 手动连接 | 在设备启动参数中指定地址，例如 `npm run device -- wss://work.example.org:7576/device`。 |
+| 回环开发 | 省略 TLS 变量和广播地址，设备使用 `ws://127.0.0.1:7576/device`。 |
 
-同一设备一次最多一个未决请求。令牌绑定设备，不提供同机多用户隔离；不同会话不要共享令牌。客户端关闭、撤销或断线不代表已发送动作被回滚或驱动已停止。90 秒未收到设备回执时断开设备，结果按未知处理，重新观察后再决定下一步，桥不自动重试。当前没有前台焦点变化检测或断线自动恢复。
+发现结果仅供选择。跨机设备入口使用 7576 端口，配置 TLS 后监听所有 IPv4 接口，部署时限制到可信网络。管理和 MCP 入口始终监听本机回环地址。
 
-## 验证
+## 在会话中选电脑
 
-`npm test` 需要 OpenSSL 3。测试使用临时本地证书、两个同名模拟设备、真实 MCP HTTP 客户端与 stdio 合成驱动，验证配对过期/重用、授权、透传、重连和撤销。模拟驱动不会实际操作电脑。测试中通过设备端主动断线检验未确认请求不会重放。
+先调用 `devices`，再把设备 ID 传给 `select_device`。客户端收到工具目录变更通知后重新读取 `tools/list`。选机范围是一个 MCP 会话；需要聊天隔离时，客户端应为各聊天建立独立连接。会话空闲 30 分钟后过期。设备重连后需重新选择。
 
-仍需在授权的 Windows 测试机验证实际 Cua Driver 工具目录和参数、窗口截图、Zepp 批次、人工误触及每成功任务的 Token 与耗时。没有实测前，不把协议测试作为引擎性能结论。
+对只加载一次工具目录的客户端，可使用「单机令牌」直连指定电脑。单机令牌在重签、设备撤销或服务重启后失效。
+
+### 项目任务
+
+设备用户把常用命令写入 `CW_HOME/tasks.json`，重启设备端生效。以下 Windows 示例查询指定目录的 Git 状态：
+
+```json
+{
+  "status": {
+    "program": "C:/Program Files/Git/cmd/git.exe",
+    "cwd": "C:/Projects/watch",
+    "args": ["status", "--short"],
+    "description": "检查表盘工程变更",
+    "timeoutMs": 30000
+  }
+}
+```
+
+客户端调用 `project_task` 时只传 `{"task":"status"}`。程序和工作目录使用绝对路径，参数固定。任务以设备用户身份运行，限用于可信项目；环境变量精简为 Windows 的 `SystemRoot` 或空集合。返回退出码、信号、耗时超限标记以及分开的标准输出和错误流，每路最多 32 KiB。默认超时 30 秒，上限 60 秒，超时终止直接子进程。
+
+### 窗口操作
+
+开启 `--cua` 后按驱动目录提供 `list_apps`、`list_windows`、`get_window_state` 和 `run_steps`。把已确定的动作放进同一批，按需获取截图或用 `observe: {}` 查看变化。每批只转发一次，结果由原驱动生成。
+
+项目任务与 CUA 各有一个执行位。设备端逐项确认，已批准的两类请求可以并行。输入 `Ctrl+C` 断开；管理页「撤销」会移除设备和配对身份。重新配对可指定新的私有数据目录。
+
+## 故障与验证
+
+- 设备显示「仅配对」：检查本机任务配置或启动参数 `--cua`。
+- 连接中断或 90 秒未收到回执：先在设备上确认执行结果。已发出的动作可能仍在执行，桥接层不会自动重放。
+- `npm test` 需要 OpenSSL 3。自动测试覆盖模拟发现、回环 WSS、MCP 会话、任务回执和模拟驱动。真实 Windows、跨机网络、意外焦点变化及 Token 开销待实测。
+
+上游：[trycua/cua](https://github.com/trycua/cua) · [MCP 接口](https://github.com/trycua/cua/blob/main/libs/cua-driver/docs/mcp-protocol-and-skills.md) · [历史独立驱动验证基线 0.59.3](https://github.com/trycua/cua/tree/6c4c7f9142908546eec47428e0b6878ab5a61667/libs/cua-driver)。

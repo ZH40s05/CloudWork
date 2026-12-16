@@ -6,7 +6,9 @@ import {createInterface} from 'node:readline/promises'
 import WebSocket from 'ws'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
-import {allowed, validate} from './policy.mjs'
+import {allowed, validate, channel} from './policy.mjs'
+import {discover} from './discovery.mjs'
+import {projectTasks} from './tasks.mjs'
 
 export async function connectDriver(transport) {
   const client=new Client({name:'cloudwork-device',version:'0.1.0'})
@@ -25,46 +27,81 @@ export async function connectDriver(transport) {
 }
 
 export function attach(socket,driver,credentials,confirm,onPaired) {
-  let busy=false, paired=false
+  let paired=false
+  const busy=new Set()
   socket.on('open',()=>socket.send(JSON.stringify({...credentials,tools:driver.tools})))
   socket.on('message',async raw=>{
     try {
       const {paired:id,key,params}=JSON.parse(raw.toString())
       if(!paired && id){paired=true;onPaired(id);return}
-      if(!paired || busy || !key || !validate(params)) return socket.terminate()
-      busy=true
+      if(!paired || !key || !validate(params) || !driver.tools.some(t=>t.name===params.name)) return socket.terminate()
+      const lane=channel(params.name)
+      if(busy.has(lane)) return socket.terminate()
+      busy.add(lane)
       const approved=await confirm(params)
       if(socket.readyState!==WebSocket.OPEN) return
       const result=approved ? await driver.client.callTool(params) :
         {isError:true,content:[{type:'text',text:'设备用户未批准'}]}
       if(socket.readyState===WebSocket.OPEN) socket.send(JSON.stringify({key,result}))
-      busy=false
+      busy.delete(lane)
     } catch {socket.terminate()}
   })
 }
 
+export function combine(tasks,driver) {
+  const tools=[...tasks.tools,...(driver?.tools||[])]
+  return {tools,client:{callTool(params){
+    if(!tools.some(t=>t.name===params.name) || !validate(params)) throw Error('未启用或参数错误')
+    return params.name==='project_task'?tasks.callTool(params):driver.client.callTool(params)
+  }}}
+}
+
+export async function chooseAddress(saved,manual,ask,search=discover){
+  let url=manual||saved?.url
+  if(!url){
+    const choices=await search()
+    const menu=choices.map((s,i)=>`${i+1}. ${s}`).join('\n')
+    const answer=(await ask(menu+'\n选择服务器编号或填写 WSS 地址：')).trim()
+    url=choices[Number(answer)-1]||answer
+  }
+  const address=new URL(url)
+  const local=address.protocol==='ws:' && address.hostname==='127.0.0.1'
+  if((!local && address.protocol!=='wss:') || address.username || address.password || address.search || address.hash || address.pathname!=='/device') throw Error('请使用 wss://服务器:7576/device')
+  if(saved && saved.url!==address.href) throw Error('设备已绑定其他地址')
+  return address
+}
+
 if(import.meta.main){
   if(!process.stdin.isTTY) throw Error('需要本机交互确认')
-  const address=new URL(process.argv[2]||'ws://127.0.0.1:7576/device')
-  if(address.protocol!=='wss:' && !(address.protocol==='ws:' && address.hostname==='127.0.0.1')) throw Error('远程连接必须使用 WSS')
   const dir=process.env.CW_HOME||'.cloudwork'
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
   const saved=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
-  if(saved && saved.url!==address.href) throw Error('设备已绑定其他地址')
+  const tasks=projectTasks(dir)
   const token=saved?.token||randomBytes(24).toString('base64url')
   const rl=createInterface({input:process.stdin,output:process.stdout})
-  const invite=saved?undefined:(await rl.question('一次性配对码：')).trim()
-  const driver=await connectDriver(new StdioClientTransport({command:'cua-driver',args:['mcp']}))
-  const socket=new WebSocket(address,{maxPayload:65536})
+  const manual=process.argv.slice(2).find(s=>!s.startsWith('--'))
+  const address=await chooseAddress(saved,manual,q=>rl.question(q))
+  console.log('服务器：',address.href)
+  const driver=process.argv.includes('--cua')?await connectDriver(new StdioClientTransport({command:'cua-driver',args:['mcp']})):null
+  const device=combine(tasks,driver)
+  console.log('本次提供：',device.tools.map(t=>t.name).join(', ')||'仅配对；可添加本地项目任务或用 --cua 开启桌面')
+  const invite=saved?undefined:(await rl.question('核对地址后输入一次性配对码：')).trim()
+  const socket=new WebSocket(address,{maxPayload:65536,handshakeTimeout:10000})
   socket.on('error',e=>console.error(e.message))
-  socket.on('close',async()=>{rl.close();await driver.client.close();console.log('连接已关闭，未确认结果的批次请人工核查。')})
+  socket.on('close',async()=>{rl.close();await driver?.client.close();console.log('连接已关闭，未确认结果的批次请人工核查。')})
   process.once('SIGINT',()=>socket.terminate())
   rl.on('SIGINT',()=>socket.terminate())
-  driver.client.onclose=()=>socket.terminate()
-  attach(socket,driver,{token,invite,name:hostname()},async params=>{
-    const text=JSON.stringify(params).replace(/[\p{Cc}\p{Cf}]/gu,'?')
-    return await rl.question(text+'\n是否允许此次观察或整批操作？输入 yes 确认：')==='yes'
+  if(driver) driver.client.onclose=()=>socket.terminate()
+  // Local prompts are serialized; approved work can overlap across channels.
+  let prompt=Promise.resolve()
+  attach(socket,device,{token,invite,name:hostname()},params=>{
+    prompt=prompt.then(async()=>{
+      if(socket.readyState!==WebSocket.OPEN) return false
+      const text=JSON.stringify(params).replace(/[\p{Cc}\p{Cf}]/gu,'?')
+      return await rl.question(text+'\n允许此次请求？输入 yes 确认：')==='yes'
+    })
+    return prompt
   },()=>{
     if(!saved) writeFileSync(file,JSON.stringify({token,url:address.href}),{flag:'wx',mode:0o600})
     console.log('设备已连接，Ctrl+C 断开。')
