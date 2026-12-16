@@ -6,18 +6,28 @@
 
 从[私有发行页](https://github.com/ZH40s05/CloudWork/releases)下载安装器，核对 SHA-256 后在普通用户桌面启动。安装到 `%LOCALAPPDATA%\Programs\CloudWork`，已包含 Node.js 24.22.3、Cua Driver 0.59.3 和运行依赖。安装器尚未签名。
 
-在开始菜单打开 CloudWork：
+在开始菜单打开 CloudWork 后，右键 Windows 通知区域的 C 图标。灰色为未连接，蓝色为连接中，绿色为在线，橙色为暂停。首次运行可在隐藏图标中找到它。
 
-1. **桌面自检**：程序建立临时文本框，通过 `run_steps` 定向写入随机字符串，由窗口独立读回并退出。请等到控制台显示“通过”。
-2. **本机试用**：自动配对到本机回环服务并打开管理页。保持控制台运行，签发统一令牌，将 `http://127.0.0.1:7575/mcp` 配为 Streamable HTTP，认证头为 `Authorization: Bearer <令牌>`。每次请求需在设备控制台输入 `yes`。
-3. **跨机试用**：服务器选 5，按下文配置 TLS；Windows 设备选 3 开启桌面或选 4 仅启用项目任务。管理页和 MCP 端点均在服务端本机。
-4. **检查更新**：选 6，读取 GitHub 最新正式发行。私有仓库需要已登录的 GitHub CLI 或仅当前进程可用的只读 `CW_GITHUB_TOKEN`。也可使用浏览器登录后查看发行页。升级前先退出 CloudWork。
+1. **本机试用**：选择“连接本机（CUA）”，变绿后双击图标打开本机管理面板。签发统一令牌，客户端配置 `http://127.0.0.1:7575/mcp`，请求头为 `Authorization: Bearer <令牌>`。
+2. **跨机配对**：服务器通过“桌面自检 / 控制台”选 5，按下文配置 TLS。设备选择“配对 / 连接服务器”，核实地址、填写一次性配对码，按需勾选 CUA。重连时保留配对身份。远程服务器的管理页在服务端本机打开。
+3. **操作授权**：点桌面通知或“查看待授权请求”，检查地址和参数。点“仅允许一次”放行，关闭窗口或 45 秒未响应均拒绝。每次只展示一条请求，已有待批请求时拒绝新请求。
+4. **暂停 / 断开**：暂停拒绝新请求和待批请求，恢复后可继续使用。断开设备会保留配对。已派发的动作可能仍在执行。退出托盘时关闭本机服务。
+5. **登录时启动托盘**：默认关闭，仅为当前用户启动离线托盘。登录后手动选择连接。
+6. **检查更新**：读取 GitHub 最新正式发行。私有仓库需要已登录的 GitHub CLI 或只读 `CW_GITHUB_TOKEN`。也可登录浏览器查看发行页。升级前请从菜单退出旧版本。
+
+“桌面自检 / 控制台”保留旧版入口。选 1 会通过 `run_steps` 向临时窗口写入随机值并独立读回。运行独立服务器前请关闭占用相同端口的本机服务。
 
 数据位于 `%LOCALAPPDATA%\CloudWork\data`，本机试用使用 `local-hub` 和 `local-device`，独立运行使用 `hub` 和 `device`。任务定义放入对应设备目录。撤销后重新配对时先退出设备端，移走对应目录的 `device.json`。通过 Windows 设置卸载程序会保留上述数据。
 
 ### 维护者构建
 
-在 Linux 上准备 Python 3、npm 和 NSIS 3，将 [Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 作为两个参数传给 `python3 build.py`。构建脚本核对摘要，在临时目录按锁文件安装依赖，输出安装器和校验文件到 `dist/`。
+在 Windows 的源码目录执行以下命令编译 .NET Framework 托盘：
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:CloudWork.exe Tray.cs
+```
+
+在 Linux 上准备 Python 3、npm 和 NSIS 3，将 [Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 和编译的托盘程序依次传给 `python3 build.py node.zip driver.zip CloudWork.exe`。构建脚本核对摘要，在临时目录按锁文件安装依赖，输出安装器和校验文件到 `dist/`。
 
 ## 源码启动
 

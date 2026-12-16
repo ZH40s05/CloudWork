@@ -8,7 +8,7 @@ out = root/'dist'/f'CloudWork-{version}-win-x64.exe'
 out.parent.mkdir(exist_ok=True)
 modules = ('CloudWork.cmd launcher.mjs device.mjs hub.mjs policy.mjs sessions.mjs tasks.mjs '
            'discovery.mjs index.html desktop-check.mjs check-window.ps1 update.mjs '
-           'README.md package.json package-lock.json').split()
+           'tray.mjs README.md package.json package-lock.json').split()
 
 def extract(archive, expected, dest, only=None):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     stage = base/'app'
     stage.mkdir()
+    shutil.copyfile(sys.argv[3], stage/'CloudWork.exe')
     for name in modules:
         shutil.copyfile(root/name, stage/name)
     subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--no-bin-links'], cwd=stage, check=True)

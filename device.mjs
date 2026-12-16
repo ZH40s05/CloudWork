@@ -71,33 +71,35 @@ export async function chooseAddress(saved,manual,ask,search=discover){
   return address
 }
 
-export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,localInvite}={}){
-  if(!process.stdin.isTTY) throw Error('需要本机交互确认')
+export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,localInvite,ui}={}){
+  if(!ui && !process.stdin.isTTY) throw Error('需要本机交互确认')
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
   const saved=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
   const tasks=projectTasks(dir)
   const token=saved?.token||randomBytes(24).toString('base64url')
-  const rl=createInterface({input:process.stdin,output:process.stdout})
+  const rl=ui?null:createInterface({input:process.stdin,output:process.stdout})
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
-  console.log('服务器：',address.href)
+  if(!ui) console.log('服务器：',address.href)
+  const invite=saved?undefined:(localInvite?await localInvite():(await rl.question('核对地址后输入一次性配对码：')).trim())
   const driver=cua?await connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp']})):null
   const device=combine(tasks,driver)
-  console.log('本次提供：',device.tools.map(t=>t.name).join(', ')||'仅配对；可添加本地项目任务或用 --cua 开启桌面')
-  const invite=saved?undefined:(localInvite?await localInvite():(await rl.question('核对地址后输入一次性配对码：')).trim())
+  if(!ui) console.log('本次提供：',device.tools.map(t=>t.name).join(', ')||'仅配对')
   const socket=new WebSocket(address,{maxPayload:65536,handshakeTimeout:10000})
   let paired=false
   socket.on('error',e=>console.error(e.message))
-  socket.on('close',async()=>{
-    rl.close();await driver?.client.close()
-    console.log(paired?'连接已关闭，未确认结果的批次请人工核查。':'配对失败，请核对地址、配对码和已保存的设备身份。')
+  const stop=()=>socket.terminate()
+  socket.on('close',()=>{
+    process.off('SIGINT',stop);rl?.close()
+    if(driver){driver.client.onclose=undefined;void driver.client.close().catch(()=>{})}
+    if(ui) ui.closed(paired)
+    else console.log(paired?'连接已关闭，未确认结果的批次请人工核查。':'配对失败，请核对地址、配对码和已保存的设备身份。')
   })
-  process.once('SIGINT',()=>socket.terminate())
-  rl.on('SIGINT',()=>socket.terminate())
-  if(driver) driver.client.onclose=()=>socket.terminate()
-  // Local prompts are serialized; approved work can overlap across channels.
+  if(rl){process.once('SIGINT',stop);rl.on('SIGINT',stop)}
+  if(driver) driver.client.onclose=stop
   let prompt=Promise.resolve()
   attach(socket,device,{token,invite,name:hostname()},params=>{
+    if(ui) return ui.confirm(params)
     prompt=prompt.then(async()=>{
       if(socket.readyState!==WebSocket.OPEN) return false
       const text=JSON.stringify(params).replace(/[\p{Cc}\p{Cf}]/gu,'?')
@@ -105,9 +107,10 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     })
     return prompt
   },()=>{
-    paired=true
     if(!saved) writeFileSync(file,JSON.stringify({token,url:address.href}),{flag:'wx',mode:0o600})
-    console.log('设备已连接，Ctrl+C 断开。')
+    paired=true
+    if(ui) ui.paired(address.href)
+    else console.log('设备已连接，Ctrl+C 断开。')
   })
   return socket
 }
