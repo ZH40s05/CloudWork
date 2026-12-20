@@ -1,0 +1,16 @@
+[Unit]
+Description=CloudWork USB/IP privileged helper
+Requires=cloudwork-usbip-helper.socket
+After=cloudwork-usbip-helper.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/cloudwork-usbip-helper.py --activated
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+TimeoutStopSec=25s

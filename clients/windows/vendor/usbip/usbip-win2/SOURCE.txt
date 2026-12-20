@@ -1,0 +1,13 @@
+Product: usbip-win2 (USBip) - USB/IP client for Windows: UDE emulated USB host controller (usbip2_ude) plus an upper filter driver for USB 3.0 root hubs (usbip2_filter)
+Version: 0.9.8.1 (x64)
+Upstream: https://github.com/vadimgrn/usbip-win2 (release tag v.0.9.8.1, published 2026-09-27)
+Download URL: https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
+Installer SHA-256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
+License: BSD-2-Clause (SPDX); file LICENSE is upstream LICENSE.txt at tag v.0.9.8.1 (https://raw.githubusercontent.com/vadimgrn/usbip-win2/v.0.9.8.1/LICENSE.txt)
+Retrieval date: 2026-12-19
+
+Build inputs only. Extract offline; do not run the installer.
+relative path | size (bytes) | SHA-256 | kind | signature status
+usbip-win2/driver/usbip2_ude.inf | 2964 | 1ae9e8dc497929de1a6be1291ae1dca6a19e7fd6c0351e8c266f65dd91f15073 | driver file (INF; USB class; root-enumerated ROOT\USBIP_WIN2\UDE; DriverVer 09/22/2026, 12.1.30.403) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service
+usbip-win2/driver/usbip2_ude.sys | 157200 | abd4fc43dce40e027e4acc884cbfe92433e026206f6565c5ee5284a39441169a | driver file (kernel-mode driver) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service
+usbip-win2/driver/usbip2_ude.cat | 11404 | 84dd6cc5985857adf1514a9ee202210ff3ee1384c9be40fd49d6810e23e25f3a | driver file (catalog) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service

@@ -1,14 +1,64 @@
-export const allowed=new Set(['list_apps','list_windows','get_window_state','run_steps'])
-export const channel=name=>name==='project_task'?'tasks':'cua'
+import {validCommand} from './ssh.mjs'
+export function heartbeat(socket,interval=20000){
+  let alive=true
+  socket.on('pong',()=>{alive=true})
+  const timer=setInterval(()=>{
+    if(!alive)return socket.terminate()
+    alive=false;socket.ping()
+  },interval)
+  socket.once('close',()=>clearInterval(timer))
+}
+
+export const allowed=new Set(['list_apps','list_windows','get_window_state','run_steps',
+  'verify_state','launch_app','bring_to_front','set_window_frame','invoke_menu','get_desktop_state','zoom','get_guide'])
+export const channel=name=>name==='project_task'?'tasks':name==='ssh_exec'?'ssh':'cua'
 
 const steps=new Set(['click','double_click','right_click','set_value','type_text','press_key',
   'hotkey','scroll','drag','move_cursor','get_window_state','zoom'])
 
+const record=value=>value!==null && typeof value==='object' && !Array.isArray(value)
+
+// Decode the three upstream action spellings before checking local delivery policy.
+// A check alone is a step; never guess between competing action payloads.
+export function decodeStep(step){
+  if(!record(step))return null
+  const {tool,args,wait_for,expect,timeout_ms,...fields}=step
+  const checks={}
+  if(wait_for!==undefined){
+    if(!record(wait_for))return null
+    checks.wait_for=wait_for
+  }
+  if(expect!==undefined){
+    const list=record(expect)?[expect]:expect
+    if(!Array.isArray(list)||list.length>4||!list.every(record))return null
+    checks.expect=list
+  }
+  if(timeout_ms!==undefined){
+    if(!Number.isInteger(timeout_ms)||timeout_ms<0||timeout_ms>10000)return null
+    checks.timeout_ms=timeout_ms
+  }
+  const keys=Object.keys(fields)
+  if(tool!==undefined){
+    if(!steps.has(tool)||keys.some(key=>steps.has(key)))return null
+    if(args!==undefined && (!record(args)||keys.length))return null
+    return {tool,args:args??fields,...checks}
+  }
+  if(args!==undefined)return null
+  if(!keys.length)return (wait_for || checks.expect?.length) ? checks : null
+  const [name]=keys
+  if(keys.length!==1||!steps.has(name)||!record(fields[name]))return null
+  return {tool:name,args:fields[name],...checks}
+}
+
+export const maxFrameBytes=12*1024*1024
+export const legacyLimit=8192
 export function validate({name,arguments:args}) {
-  if(!args || typeof args!=='object' || Array.isArray(args) || JSON.stringify(args).length>8192) return false
+  const limit=(name==='run_steps'||name==='verify_state')?65536:legacyLimit
+  if(!args || typeof args!=='object' || Array.isArray(args) || JSON.stringify(args).length>limit) return false
+  if(name==='ssh_exec')return validCommand(args)
   if(name==='project_task') return Object.keys(args).length===1 && typeof args.task==='string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.task)
   if(!allowed.has(name)) return false
   if(name!=='run_steps') return true
   return Array.isArray(args.steps) && args.steps.length>0 && args.steps.length<=64 &&
-    args.steps.every(s=>s && steps.has(s.tool))
+    args.steps.every(step=>decodeStep(step)!==null)
 }

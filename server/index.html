@@ -1,42 +1,142 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CloudWork · 我的电脑</title>
 <style>
-*{box-sizing:border-box}body{background:#f3f6fa;color:#192e40;font:15px/1.6 system-ui;margin:6vh auto;padding:0 22px;max-width:850px}header,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:25px;margin:6px 0}b{color:#087762;letter-spacing:1px}article,aside{background:white;border:1px solid #dae3ea;border-radius:15px;padding:20px;margin:12px 0}article div{flex:1;min-width:175px;overflow-wrap:anywhere}small{color:#607283}button{font:inherit;cursor:pointer;border:0;background:#eaf1f5;color:#24394b;padding:8px 14px;border-radius:9px}button:hover{filter:brightness(.94)}header button,article button:first-of-type{background:#08695b;color:white}article button:last-child{color:#a43b36}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere}output:not(:empty){padding:16px;background:#fff5d7;border-radius:10px}p{margin:4px 0}
+footer{margin-top:18px;text-align:center;color:#69727c;font-size:12px}
+*{box-sizing:border-box}body{background:#f3f6fa;color:#192e40;font:15px/1.6 system-ui;margin:6vh auto;padding:0 22px;max-width:850px}header,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:25px;margin:6px 0}b{color:#087762;letter-spacing:1px}article,aside{background:white;border:1px solid #dae3ea;border-radius:15px;padding:20px;margin:12px 0}article div{flex:1;min-width:175px;overflow-wrap:anywhere}small{color:#607283}button{font:inherit;cursor:pointer;border:0;background:#eaf1f5;color:#24394b;padding:8px 14px;border-radius:9px}button:hover{filter:brightness(.94)}header button,article button:first-of-type{background:#08695b;color:white}article button.danger{color:#a43b36}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere}output:not(:empty){padding:16px;background:#fff5d7;border-radius:10px}p{margin:4px 0}
+h1{overflow-wrap:anywhere}#rename{font-size:14px;color:#08695b;background:transparent;padding:4px 8px}input{font:inherit;padding:8px;border:1px solid #adc2cf;border-radius:8px;max-width:100%}form{margin:12px 0}form small{display:block;margin:5px 0}
+.access[hidden]{display:none}.access{display:flex;align-items:center;flex-wrap:wrap;gap:12px 22px;width:100%;border-top:1px solid #e4ebef;padding-top:14px}
+.access label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px}.access label:first-child{font-weight:600;margin-right:auto}
+.access input{appearance:none;margin:0;padding:0;border:none;width:34px;height:20px;border-radius:12px;background:#a3b3c1;cursor:pointer;transition:background .15s}
+.access input:before{content:"";display:block;width:14px;height:14px;border-radius:50%;background:white;margin:3px;transition:transform .16s}
+.access input:checked{background:#087762}.access input:checked:before{transform:translateX(14px)}.access label:has(:disabled){opacity:.48;cursor:default}.access input:disabled{cursor:default}
+@media(max-width:540px){.access{display:grid;grid-template-columns:1fr 1fr}.access label{justify-content:space-between}.access label:first-child{grid-column:1/-1;margin:0}}
+#server-usb small{display:block;margin:5px 0}#server-usb .switches{display:flex;gap:18px;flex-wrap:wrap}#server-usb label{display:flex;align-items:center;gap:8px}
 </style>
-<b>CLOUDWORK SERVER</b><header><h1>我的电脑</h1><div><button id="refresh">刷新</button> <button id="add">＋ 添加电脑</button></div></header>
+<div id="account" hidden style="float:right"><a href="/password">修改密码</a> · <button id="logout">退出登录</button></div><b>CLOUDWORK SERVER</b><header><div><h1 id="title">CloudWork</h1><button id="rename">设置服务器名称</button></div><div><button id="refresh">刷新</button></div></header>
+<form hidden><label>服务器名称 <input id="label" maxlength="40" placeholder="默认使用尾网名或主机名" autocomplete="off"></label>
+<button type="submit">保存</button> <button type="button" id="cancel">取消</button>
+<small>显示在客户端和局域网发现列表。留空恢复默认，不改变连接地址。</small></form>
 <aside>MCP · <code id="endpoint"></code> <button id="client">签发统一令牌</button><br><small>配置一次，在每个 MCP 会话中选择电脑。重签后原统一令牌失效。</small></aside>
-<output></output><main></main><small>设备端确认每次请求。单机令牌只允许使用指定设备，重启服务后失效。</small>
+<aside id="server-usb"><b>服务器本机 USB/IP</b><div class="switches"><label>启用本机 USB/IP <input id="server-usb-enabled" type="checkbox" role="switch"></label><label>允许接受远端设备 <input id="server-usb-receive" type="checkbox" role="switch"></label></div><small id="server-usb-state">正在读取设置…</small></aside>
+<small>Agent 只能使用两端都开启的通道。关闭后不再接收新请求，已发出的操作可能仍会完成。</small><output></output><main></main><small>连接即授权，请妥善保管令牌。单机令牌只允许使用指定设备，重启服务后失效。</small>
+<footer>v%%VERSION%%</footer>
 <script type="module">
 const el=s=>document.querySelector(s), out=el('output')
-const admin=location.hash.slice(1)||sessionStorage.getItem('admin')
-if(admin) sessionStorage.setItem('admin',admin)
+const remote=location.protocol==='https:'
+const admin=remote?'panel':location.hash.slice(1)||sessionStorage.getItem('admin')
+if(!remote&&admin)sessionStorage.setItem('admin',admin)
+el('#account').hidden=!remote
+el('#logout').onclick=async()=>{await api('logout');location.replace('/')}
+window.addEventListener('pageshow',e=>{if(remote&&e.persisted)location.reload()})
 history.replaceState(null,'','/')
-el('#endpoint').textContent=location.origin+'/mcp'
+el('#endpoint').textContent=remote?'仅服务器本机可用':location.origin+'/mcp'
 async function api(path,data={}){
  const res=await fetch('/'+path,{method:'POST',headers:{'X-CloudWork':admin},body:JSON.stringify(data)})
+ if(remote&&res.status===401){location.replace('/');throw Error('登录已过期')}
+ if(!res.ok && path==='server-name' && res.status===400){el('form small').textContent=(await res.json()).error;return null}
  if(!res.ok){out.textContent='请求失败，请从服务终端重新打开管理链接';throw Error(res.status)}
  return res.json()
 }
+let current=''
+function showName({name,display}){
+ current=name;el('#title').textContent=display;document.title=display+' · 设备管理'
+ el('#rename').textContent=name?'修改服务器名称':'设置服务器名称'
+}
+el('#rename').onclick=()=>{el('form').hidden=false;el('#label').value=current;el('#label').select()}
+el('#cancel').onclick=()=>{el('form').hidden=true}
+el('form').onsubmit=async e=>{
+ e.preventDefault();const result=await api('server-name',{name:el('#label').value.trim()})
+ if(result){showName(result);el('form').hidden=true}
+}
+function healthText(h){
+ if(!h)return ''
+ const s=h.connectedSeconds,m=Math.floor(s/60)
+ const duration=m>=60?Math.floor(m/60)+' 小时 '+m%60+' 分钟':m?m+' 分钟':s+' 秒'
+ return [h.version?'v'+h.version:'', '已连接 '+duration,'心跳 '+h.heartbeatSeconds+' 秒前'].filter(Boolean).join(' · ')
+}
+function accessBar(row,info,device){
+ const bar=document.createElement('section');bar.className='access';row.append(bar)
+ bar.hidden=true
+ const toggle=document.createElement('button');toggle.textContent='权限设置';toggle.setAttribute('aria-expanded','false')
+ toggle.onclick=()=>{bar.hidden=!bar.hidden;toggle.setAttribute('aria-expanded',String(!bar.hidden))}
+ info.after(toggle)
+ const switches=new Map()
+ let saving=false
+ function paint(){
+  const {access,capabilities,online,id}=device
+  const labels={cua:'CUA',usb:'USB',ssh:'SSH 终端'}
+  const available=capabilities.map(c=>labels[c]).filter(Boolean).join(' · ')
+  info.querySelector('.health').textContent=healthText(device.health)
+  info.querySelector('small').textContent=[online?'● 在线':'○ 离线',!access.master?'远程访问已关闭':online?available:'',id.slice(-8)].filter(Boolean).join(' · ')
+  for(const [key,input] of switches){
+   input.checked=access[key]
+   input.disabled=saving||(!access.master&&key!=='master')
+  }
+ }
+ for(const [key,title] of Object.entries({master:'远程访问',cua:'CUA',usb:'USB'})){
+  const label=document.createElement('label'),input=document.createElement('input')
+  input.type='checkbox';input.setAttribute('role','switch');switches.set(key,input)
+  label.append(title,input);bar.append(label)
+   if(key==='usb'){const note=document.createElement('small');note.textContent='USB/IP';label.append(note);label.title='允许此设备参与 USB/IP 流转'}
+  input.onchange=async()=>{
+   const value=input.checked;saving=true;paint()
+   try{device=await api('access',{id:device.id,key,value})}
+   catch{out.textContent='未能确认设置，请刷新后重试。'}
+   finally{saving=false;paint()}
+  }
+ }
+ paint()
+}
 async function load(){
+ showName(await api('server-name'))
  const list=await api('list');el('main').replaceChildren()
- if(!list.length)el('main').textContent='暂无设备。点击添加电脑，生成一次性配对码。'
- for(const {id,name,note,online,capabilities} of list){
+ if(!list.length)el('main').textContent='暂无设备。在设备上选择此服务器或输入服务器地址，点击「连接」即可。'
+ for(const device of list){
+  const {id,name,note}=device
   const row=document.createElement('article'), info=document.createElement('div');row.append(info)
-  const features=capabilities.map(c=>c==='tasks'?'项目命令':'CUA').join(' · ')||'仅配对'
-  for(const [tag,value] of [['strong',name],['p',note],['small',(online?'● 在线 · '+features:'○ 离线')+' · '+id.slice(-8)]]){
+  for(const [tag,value] of [['strong',name],['p',note],['small','']]){
    const item=document.createElement(tag);item.textContent=value;info.append(item)
   }
-  function button(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;row.append(b)}
+  const health=document.createElement('small');health.className='health';health.style.display='block';health.dataset.id=id;info.append(health)
+  function button(label,fn){const b=document.createElement('button');b.textContent=label;if(label==='删除设备')b.className='danger';b.onclick=fn;row.append(b)}
   button('单机令牌',async()=>{if(confirm('为 '+name+' 签发新令牌并使旧令牌失效？'))out.textContent=name+' · '+id.slice(-8)+' 的 Bearer 令牌：\n'+(await api('grant',{id})).token})
   button('编辑',async()=>{const n=prompt('名称',name);if(!n?.trim())return;const t=prompt('备注',note);if(t!==null){await api('edit',{id,name:n,note:t});await load()}})
-  button('撤销',async()=>{if(confirm('移除 '+name+' 并断开连接？已发出的动作不能撤回。')){await api('revoke',{id});out.textContent='';await load()}})
-  el('main').append(row)
+  button('删除设备',async()=>{if(confirm('删除 '+name+' 的身份记录并断开连接？再次配对将创建新记录。')){await api('revoke',{id});out.textContent='';await load()}})
+  accessBar(row,info,device);el('main').append(row)
  }
 }
-el('#add').onclick=async()=>{out.textContent='一次性配对码 · 5 分钟有效，重新生成将替换旧码\n'+(await api('invite')).code}
 el('#client').onclick=async()=>{
  if(confirm('签发可访问所有已配对电脑的令牌？原统一令牌和关联会话将失效。'))out.textContent='统一 Bearer 令牌（仅展示一次）：\n'+(await api('client')).token
 }
-el('#refresh').onclick=()=>{out.textContent='';load()}
+const serverUsbState=el('#server-usb-state'),serverUsbInputs={enabled:el('#server-usb-enabled'),receive:el('#server-usb-receive')}
+let serverUsbSaving=false,serverUsbData
+function paintServerUsb(reply){
+ serverUsbData=reply
+ serverUsbInputs.enabled.checked=reply.enabled;serverUsbInputs.receive.checked=reply.receive
+ for(const input of Object.values(serverUsbInputs))input.disabled=serverUsbSaving
+ serverUsbState.textContent=reply.available?'已配置内置助手，可按需启用。':'未配置 USB/IP 助手；开关设置会保留，但本机能力不可用。'
+}
+async function loadServerUsb(){try{paintServerUsb(await api('usb'))}catch{serverUsbState.textContent='无法读取本机 USB/IP 设置'}}
+for(const [key,input] of Object.entries(serverUsbInputs))input.onchange=async()=>{
+ const value=input.checked;serverUsbSaving=true;for(const item of Object.values(serverUsbInputs))item.disabled=true
+ try{paintServerUsb(await api('usb',{key,value}))}catch{input.checked=!value;serverUsbState.textContent='未能确认设置，请刷新后重试。'}finally{serverUsbSaving=false;if(serverUsbData)paintServerUsb(serverUsbData)}
+}
+el('#refresh').onclick=()=>{out.textContent='';load();loadServerUsb()}
 await load()
+await loadServerUsb()
+setInterval(async()=>{
+ if(document.hidden)return
+ try{
+  const list=await api('list')
+  loadServerUsb()
+  for(const field of document.querySelectorAll('.health')){
+   const d=list.find(x=>x.id===field.dataset.id)
+   if(!d||!!field.textContent!==d.online){
+    if(!document.querySelector('.access:not([hidden])'))await load()
+    return
+   }
+   field.textContent=healthText(d.health)
+  }
+ }catch{}
+},20000)
 </script></html>

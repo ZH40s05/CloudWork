@@ -1,11 +1,10 @@
-import {execFile} from 'node:child_process'
-import {promisify} from 'node:util'
+import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 
 const repo='ZH40s05/CloudWork'
 const page='https://github.com/'+repo+'/releases'
 const endpoint='/repos/'+repo+'/releases/latest'
-const current=JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version
+export const current=JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version
 const version=v=>{
   if(typeof v!=='string'||!/^v?\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)) throw Error('无效发行版本')
   return v.replace(/^v/,'').split('.').map(Number)
@@ -16,25 +15,56 @@ export function newer(tag,installed=current){
   return false
 }
 
-export async function latest(token=process.env.CW_GITHUB_TOKEN,request=fetch,run=promisify(execFile)){
-  if(token){
-    const res=await request('https://api.github.com'+endpoint,{redirect:'error',signal:AbortSignal.timeout(9000),
-      headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'}})
-    if(!res.ok) throw Error('GitHub '+res.status)
-    return (await res.json()).tag_name
+export async function stableRelease(request=fetch){
+  const res=await request('https://api.github.com'+endpoint,{redirect:'error',signal:AbortSignal.timeout(9000),
+    headers:{Accept:'application/vnd.github+json','User-Agent':'CloudWork/'+current}})
+  if(!res.ok)throw Error('GitHub '+res.status)
+  const release=await res.json()
+  if(release.draft||release.prerelease)throw Error('不是稳定发行版')
+  version(release.tag_name)
+  return release
+}
+
+export async function latest(request=fetch){return (await stableRelease(request)).tag_name}
+
+// Trust the digest from the official GitHub API, not a checksum adjacent to the download.
+export async function windowsInstaller(release,request=fetch){
+  const tag=release.tag_name
+  if(!newer(tag)||release.draft||release.prerelease)throw Error('不是新版正式发行')
+  const name=`CloudWork-Client-${tag.replace(/^v/,'')}-win-x64.exe`
+  const asset=release.assets?.find(a=>a.name===name)
+  const url=`https://github.com/${repo}/releases/download/${tag}/${name}`
+  if(asset?.browser_download_url!==url||asset.state!=='uploaded'||!Number.isSafeInteger(asset.size)||
+     asset.size<1||asset.size>200*1024*1024||!/^sha256:[0-9a-f]{64}$/.test(asset.digest))throw Error('缺少可信安装包')
+  const options={signal:AbortSignal.timeout(300000),redirect:'manual'}
+  let res=await request(url,options)
+  if(res.status===302){
+    const next=new URL(res.headers.get('location'))
+    await res.body?.cancel()
+    if(next.origin!=='https://release-assets.githubusercontent.com'||next.username||next.password)throw Error('下载来源异常')
+    res=await request(next,{...options,redirect:'error'})
   }
-  const {stdout}=await run('gh',['api','--hostname','github.com',endpoint,'--jq','.tag_name'],
-    {timeout:10000,windowsHide:true,maxBuffer:4096})
-  return stdout.trim()
+  if(res.status!==200||!res.body)throw Error('安装包下载失败')
+  const chunks=[],hash=createHash('sha256')
+  let size=0
+  for await(const chunk of res.body){
+    size+=chunk.length
+    if(size>asset.size)throw Error('安装包超长')
+    hash.update(chunk);chunks.push(chunk)
+  }
+  if(size!==asset.size||'sha256:'+hash.digest('hex')!==asset.digest)throw Error('安装包校验失败')
+  return Buffer.concat(chunks)
+}
+
+
+export function updateMessage(tag,installed=current){
+  if(newer(tag,installed))return `发现新版本 ${tag}（当前 ${installed}）`
+  if(newer(installed,tag))return `当前 ${installed} 高于最新正式版 ${tag}。`
+  return `已是最新正式版（${tag}）。`
 }
 
 if(import.meta.main){
-  console.log('CloudWork '+current)
-  try {
-    const tag=await latest()
-    console.log(newer(tag)?'发现新版本 '+tag+'，请核对发布页后手动安装。':'当前版本已是最新或更高。')
-  }catch{
-    console.log('无法确认最新版本。私有仓库需要已登录的 GitHub CLI 或只读 CW_GITHUB_TOKEN；也可用浏览器登录后查看。')
-  }
+  try{console.log(updateMessage(await latest()))}
+  catch{console.error('无法确认最新版本，请检查网络或稍后重试。');process.exitCode=1}
   console.log(page)
 }

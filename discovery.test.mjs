@@ -89,3 +89,18 @@ test('广播停止未收到回执时仍能超时清理，迟到回执不重复�
   done()
   assert.deepEqual(fake.calls, ['destroy'])
 })
+test('自定义广播名只用于显示，不能替换地址',async()=>{
+  const url='wss://home.local:7576/device', fake=mock()
+  advertise(url,{...fake,label:'工作室'})()
+  assert.equal(fake.calls[0][1].txt.label,'工作室')
+  const names={}, sources=mock([{...lan,txt:{label:'工作室'}},{...lan,host:'invalid.local',txt:{label:'a\nb'}}])
+  assert.deepEqual(await discover({...sources,names,timeoutMs:1,exec:async()=>({stdout:'{}'})}),[url,'wss://invalid.local:7576/device'])
+  assert.deepEqual(names,{[url]:'工作室'})
+})
+test('Tailnet 列表按节点短名显示，连接仍使用完整地址',async()=>{
+  const names={}, fake=mock()
+  const exec=async()=>({stdout:JSON.stringify({Peer:{one:{...peer,HostName:'old-pc'}}})})
+  const urls=await discover({...fake,names,exec,timeoutMs:1})
+  assert.deepEqual(urls,['wss://work.example.ts.net:7576/device'])
+  assert.equal(names[urls[0]],'work')
+})

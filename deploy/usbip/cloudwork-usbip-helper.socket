@@ -1,0 +1,13 @@
+[Unit]
+Description=CloudWork USB/IP privileged helper socket
+
+[Socket]
+ListenStream=/run/cloudwork-usbip/helper.sock
+DirectoryMode=0755
+SocketUser=root
+SocketGroup=work
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

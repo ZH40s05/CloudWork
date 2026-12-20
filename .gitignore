@@ -17,3 +17,10 @@ dist/
 CloudWork.exe
 tls/
 .cloudwork-server/
+__pycache__/
+*.pyc
+clients/windows/bin/
+# Keep third-party installers, executables and drivers outside Git.
+clients/windows/vendor/usbip/*/bin/
+clients/windows/vendor/usbip/*/installer/
+clients/windows/vendor/usbip/*/driver/

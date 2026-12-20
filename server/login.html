@@ -1,0 +1,32 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudWork · 管理登录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:20px;min-height:100dvh;display:grid;place-items:center;background:#f2f6fa;color:#183044;font:15px/1.55 system-ui,sans-serif}form{width:min(395px,100%);background:white;padding:clamp(22px,5vw,34px);border:1px solid #dce5ef;border-radius:22px;box-shadow:0 12px 48px #12334b0a}b{font-size:13px;letter-spacing:1.5px;color:#08695b}h1{font-size:24px;margin:.7em 0}label{display:block;margin-top:14px}input,button{font:inherit;padding:11px 12px;border-radius:10px;width:100%;border:1px solid #cbd8e3;margin-top:5px}button{background:#08695b;color:white;cursor:pointer;border:none;font-weight:600}button:disabled{opacity:.6}small,p{color:#617589;font-size:13px}output{display:block;color:#ae3830;margin:12px 0}a{color:#08695b}input:focus{outline:2px solid #08695b}[hidden]{display:none}
+</style>
+<form id="auth" data-mode="%%MODE%%" method="post"><b>CLOUDWORK SERVER</b><h1>管理登录</h1>
+<label id="previous" hidden>当前密码<input type="password" name="current" autocomplete="current-password"></label>
+<label><span id="caption">管理密码</span><input type="password" name="password" required minlength="6" maxlength="128" autocomplete="current-password"></label>
+<label id="confirm" hidden>确认新密码<input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label>
+<output role="alert"></output><button>登录</button><p>此浏览器将保持登录 30 天。</p><a hidden href="/">取消</a></form>
+<script type="module">
+const $=s=>document.querySelector(s), form=$('#auth'), mode=form.dataset.mode, fields=form.elements
+if(mode!=='login'){
+ const setup=mode==='setup'
+ $('h1').textContent=setup?'设置管理密码':'修改管理密码'
+ $('#caption').textContent='新密码 · 至少 6 位'
+ fields.password.autocomplete='new-password'
+ $('#previous').hidden=setup;fields.current.required=!setup
+ $('#confirm').hidden=false;fields.confirm.required=true
+ $('button').textContent=setup?'设置并登录':'保存新密码'
+ if(!setup){$('a').hidden=false;$('p').textContent='修改后，其他浏览器需要重新登录。'}
+}
+form.onsubmit=async e=>{
+ e.preventDefault();const out=$('output'),button=$('button')
+ if(mode!=='login'&&fields.password.value!==fields.confirm.value){out.textContent='两次输入的密码不一致';return}
+ button.disabled=true;out.textContent=''
+ try{
+  const res=await fetch('/'+mode,{method:'POST',headers:{'X-CloudWork':'panel','Content-Type':'application/json'},body:JSON.stringify({current:fields.current.value,password:fields.password.value})})
+  if(res.ok){form.reset();location.replace('/')}else out.textContent=(await res.json()).error||'请刷新页面后重试'
+ }catch{out.textContent='连接失败，请重试'}finally{button.disabled=false}
+}
+</script></html>

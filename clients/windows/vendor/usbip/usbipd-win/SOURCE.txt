@@ -1,0 +1,14 @@
+Product: usbipd-win - shares locally connected USB devices from Windows over USB/IP (service usbipd + VirtualBox-derived USB driver package)
+Version: 5.3.0 (x64)
+Upstream: https://github.com/dorssel/usbipd-win (release tag v5.3.0, published 2025-10-11)
+Download URL: https://github.com/dorssel/usbipd-win/releases/download/v5.3.0/usbipd-win_5.3.0_x64.msi
+Installer SHA-256: 1c984914aec944de19b64eff232421439629699f8138e3ddc29301175bc6d938
+License: GPL-3.0-only (SPDX; upstream LICENSES/GPL-3.0-only.txt); file LICENSE is upstream COPYING.md at tag v5.3.0 (https://raw.githubusercontent.com/dorssel/usbipd-win/v5.3.0/COPYING.md), identical in text to the COPYING.md shipped inside the MSI. The driver package derives from VirtualBox and is licensed GPL-3.0-only OR CDDL-1.0 (see VBoxUSB.inf header)
+Retrieval date: 2026-12-19
+
+Build inputs only. Extract offline; do not run the installer.
+relative path | size (bytes) | SHA-256 | kind | signature status
+usbipd-win/driver/VBoxUSB.inf | 2927 | cda864ac82fff516f208ca18967c876069f41947caf6e7aa94b7d0bfe1b1cb0d | driver file (INF; USB class; provider Oracle Corporation; DriverVer 09/10/2025, 7.2.2.20484) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service
+usbipd-win/driver/VBoxUSB.sys | 181728 | 06cee818949d6dce18e6ec291b8ac521a5f0c168c792be8eacd7a8ae99d8fdf9 | driver file (kernel-mode driver) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service
+usbipd-win/driver/VBoxUSB.cat | 11974 | 021addb8c696fb291a93b3e398cf1f7d3f9d9a4e7cf669360d3d7e1f00c08299 | driver file (catalog) | Valid; CN=Microsoft Windows Hardware Compatibility Publisher (WHQL), timestamped by Microsoft Time-Stamp Service
+usbipd-win/driver/VBoxUSBMon.sys | 196704 | ffcad560ac7714460248631aa17238f4d2ad9fd5aed87531b93dab410d23fd87 | driver file (kernel-mode driver, USB monitor; installed by usbipd.exe, not listed in VBoxUSB.inf) | Valid; CN="Oracle America, Inc.", issuer DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1, timestamped by DigiCert

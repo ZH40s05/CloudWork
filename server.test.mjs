@@ -1,7 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import {settings} from './server/hub.mjs'
+import {once} from 'node:events'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {Readable} from 'node:stream'
+import {autoNamed,tailDirectory} from './server/names.mjs'
+import {execFileSync} from 'node:child_process'
+import {adminSettings,adminAuth,page} from './server/admin.mjs'
+import metadata from './package.json' with {type:'json'}
+import {existsSync,mkdtempSync,realpathSync,rmSync,readFileSync} from 'node:fs'
+import {hub,settings} from './server/hub.mjs'
+
+test('管理首页页脚显示服务端版本',()=>{
+  let html
+  page({writeHead(){},end(body){html=body}},'./index.html')
+  assert.ok(html.includes(`<footer>v${metadata.version}</footer>`))
+})
 
 test('原生服务默认回环；公开设备入口必须有完整 TLS 配置',()=>{
   const s=settings({})
@@ -28,4 +42,109 @@ test('两侧运行时的本地依赖保持单向，客户不引用服务端，�
   }
   for(const f of ['tray','desktop-check']) visit(new URL('./clients/windows/'+f+'.mjs',import.meta.url),/\/server\//)
   visit(new URL('./server/hub.mjs',import.meta.url),/\/(clients|client-core)\//)
+})
+test('服务器名称：仅管理员能修改、重启持久、无效名称不覆盖原值',async t=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),'cw-name-'))
+  const app=hub(dir)
+  t.after(()=>{app.ws.close();app.web.close();assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})})
+  app.web.listen(0,'127.0.0.1');await once(app.web,'listening')
+  const request=(name,key=app.admin)=>fetch('http://127.0.0.1:'+app.web.address().port+'/server-name',
+    {method:'POST',headers:{'X-CloudWork':key},body:JSON.stringify({name})})
+  assert.equal((await request('书房','invalid')).status,403)
+  assert.equal((await request('书房')).status,200)
+  for(const bad of [' ','a'.repeat(41),'a\nb','x\u202E',{}])assert.equal((await request(bad)).status,400)
+  const reopened=hub(dir);assert.equal(reopened.getName(),'书房');reopened.ws.close()
+  assert.equal((await request('')).status,200);assert.equal(app.getName(),'')
+})
+test('服务器本机 USB 开关持久化，旧 CW_USB 默认保留且无助手不宣称可用',async t=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),'cw-usb-settings-'))
+  const previous=process.env.CW_USB,helper=process.env.CW_USB_HELPER
+  process.env.CW_USB='1';delete process.env.CW_USB_HELPER
+  const app=hub(dir)
+  t.after(()=>{app.ws.close();app.web.close();if(previous===undefined)delete process.env.CW_USB;else process.env.CW_USB=previous;if(helper===undefined)delete process.env.CW_USB_HELPER;else process.env.CW_USB_HELPER=helper
+    assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})})
+  app.web.listen(0,'127.0.0.1');await once(app.web,'listening')
+  const post=(url,data={},key=app.admin)=>fetch('http://127.0.0.1:'+app.web.address().port+url,{method:'POST',headers:{'X-CloudWork':key},body:JSON.stringify(data)})
+  assert.equal((await post('/usbip-status')).status,404)
+  const initial=await (await post('/usb')).json();assert.equal(initial.enabled,true);assert.equal(initial.receive,false);assert.equal(initial.available,false);assert.equal(initial.descriptor.enabled,false);assert.equal(initial.descriptor.canImport,false);assert.equal(initial.descriptor.canExport,false)
+  assert.equal((await post('/usb',{key:'receive',value:true},'invalid')).status,403)
+  const enabled=await (await post('/usb',{key:'enabled',value:false})).json();assert.equal(enabled.enabled,false);assert.equal(enabled.receive,false)
+  const receive=await (await post('/usb',{key:'receive',value:true})).json();assert.equal(receive.receive,true)
+  app.ws.close();app.web.close()
+  const reopened=hub(dir);t.after(()=>{reopened.ws.close();reopened.web.close()})
+  reopened.web.listen(0,'127.0.0.1');await once(reopened.web,'listening')
+  const persisted=await (await fetch('http://127.0.0.1:'+reopened.web.address().port+'/usb',{method:'POST',headers:{'X-CloudWork':reopened.admin},body:'{}'})).json()
+  assert.equal(persisted.enabled,false);assert.equal(persisted.receive,true);assert.equal(persisted.descriptor.enabled,false)
+})
+test('Tailnet 管理：初始化、鉴权、跨站防护、持久登录、改密撤销、退出与过期',async t=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),'cw-remote-'))
+  t.after(()=>{assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})})
+  let time=0
+  const config={bind:'100.64.0.20',port:7577,dns:'desk.example.test',alias:'desk'},host='100.64.0.20:7577'
+  const open=()=>adminAuth(dir,config,()=>time,(res,data,status=200)=>{res.status=status})
+  let auth=open()
+  async function post(url,data={},cookie='',extra={},ip='100.64.0.16'){
+    const req=Object.assign(Readable.from([JSON.stringify(data)]),{url,method:'POST',socket:{remoteAddress:ip},
+      headers:{host,origin:'https://'+host,'x-cloudwork':'panel',cookie,...extra}})
+    const res={setHeader(k,v){if(k==='Set-Cookie')this.cookie=v}}
+    await auth(req,res,()=>{res.status=200});return res
+  }
+  const password='123456',newPass='654321'
+  assert.ok(!existsSync(join(dir,'admin-setup.code')))
+  assert.equal((await post('/list')).status,401)
+  assert.equal((await post('/setup',{password:'12345'})).status,400)
+  assert.equal((await post('/setup',{password},'',{},'192.168.1.5')).status,403)
+  const first=await post('/setup',{password});assert.equal(first.status,200)
+  assert.match(first.cookie,/Secure; HttpOnly; SameSite=Strict; Max-Age=2592000/)
+  const a=first.cookie.split(';')[0]
+  assert.ok(!existsSync(join(dir,'admin-setup.code')))
+  assert.equal((await post('/setup',{password})).status,403)
+  auth=open();assert.equal((await post('/list',{},a)).status,200)
+  assert.equal((await post('/mcp',{},a)).status,404)
+  for(const host of ['desk:7577','desk.example.test:7577'])
+    assert.equal((await post('/list',{},a,{host,origin:'https://'+host})).status,200)
+  for(const host of ['desk:7577','desk.example.test:7577','desk.evil:7577','desk:7576'])
+    assert.equal((await post('/list',{},a,{host})).status,403)
+  for(const host of ['desk.evil:7577','desk:7576','desk-other:7577'])
+    assert.equal((await post('/list',{},a,{host,origin:'https://'+host})).status,403)
+  for(const header of [{host:'invalid'},{origin:'https://example.org'},{'x-cloudwork':''}])
+    assert.equal((await post('/list',{},a,header)).status,403)
+  assert.equal((await post('/login',{password:newPass})).status,401)
+  const b=(await post('/login',{password})).cookie.split(';')[0]
+  const c=(await post('/password',{current:password,password:newPass},b)).cookie.split(';')[0]
+  for(const old of [a,b])assert.equal((await post('/list',{},old)).status,401)
+  assert.equal((await post('/list',{},c)).status,200)
+  await post('/logout',{},c);assert.equal((await post('/list',{},c)).status,401)
+  const d=(await post('/login',{password:newPass})).cookie.split(';')[0]
+  time+=30*86400000;assert.equal((await post('/list',{},d)).status,401)
+  for(let i=0;i<6;i++)assert.equal((await post('/login',{password})).status,401)
+  assert.equal((await post('/login',{password})).status,429)
+  assert.throws(()=>settings({CW_ADMIN_BIND:'0.0.0.0'}),/Tailnet/)
+  assert.throws(()=>settings({CW_ADMIN_BIND:'100.64.0.20'}),/TLS/)
+})
+test('尾网按连接地址识别两端，尊重别名，回退主机名且不查询普通局域网',async()=>{
+  let count=0
+  const lookup=tailDirectory(async()=>{count++;return {stdout:JSON.stringify({
+    Self:{DNSName:'studio.example.net.',HostName:'linux',TailscaleIPs:['100.64.0.20']},
+    Peer:{a:{DNSName:'desk.example.net.',HostName:'win',TailscaleIPs:['100.64.0.16']},b:{HostName:'fallback',TailscaleIPs:['100.64.0.17']}}
+  })}})
+  assert.deepEqual(await lookup('192.168.1.1','192.168.1.2'),{});assert.equal(count,0)
+  assert.deepEqual(await lookup('100.64.0.20','100.64.0.16'),{server:'studio',device:'desk'})
+  assert.equal((await lookup('100.64.0.20','100.64.0.17')).device,'fallback');assert.equal(count,1)
+  const record=autoNamed({name:'win'},'win','desk');assert.equal(record.name,'desk')
+  assert.equal(autoNamed(record,'win').name,'win')
+  assert.equal(autoNamed({name:'办公室'},'win','desk').name,'办公室')
+  assert.equal(autoNamed({name:'win',manualName:true},'win','desk').name,'win')
+  const missing=tailDirectory(async()=>{throw Error()});assert.deepEqual(await missing('100.64.0.20','100.64.0.16'),{})
+})
+test('管理短名只从已配置完整域名及证书显式 SAN 派生',()=>{
+  const env={CW_ADMIN_BIND:'100.64.0.20',CW_ADMIN_DNS:'Desk.Example.Test.'}
+  const config=extra=>adminSettings(env,{cert:execFileSync('openssl',[
+    'req','-x509','-newkey','ed25519','-nodes','-keyout','/dev/null','-subj','/CN=desk',
+    '-addext','subjectAltName=DNS:desk.example.test,IP:100.64.0.20'+extra
+  ],{stdio:['ignore','pipe','pipe']})},[])
+  assert.equal(config(',DNS:desk').alias,'desk')
+  assert.equal(config('').alias,undefined)
+  assert.equal(config(',DNS:elsewhere').alias,undefined)
+  assert.throws(()=>adminSettings({...env,CW_ADMIN_CERT:'only'}, {},[]),/必须同时设置/)
 })

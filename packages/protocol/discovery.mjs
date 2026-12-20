@@ -1,8 +1,18 @@
 import Bonjour from 'bonjour-service'
+import {isIPv4} from 'node:net'
 export const service = {type: 'cloudwork', protocol: 'tcp'}
 export const port = 7576
 
-// Only DNS labels are accepted. Never interpret peer-supplied URLs, IPs or TXT data.
+export const tailIP=ip=>isIPv4(ip) && /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
+export const tailName=node=>hostname(node?.DNSName)?.split('.')[0] || displayName(node?.HostName)
+
+// Display only: never turn TXT data into a connection address.
+export function displayName(value) {
+  if(typeof value!=='string'||value.length>40||!value.isWellFormed()||/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(value))return
+  return value.trim()
+}
+
+// Only DNS labels are accepted for routing.
 export function hostname(value) {
   if (typeof value !== 'string' || value.length > 254 || !/^[a-zA-Z0-9.-]+$/.test(value)) return
   const host = value.replace(/\.$/, '').toLowerCase()

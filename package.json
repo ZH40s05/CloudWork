@@ -1,6 +1,6 @@
 {
   "name": "cloudwork-bridge",
-  "version": "0.3.2",
+  "version": "0.3.5",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,13 +9,14 @@
   "scripts": {
     "start": "node server/hub.mjs",
     "device": "node packages/client-core/device.mjs",
-    "test": "node --test test.mjs discovery.test.mjs tasks.test.mjs release.test.mjs tray.test.mjs server.test.mjs",
+    "test": "node --test test.mjs usb.test.mjs usb-endpoint.test.mjs usb-helper.test.mjs ssh.test.mjs discovery.test.mjs tasks.test.mjs release.test.mjs tray.test.mjs desktop-capture.test.mjs server.test.mjs installer.test.mjs recovery.test.mjs lifecycle.test.mjs session-stability.test.mjs usb-readiness.test.mjs maintenance.test.mjs",
     "desktop-check": "node clients/windows/desktop-check.mjs",
     "updates": "node packages/update.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "bonjour-service": "^1.4.4",
+    "ssh2": "1.17.0",
     "ws": "^8.18.3"
   }
 }

@@ -1,13 +1,13 @@
 import {service,port,hostname,createBonjour} from '../packages/protocol/discovery.mjs'
 
-export function advertise(url, {bonjour = createBonjour} = {}) {
+export function advertise(url, {bonjour = createBonjour, label} = {}) {
   const match = typeof url === 'string' && /^wss:\/\/([a-zA-Z0-9.-]+):7576\/device$/.exec(url)
   const host = match && hostname(match[1])
   if (!host) throw new TypeError('广播地址必须是 wss://主机名:7576/device')
   const client = bonjour()
   let published
   try {
-    published = client.publish({...service, name: host.slice(0, 63), port, host})
+    published = client.publish({...service, name: host.slice(0, 63), port, host, ...(label?{txt:{label}}:{})})
   } catch (error) {
     client.destroy()
     throw error

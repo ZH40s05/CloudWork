@@ -1,14 +1,16 @@
 """Build from two verified upstream archives, with npm and NSIS 3."""
 import hashlib, json, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
+from windows_usb import stage_usbip
 
 root = Path(__file__).resolve().parents[1]
 version = json.loads((root/'package.json').read_text())['version']
 out = root/'dist'/f'CloudWork-Client-{version}-win-x64.exe'
 out.parent.mkdir(exist_ok=True)
 modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windows/desktop-check.mjs '
-           'clients/windows/check-window.ps1 packages/client-core/device.mjs packages/client-core/tasks.mjs '
-           'packages/protocol/policy.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
+           'clients/windows/desktop-capture.mjs clients/windows/usb-maintenance.mjs '
+           'packages/client-core/device.mjs packages/client-core/tasks.mjs '
+            'packages/protocol/policy.mjs packages/protocol/ssh.mjs packages/client-core/ssh.mjs packages/protocol/usb.mjs packages/protocol/usb-endpoint.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
            'package.json package-lock.json').split()
 
 def extract(archive, expected, dest, only=None):
@@ -28,17 +30,33 @@ with tempfile.TemporaryDirectory() as tmp:
     stage = base/'app'
     stage.mkdir()
     shutil.copyfile(sys.argv[3], stage/'CloudWork.exe')
+    shutil.copyfile(Path(sys.argv[3]).with_name('CloudWorkProbe.exe'), stage/'CloudWorkProbe.exe')
+    shutil.copyfile(Path(sys.argv[3]).with_name('CloudWorkCapture.exe'), stage/'CloudWorkCapture.exe')
+    runtime = Path(sys.argv[4])
+    if len(sys.argv)>5:
+        # Export only the public leaf certificate, even for a combined input PEM.
+        subprocess.run(['openssl','x509','-in',sys.argv[5],'-out',stage/'development-public.pem'],check=True)
+    for name in ('flutter_windows.dll', 'LICENSE.windows_flutter.md', 'data/icudtl.dat',
+                 'data/app.so', 'data/flutter_assets/AssetManifest.bin'):
+        if not (runtime/name).is_file():
+            raise FileNotFoundError(runtime/name)
+    for name in ('flutter_windows.dll', 'LICENSE.windows_flutter.md'):
+        shutil.copyfile(runtime/name, stage/name)
+    shutil.copytree(runtime/'data', stage/'data')
     for name in modules:
         (stage/name).parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root/name, stage/name)
     subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--no-bin-links'], cwd=stage, check=True)
-    (stage/'package.json').write_text(json.dumps({'name':'cloudwork-client','version':version,'type':'module'}))
+    package = {'name':'cloudwork-client','version':version,'type':'module'}
     (stage/'package-lock.json').unlink()
     extract(Path(sys.argv[1]),'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f',stage,{'node.exe','LICENSE'})
     (stage/'LICENSE').rename(stage/'Node-LICENSE.txt')
     extract(Path(sys.argv[2]),'c64087ffe9b0d6b07bc1698ab792e93c90b4bc7d884017346c79b8ddb2ac4fab',stage/'driver')
     for name in ['driver/cua-driver.exe','driver/cua-driver-uia.exe','driver/LICENSE','driver/THIRD_PARTY_NOTICES.md','node.exe']:
         if not (stage/name).is_file(): raise FileNotFoundError(name)
+    stage_usbip(root, stage)
+    package['usbMaintenanceSha256'] = hashlib.sha256((stage/'CloudWorkUsbHelper.exe').read_bytes()).hexdigest()
+    (stage/'package.json').write_text(json.dumps(package))
     # Delete only files we ship; preserve user files and pairing state.
     manifest = base/'remove.nsh'
     with manifest.open('w', encoding='utf-8') as f:

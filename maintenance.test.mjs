@@ -1,0 +1,70 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {EventEmitter} from 'node:events'
+import {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {createHash} from 'node:crypto'
+import {maintainUsb} from './clients/windows/usb-maintenance.mjs'
+import {probeWindowsUsb} from './packages/protocol/usb-endpoint.mjs'
+import {controller} from './clients/windows/tray.mjs'
+import {attach} from './packages/client-core/device.mjs'
+
+function folder(t){
+  const path=mkdtempSync(join(tmpdir(),'cw-maintenance-'))
+  t.after(()=>rmSync(path,{recursive:true,force:true}))
+  return path
+}
+test('旧版或不匹配的助手不可运行，组件维护仅允许固定命令，不经 shell',async t=>{
+  const app=folder(t),calls=[]
+  const exe=join(app,'CloudWorkUsbHelper.exe'),meta=join(app,'package.json')
+  writeFileSync(exe,'fixture');writeFileSync(meta,'{}')
+  const run=(...args)=>{calls.push(args);const child=new EventEmitter();queueMicrotask(()=>child.emit('exit',0));return child}
+  await assert.rejects(maintainUsb(app,'install',run))
+  writeFileSync(meta,JSON.stringify({usbMaintenanceSha256:createHash('sha256').update('fixture').digest('hex')}))
+  await assert.rejects(maintainUsb(app,'--service',run))
+  await maintainUsb(app,'install',run);await maintainUsb(app,'remove',run)
+  assert.deepEqual(calls.map(([file,args,o])=>[file,args,o.shell]),[[exe,['--install','--app',app],false],[exe,['--uninstall'],false]])
+  writeFileSync(exe,'changed');await assert.rejects(maintainUsb(app,'install',run));assert.equal(calls.length,2)
+})
+test('组件探测区分未安装、仅助手和主控就绪，不执行附加操作',async()=>{
+  for(let i=0;i<3;i++){
+    const calls=[]
+    const info=await probeWindowsUsb('test',async (_,args)=>{
+      calls.push(args)
+      if(calls.length>i)throw Error()
+      return {out:'{"helper":true}'}
+    })
+    assert.match(info,[/助手未就绪/,/接收主控未就绪/,/接收主控可读取/][i])
+    assert.deepEqual(calls,[['cloudwork-status'],['port']].slice(0,i+1))
+  }
+})
+test('配对、开关、重连不安装组件；维护只在断开时显式执行，且不修改权限',async t=>{
+  const root=folder(t),calls=[],events=[]
+  const req={action:'usbComponent',operation:'install'}
+  const connect={action:'connect',url:'wss://test/device'}
+  const ctl=controller(root,m=>events.push(m),{platform:'win32',maintenance:async(_,op)=>calls.push(op),
+    start:async({ui})=>{ui.paired(connect.url);return {terminate(){},setUsb(){}}}})
+  await ctl.command(connect)
+  await ctl.command({action:'permissions',key:'usb',value:true})
+  const file=join(root,'permissions.json'),saved=readFileSync(file,'utf8')
+  await ctl.command(req);assert.deepEqual(calls,[])
+  assert.match(events.at(-1).text,/断开/)
+  await ctl.command({action:'disconnect'});await ctl.command(req)
+  assert.deepEqual(calls,['install']);assert.equal(readFileSync(file,'utf8'),saved)
+  assert(!existsSync(join(root,'usbip-setup.json')))
+})
+test('本机撤权再恢复后不交付旧截图，也不补发操作',async()=>{
+  for(const phase of ['paint','driver']){
+    let revision=0,calls=0
+    const s=new EventEmitter(),frames=[]
+    s.readyState=1;s.send=m=>frames.push(JSON.parse(m));s.terminate=()=>assert.fail()
+    const params={name:'get_desktop_state',arguments:{}}
+    const driver={tools:[params],client:{async callTool(){calls++;revision+=2;return {content:[{type:'text',text:'old-frame'}]}}}}
+    attach(s,driver,{},()=>true,()=>{},async()=>{if(phase==='paint')revision+=2},null,null,null,()=>revision)
+    const recv=msg=>s.listeners('message')[0](JSON.stringify(msg),false)
+    await recv({paired:'yes'});await recv({key:'k',params})
+    assert.equal(frames[0].result.isError,true);assert.doesNotMatch(JSON.stringify(frames),/old-frame/)
+    assert.equal(calls,phase==='paint'?0:1)
+  }
+})

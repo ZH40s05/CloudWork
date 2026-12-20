@@ -1,7 +1,6 @@
 import {spawn} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
-import {readFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import {connectDriver,combine} from '../../packages/client-core/device.mjs'
@@ -15,10 +14,8 @@ export function checkBatch(pid,window_id,value){
 
 async function check(){
   if(process.platform!=='win32') throw Error('需要 Windows 交互桌面')
-  const script=readFileSync(new URL('./check-window.ps1',import.meta.url),'utf8')
-  const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
-  // The first WinForms window inherits STARTF_USESHOWWINDOW. It must be visible to UIA.
-  const win=spawn(exe,['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:false,stdio:['ignore','pipe','inherit']})
+  const exe=fileURLToPath(new URL('../../CloudWorkProbe.exe',import.meta.url))
+  const win=spawn(exe,['--check'],{stdio:['ignore','pipe','inherit']})
   const lines=createInterface({input:win.stdout})
   const ready=Promise.withResolvers(), result=Promise.withResolvers(), failure=Promise.withResolvers()
   lines.on('line',s=>{

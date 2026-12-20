@@ -1,6 +1,7 @@
 """Build the Linux x64 server with its verified Node runtime."""
 import hashlib, json, shutil, subprocess, sys, tarfile, tempfile
 from pathlib import Path
+from windows_usb import stage_usbip
 
 root = Path(__file__).resolve().parents[1]
 dist = root/'dist'
@@ -13,12 +14,18 @@ if hashlib.sha256(runtime.read_bytes()).hexdigest() != '4f2b175a6d53a5c617a80dba
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)/'cloudwork-server'
     base.mkdir()
-    for name in ['package.json','package-lock.json','server/hub.mjs','server/advertise.mjs','server/sessions.mjs',
-                 'server/index.html','packages/protocol/policy.mjs','packages/protocol/discovery.mjs','packages/update.mjs']:
+    for name in ['package.json','package-lock.json','server/hub.mjs','server/usb.mjs','server/ssh.mjs','packages/protocol/ssh.mjs','packages/protocol/usb.mjs','packages/protocol/usb-endpoint.mjs','server/advertise.mjs','server/sessions.mjs','server/cua-0.59.3.json',
+                 'server/names.mjs','server/login.html','server/admin.mjs','server/index.html','packages/protocol/policy.mjs','packages/protocol/discovery.mjs','packages/update.mjs']:
         (base/name).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(root/name, base/name)
     shutil.copyfile(root/'deploy/START.md',base/'START.md')
     shutil.copyfile(root/'deploy/cloudwork.service',base/'cloudwork.service')
+    # Ship the one-click USB/IP preparation scripts with the server package.
+    shutil.copytree(root/'deploy/usbip', base/'usbip', ignore=shutil.ignore_patterns('__pycache__'))
+    if '--windows-usb' in sys.argv[2:]:
+        payload = base/'windows-usb'
+        payload.mkdir()
+        stage_usbip(root, payload)
     subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-bin-links','--no-audit','--no-fund'],cwd=base,check=True)
     (base/'package-lock.json').unlink()
     (base/'package.json').write_text(json.dumps(dict(name='cloudwork-server',version=version,type='module')))

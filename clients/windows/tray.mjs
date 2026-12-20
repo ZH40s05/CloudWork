@@ -1,104 +1,445 @@
-import {randomUUID} from 'node:crypto'
+import {spawn as spawnProcess} from 'node:child_process'
+import {once} from 'node:events'
+import {createHash,randomUUID} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
+import {copyFileSync} from 'node:fs'
 import {createInterface} from 'node:readline'
 import {join} from 'node:path'
-import {existsSync, readFileSync, rmSync} from 'node:fs'
+import {existsSync, readFileSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
 import {startDevice} from '../../packages/client-core/device.mjs'
+import {maintainUsb} from './usb-maintenance.mjs'
+import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
+import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
 import {discover} from '../../packages/client-core/discovery.mjs'
-import {latest,newer} from '../../packages/update.mjs'
+import {current as clientVersion,latest,newer,updateMessage,stableRelease,windowsInstaller} from '../../packages/update.mjs'
+
+// Only send risk and native target IDs over the private tray pipe, never input text.
+export function activityFor({name,arguments:a}){
+  if(['ssh_exec','project_task','list_apps','list_windows','get_guide'].includes(name))return {mode:'background'}
+  if(name==='get_desktop_state')return {mode:'foreground',desktopRead:true}
+  if(['bring_to_front','set_window_frame','launch_app'].includes(name))return {mode:'foreground'}
+  const targets=new Set()
+  const steps=name==='run_steps'?a.steps:[{args:a}]
+  if(a.foreground_fallback || a.delivery_mode==='foreground') return {mode:'foreground'}
+  for(const step of steps){
+    const args=step.args??{}
+    const id=args.window_id??a.window_id
+    if(args.delivery_mode==='foreground'||args.foreground_fallback||!Number.isSafeInteger(id)||id<=0||
+       args.target?.kind==='desktop'||args.app||args.window||args.pid&&a.pid!==args.pid&&!args.window_id)
+      return {mode:'foreground'}
+    targets.add(id)
+  }
+  const observed=a.observe?.window_id
+  if(observed!=null){
+    if(!Number.isSafeInteger(observed)||observed<=0)return {mode:'foreground'}
+    targets.add(observed)
+  }
+  return {mode:'target',windows:[...targets]}
+}
+
+// One outstanding call per lane. Ignore late completions from a prior socket.
+export function activityTracker(send,{paintMs=250,reader}={}){
+  let serial=0, lastEnd=Date.now()
+  const active=new Map()
+  function paint(hint){
+    const id=++serial, cancel=new AbortController()
+    const ready=new Promise(resolve=>{
+      const timer=setTimeout(resolve,paintMs)
+      active.set(id,{ack:hwnd=>{clearTimeout(timer);resolve(hwnd)},cancel})
+    })
+    send({type:'activity',id,...hint})
+    return {id,ready,signal:cancel.signal}
+  }
+  function finish(id){
+    const call=active.get(id)
+    if(!call)return
+    lastEnd=Date.now();active.delete(id);call.ack();call.cancel.abort()
+    send({type:'end',id})
+  }
+  return {
+    async begin(params,allowed=()=>true){
+      const hint=activityFor(params)
+      if(hint.desktopRead && reader?.accepts(params.arguments)){
+        // Never arm global capture exclusion while the session-only reader runs.
+        const shot=paint({mode:'foreground',nativeRead:true})
+        const hwnd=await shot.ready
+        let frame
+        if(!shot.signal.aborted && hwnd && allowed()){
+          try{frame=await reader.read(hwnd,params.arguments.max_image_dimension??0,shot.signal)}catch{}
+        }
+        if(shot.signal.aborted)return
+        if(frame){
+          const end=()=>finish(shot.id)
+          end.mapDesktop=result=>withDesktopFrame(result,frame)
+          return end
+        }
+        // Repaint under a fresh ID so a late acknowledgement cannot release fallback early.
+        finish(shot.id)
+      }
+      const call=paint(hint)
+      if(hint.mode!=='background')await call.ready
+      return ()=>finish(call.id)
+    },
+    idle(quietMs=60000){return active.size===0&&Date.now()-lastEnd>=quietMs},
+    painted(id,hwnd){active.get(id)?.ack(hwnd)},
+    reset(){for(const call of active.values()){call.ack();call.cancel.abort()}active.clear();send({type:'idle'})}
+  }
+}
+
+// Short addresses are a convenience only. Never turn a remote endpoint into plain WS.
+export function serverAddress(value){
+  const text=value?.trim()
+  if(!text)throw Error('请先选择服务器，或输入主机名或 IP 地址。')
+  try{
+    const url=new URL(text.includes('://')?text:'wss://'+text)
+    if(url.username||url.password||url.search||url.hash||!['/','/device'].includes(url.pathname))throw Error()
+    if(url.protocol!=='wss:'&&!(url.protocol==='ws:'&&url.hostname==='127.0.0.1'))throw Error()
+    if(!text.includes('://')&&!url.port&&!/:443(?:\/|$)/.test(text))url.port='7576'
+    url.pathname='/device'
+    return url.href
+  }catch{throw Error('地址格式不正确。可输入主机名、IP 或完整的 wss:// 地址。')}
+}
+
+function connectionHint(code,bound){
+  if(['ENOTFOUND','EAI_AGAIN'].includes(code))return '找不到主机。请检查名称，或改用 IP 地址。'
+  if(['ECONNREFUSED','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH'].includes(code))return '无法访问服务器。请检查网络、端口和服务状态。'
+  if(/CERT|TLS|SSL|ISSUER|SELF_SIGNED/.test(code||''))return '无法验证证书。请核对服务器名称和受信任证书。'
+  return bound?'未能连接已配对的服务器。请检查服务和设备授权。':'未能连接。请核对服务器地址和设备服务状态。'
+}
+
+// The privileged USB helper listens on this pipe; the endpoint reads its path from the environment.
+export const USB_HELPER_PIPE='\\\\.\\pipe\\CloudWorkUsbHelper'
 
 // Only the parent tray process owns these two anonymous pipes.
-export function controller(root,send,{deadline=45000}={}){
-  let session, closing=false
+// Only record the check time and validated public tag, never credentials or device identity.
+export function updateChecker(root,send,query=latest,now=Date.now,apply=async()=>false){
+  const file=join(root,'update-check.json'),day=86400000
+  let pending
+  return async function check(automatic=false,force=false){
+    if(automatic&&!force){
+      try{
+        const {checked}=JSON.parse(readFileSync(file,'utf8'))
+        const age=now()-checked
+        if(age>=0&&age<day)return
+      }catch{}
+    }
+    try{
+      pending??=query().finally(()=>{pending=undefined})
+      const release=await pending,tag=release.tag_name??release,text=updateMessage(tag)
+      if(automatic){
+        try{
+          mkdirSync(root,{recursive:true})
+          writeFileSync(file,JSON.stringify({checked:now(),tag}),{mode:0o600})
+        }catch{}
+      }
+      if(newer(tag)){
+        if(await apply(release,automatic))return
+        if(automatic)return send({type:'updateAvailable',text})
+      }
+      if(!automatic)send({type:'update',text})
+    }catch{
+      if(!automatic)send({type:'update',text:'暂时无法查询更新，请检查网络或稍后重试。'})
+    }
+  }
+}
+
+async function launchInstaller(root,bytes){
+  if(process.platform!=='win32')throw Error('仅支持 Windows')
+  const dir=join(root,'updates','upgrade-'+randomUUID())
+  mkdirSync(dir,{recursive:true})
+  const file=join(dir,'setup.exe'),guard=join(dir,'Guard.exe')
+  copyFileSync(join(import.meta.dirname,'..','..','CloudWork.exe'),guard)
+  const digest=createHash('sha256').update(bytes).digest('hex')
+  writeFileSync(file,bytes,{flag:'wx',mode:0o700})
+  try{
+    const child=spawnProcess(guard,['--guard-update',digest],{cwd:dir,detached:true,stdio:'ignore',windowsHide:true})
+    const [code]=await once(child,'exit')
+    // A successful upgrade stops this worker before replacing program files.
+    throw Error('安装程序未接管：'+code)
+  }finally{rmSync(file,{force:true})}
+}
+
+export function controller(root,send,{retryMs=1000,start=startDevice,scan=discover,query=stableRelease,downloadInstaller=windowsInstaller,install=launchInstaller,idle,
+  maintenance=maintainUsb,platform=process.platform,app=join(import.meta.dirname,'..','..'),exists=existsSync,now=Date.now}={}){
+  const win32=platform==='win32'
+  const reader=win32?desktopReader(join(app,'CloudWorkCapture.exe')):null
+  const activity=activityTracker(send,{reader})
+  let session, closing=false, maintaining=false, installing=false, download, generation=0
+  let pauses=0,desktopChanges=0
+  const settings=join(root,'update-settings.json')
+  let silentUpdate=false
+  try{silentUpdate=JSON.parse(readFileSync(settings,'utf8')).silentUpdate===true}catch{}
+  const checkUpdates=updateChecker(root,send,query,now,async (release,automatic)=>{
+    if(closing)return true
+    if(download||installing){
+      if(!automatic){
+        if(download)download.manual=true
+        send({type:'update',text:'已有更新任务，空闲时将静默安装。'})
+      }
+      return true
+    }
+    if(automatic&&!silentUpdate)return false
+    const job=download={manual:!automatic,ticket:generation}
+    const allowed=()=>!closing&&(job.manual||job.ticket===generation)
+    try{
+      if(job.manual)send({type:'update',text:`正在下载 ${release.tag_name}，校验通过后将自动安装。`})
+      const bytes=await downloadInstaller(release)
+      let notified=false
+      while(allowed()){
+        if(!maintaining&&(!session||session.state==='online')&&(idle??activity.idle)(job.manual?0:60000)){
+          installing=true
+          await install(root,bytes)
+          return true
+        }
+        if(job.manual&&!notified){
+          send({type:'update',text:'下载已校验。等待远程操作结束并解除暂停或重连后安装。'})
+          notified=true
+        }
+        await delay(1000)
+      }
+    }catch{
+      const text=installing?'无法启动安装，请退出占用程序后重试。':'下载或校验失败，未安装。请稍后重试。'
+      installing=false
+      if(allowed())send({type:'updateFailed',text})
+    }finally{download=undefined}
+    return true
+  })
+  const file=join(root,'permissions.json')
+  let prefs={cua:true,foreground:false,usb:false,usbReceive:false},manualOnly=false
+  if(existsSync(file)){
+    try{
+      const data=JSON.parse(readFileSync(file,'utf8'))
+      manualOnly=data.master===false // A legacy disabled installation must not auto-connect.
+      prefs={cua:data.cua===true,foreground:data.foreground===true,usb:data.usb===true,usbReceive:data.usbReceive===true}
+    }catch{prefs={cua:false,foreground:false,usb:false,usbReceive:false};manualOnly=true}
+  }
+  function savePrefs(next,manual=manualOnly){
+    try{
+      mkdirSync(root,{recursive:true})
+      writeFileSync(file+'.tmp',JSON.stringify(manual?{...next,master:false}:next),{mode:0o600})
+      renameSync(file+'.tmp',file)
+    }catch{status();throw Error('无法保存权限，仍使用原设置')}
+    prefs=next;manualOnly=manual
+  }
   const saved=()=>{
     const file=join(root,'device','device.json')
     return existsSync(file)?JSON.parse(readFileSync(file,'utf8')).url:''
   }
-  const status=()=>send({type:'status',state:session?.state||'offline',host:session?.address||''})
-  function answer(id,allow){
-    const op=session?.pending
-    if(!op||op.id!==id) return
-    session.pending=null;clearTimeout(op.timer)
-    op.resolve(allow===true && session.state==='online' && Date.now()<op.until)
-    send({type:'dismiss',id})
+  // Keep display metadata separate from the credential file.
+  const labelFile=join(root,'server-label.json')
+  let label={}
+  try{label=JSON.parse(readFileSync(labelFile,'utf8'))??{}}catch{}
+  function cacheLabel(url,name){
+    if(label.url===url && label.name===name)return
+    label={url,name}
+    try{
+      writeFileSync(labelFile+'.tmp',JSON.stringify(label),{mode:0o600})
+      renameSync(labelFile+'.tmp',labelFile)
+    }catch{} // Display caching must never interrupt a session.
+  }
+  // History is a short list of previous destinations, never credentials.
+  const historyFile=join(root,'server-history.json')
+  let history=[]
+  try{
+    const rows=JSON.parse(readFileSync(historyFile,'utf8'))
+    history=rows.filter(r=>{try{return typeof r.name==='string'&&serverAddress(r.url)===r.url}catch{return false}}).slice(0,12)
+  }catch{}
+  function updateHistory(url,remember=false){
+    const rows=history.filter(r=>r.url!==url)
+    if(remember&&url)rows.unshift({url,name:label.url===url?label.name||'':''})
+    if(!remember&&rows.length===history.length)return
+    const next=rows.slice(0,12)
+    writeFileSync(historyFile+'.tmp',JSON.stringify(next),{mode:0o600})
+    renameSync(historyFile+'.tmp',historyFile);history=next
+  }
+  const status=()=>{
+    const url=saved()
+    send({type:'status',version:clientVersion,silentUpdate,state:session?.state||'offline',host:url,history:history.filter(r=>r.url!==url),serverName:url&&label.url===url?label.name||'':'',bound:!!url,...prefs,
+      pauseRequested:session?.paused===true})
   }
   function disconnect(){
-    if(session?.pending) answer(session.pending.id,false)
-    const old=session;session=null;old?.socket?.terminate();status()
+    activity.reset()
+    const old=session;session=null;clearTimeout(old?.timer);old?.socket?.terminate();status()
   }
-  async function connect({cua,url,invite}){
+  async function connect({url,restore=false,paused=false}){
+    if(maintaining||installing)throw Error('组件维护期间不能连接')
     if(session) throw Error('请先断开当前设备')
-    const s={state:'connecting',address:''};session=s;status()
-    try {
-      const manual=url?.trim()
-      if(!manual || (!saved()&&!invite?.trim())) throw Error('请填写地址和配对码')
-      const ui={
-        paired(address){
-          if(session!==s) return
-          s.address=address;s.state='online';status()
-        },
-        closed(paired){
-          if(session!==s) return
-          disconnect()
-          if(!paired) send({type:'error',text:'连接失败，请检查地址、证书、配对码和已保存的设备身份。'})
-        },
-        confirm(params){
-          if(session!==s||s.state!=='online'||s.pending) return false
-          return new Promise(resolve=>{
-            const id=randomUUID()
-            s.pending={id,resolve,until:Date.now()+deadline,timer:setTimeout(()=>answer(id,false),deadline)}
-            send({type:'request',id,host:s.address,tool:params.name,text:JSON.stringify(params.arguments,null,2).replace(/[\p{Cf}]/gu,'?')})
-          })
-        }
-      }
-      s.socket=await startDevice({dir:join(root,'device'),manual,cua:cua===true,pairCode:invite?.trim(),ui})
-      if(session!==s) s.socket.terminate()
-    }catch(e){if(session===s) disconnect();throw e}
+    const manual=serverAddress(url)
+    if(saved()&&saved()!==manual)throw Error('请先解除旧配对，再更换服务器。')
+    if(manualOnly){
+      if(restore)return status()
+      savePrefs(prefs,false)
+    }
+    const s={state:'connecting',address:manual,paused};session=s;status()
+    let delay=retryMs
+    function lost(_paired,code){
+      if(session!==s)return
+      activity.reset()
+      if(!restore){disconnect();send({type:'error',text:connectionHint(code,!!saved())});return}
+      s.state='retrying';status()
+      s.timer=setTimeout(attempt,delay);delay=Math.min(30000,delay*2)
+    }
+    const ui={
+      renamed(name){if(session===s){cacheLabel(s.address,name);status()}},
+      paired(address,name=''){
+        if(session!==s)return
+        cacheLabel(address,name)
+        restore=true;delay=retryMs
+        s.address=address;s.state=s.paused?'paused':'online';status()
+      },
+      closed:lost,
+      begin:activity.begin,
+      foregroundAllowed(){return prefs.cua && prefs.foreground},
+      revision(lane){return lane==='cua'?pauses+desktopChanges:pauses},
+      isActive(){return !installing && session===s && s.state==='online'}
+    }
+    async function attempt(){
+      if(session!==s)return
+      // The endpoint reads the privileged helper's pipe from the environment when it starts.
+      if(win32&&process.env.CW_USB_HELPER===undefined)process.env.CW_USB_HELPER=USB_HELPER_PIPE
+      try{
+        s.socket=await start({dir:join(root,'device'),manual,restore,cua:prefs.cua,usbEnabled:prefs.usb,usbReceiveEnabled:prefs.usbReceive,ui})
+        if(session!==s)s.socket.terminate()
+      }catch(e){lost(false,e.code)}
+    }
+    return attempt()
   }
   async function command(m){
     if(closing)return
     switch(m.action){
-      case 'forget':
-        if(session) throw Error('请先断开设备')
-        rmSync(join(root,'device','device.json'),{force:true})
-        send({type:'forgot'});break
-      case 'discover': {
-        const url=saved();send({type:'servers',url,urls:url?[url]:await discover()});break
+      case 'usbComponent':{
+        const report=text=>send({type:'usbComponent',text})
+        if(!win32||maintaining||installing)return report('当前不能维护 USB 组件。')
+        if(m.operation==='check')return report(await probeWindowsUsb(USB_HELPER_PIPE))
+        if(session)return report('请先断开连接，再维护 USB 组件。')
+        maintaining=true
+        try{report(await maintenance(app,m.operation))}
+        catch{report('无法验证或启动 USB 助手，请使用完整的新版安装包。')}
+        finally{maintaining=false}
+        break
       }
-      case 'connect':return connect(m)
+      case 'painted':activity.painted(m.id,m.edge);break
+      case 'permissions':{
+        if(!['cua','foreground','usb','usbReceive'].includes(m.key)||typeof m.value!=='boolean')throw Error('无效的权限设置')
+        if(m.key==='foreground'&&!prefs.cua)throw Error('请先开启 CUA 桌面控制')
+        if(m.key==='usbReceive'&&!prefs.usb&&m.value)throw Error('请先开启 USB 重定向')
+        if(prefs[m.key]===m.value)return status()
+        const previous=prefs
+        savePrefs({...prefs,[m.key]:m.value})
+        if(m.key==='cua'||m.key==='foreground')desktopChanges++
+        if(m.key==='foreground'||!session)return status()
+        const current=session
+        if((m.key==='usb'&&!current.socket?.setUsb)||(m.key==='usbReceive'&&!current.socket?.setUsbReceive)){
+          if(m.value)savePrefs(previous)
+          else disconnect()
+          status();throw Error(m.key==='usb'||m.key==='usbReceive'?'当前客户端不支持 USB/IP 权限热切换，已断开连接以保留撤权。':'当前客户端不支持权限热切换')
+        }
+        if(((m.key==='cua'&&current.socket?.setCua)||(m.key==='usb'&&current.socket?.setUsb)||(m.key==='usbReceive'&&current.socket?.setUsbReceive)) && ['online','paused'].includes(current.state)){
+            try{await (m.key==='cua'?current.socket.setCua:m.key==='usb'?current.socket.setUsb:current.socket.setUsbReceive)(m.value)}
+          catch{
+            if(session!==current)return
+            if(m.value)savePrefs(previous)
+            else disconnect()
+            status();throw Error(m.key==='usb'||m.key==='usbReceive'?'无法切换 USB/IP 权限，已断开连接以保留撤权。':'无法切换桌面控制，请检查桌面驱动。')
+          }
+          return status()
+        }
+        // Older servers only accept a tool list at registration.
+        disconnect()
+        if(saved())return connect({url:saved(),restore:true,paused:current.paused})
+        break
+      }
+      case 'removeHistory':
+        if(typeof m.url!=='string'||m.url===saved())throw Error('请选择历史记录')
+        updateHistory(m.url);status();break
+      case 'switch':
+      case 'forget':{
+        const url=saved()
+        if(!url || (m.url && m.url!==url))throw Error('配对状态已改变')
+        updateHistory(url,m.action==='switch')
+        if(session)disconnect()
+        rmSync(join(root,'ssh-server.json'),{force:true})
+        rmSync(join(root,'device','device.json'),{force:true})
+        cacheLabel('','')
+        status();send({type:'forgot'});break
+      }
+      case 'address':{
+        let url
+        try{url=serverAddress(m.url)}catch{send({type:'invalidAddress'});break}
+        send({type:'address',url});break
+      }
+      case 'discover': {
+        const names={}
+        try{send({type:'servers',urls:await scan({names}),names})}
+        catch{send({type:'servers',urls:[],failed:true})}
+        break
+      }
+      case 'connect':return connect({url:m.url})
       case 'reconnect':{
         const url=saved()
         if(!url) throw Error('请先配对服务器')
-        return connect({url,cua:m.cua})
+        return connect({url,restore:true,paused:m.paused===true})
       }
-      case 'decision':answer(m.id,m.allow);break
       case 'pause':
-        if(session?.state==='online'){session.state='paused';if(session.pending)answer(session.pending.id,false);status()}
+        if(session?.state==='online'){pauses++;session.paused=true;session.state='paused';session.socket?.cancelSSH?.();session.socket?.refreshUsb?.();status()}
         break
-      case 'resume':if(session?.state==='paused'){session.state='online';status()}break
+      case 'resume':if(session?.state==='paused'){session.paused=false;session.state='online';session.socket?.refreshUsb?.();status()}break
       case 'disconnect':disconnect();break
-      case 'update':{
-        let text
-        try{const tag=await latest();text=newer(tag)?'发现新版本 '+tag:'已是最新版本（'+tag+'）。'}
-        catch{text='暂时无法查询私有仓库。请登录 GitHub CLI，或到发行页手动查看。'}
-        send({type:'update',text});break
+      case 'silentUpdate':{
+        if(typeof m.value!=='boolean'||installing)throw Error('无法修改更新设置')
+        mkdirSync(root,{recursive:true})
+        writeFileSync(settings+'.tmp',JSON.stringify({silentUpdate:m.value}),{mode:0o600})
+        renameSync(settings+'.tmp',settings)
+        silentUpdate=m.value;generation++;status()
+        if(silentUpdate)void checkUpdates(true,true)
+        break
       }
+      case 'update':return checkUpdates()
       case 'quit':closing=true;disconnect();break
     }
   }
-  return {command,status}
+  return {command,status,checkUpdates,recoveryState:()=>closing||installing?null:session?.paused?'paused':session?.state}
+}
+
+export function recoverTray(root,state,now,launch){
+  if(!['online','retrying','paused'].includes(state))return false
+  try{
+    const file=join(root,'tray-restarts.json')
+    const recent=existsSync(file)?JSON.parse(readFileSync(file,'utf8')).filter(t=>now-t<120000):[]
+    if(recent.length>=3)return false
+    writeFileSync(file,JSON.stringify([...recent,now]),{mode:0o600})
+    launch(state==='paused'?'--paused':'--connect-cua')
+    return true
+  }catch{return false}
 }
 
 if(import.meta.main){
   process.env.CW_DRIVER=join(import.meta.dirname,'..','..','driver','cua-driver.exe')
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
-  const ctl=controller(join(process.env.LOCALAPPDATA,'CloudWork','data'),send)
+  const root=join(process.env.LOCALAPPDATA,'CloudWork','data')
+  const ctl=controller(root,send)
+  // Old verified directories can contain a complete user installation. Never prune by name.
   const input=createInterface({input:process.stdin,crlfDelay:Infinity})
-  input.once('close',()=>{void ctl.command({action:'quit'});setTimeout(()=>process.exit(),1200).unref()})
+  process.stdout.on('error',()=>{})
+  let quitRequested=false
+  input.on('line',line=>{try{if(JSON.parse(line).action==='quit')quitRequested=true}catch{}})
+  input.once('close',()=>{
+    const state=quitRequested?null:ctl.recoveryState()
+    void ctl.command({action:'quit'})
+    if(process.platform==='win32'&&state)setTimeout(()=>recoverTray(root,state,Date.now(),arg=>{
+      const tray=join(import.meta.dirname,'..','..','CloudWork.exe')
+      spawnProcess(tray,[arg],{detached:true,stdio:'ignore'}).unref()
+    }),750)
+    setTimeout(()=>process.exit(),1200).unref()
+  })
   ctl.status()
+  const automatic=()=>void ctl.checkUpdates(true)
+  setTimeout(automatic,12000).unref()
+  setInterval(automatic,3600000).unref()
   for await(const line of input){
     try{
       const msg=JSON.parse(line)
-      if(['update','discover'].includes(msg.action)){
+      if(['update','discover','usbComponent'].includes(msg.action)){
         void ctl.command(msg).catch(e=>send({type:'error',text:e.message}))
         continue
       }
