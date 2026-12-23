@@ -285,6 +285,27 @@ test('管理员显式控制票：完整模式与预览均需开放，单机独�
   assert.equal(s.readyState,1)
 })
 
+test('原生触控只发往支持触控的接管端，取消和抬起单独传递',async t=>{
+  const {api,device,start}=await setup(t)
+  const d=await device({previewInputV:1,previewTouchV:1,policy:full});await push(d.s,{previewAllowed:true})
+  assert.equal((await api('list')).find(r=>r.id===d.id).preview.touch,true)
+  const {v,upstream}=await start(d,undefined,true);await sendFrame(upstream,v,1)
+  for(const phase of [0,1,2,0,3])await forward(v,upstream,'touch '+phase+' 42 65535')
+  const closed=once(v,'close');v.send(JSON.stringify(input('touch 4 0 1')));await closed
+})
+
+test('接管中补帧时丢弃在途输入，控制连接不断开且恢复后不补发',async t=>{
+  const {device,start}=await setup(t)
+  const d=await device({previewInputV:1,policy:full});await push(d.s,{previewAllowed:true})
+  const {v,upstream}=await start(d,undefined,true)
+  await sendFrame(upstream,v,1)
+  const lines=[];upstream.on('message',b=>lines.push(JSON.parse(b)))
+  const key=next(d.s);v.send(JSON.stringify({op:'key'}));v.send(JSON.stringify(input('click 1 2')))
+  assert.equal((await key).preview.op,'key')
+  await sendFrame(upstream,v,2);await forward(v,upstream,'right 3 4')
+  assert.deepEqual(lines,[input('right 3 4')]);assert.equal(v.readyState,1)
+})
+
 test('仅完整关键帧后的控制连接可输入；检查格式、限流且不回显，不累积至重连',{timeout:10000},async t=>{
   const {api,device,start,attach,watch,advance}=await setup(t)
   const d=await device({previewInputV:1,policy:full}),{s,id}=d

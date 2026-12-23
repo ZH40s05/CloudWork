@@ -10,9 +10,9 @@ function avcCodec(bytes){
 }
 
 // A dedicated canvas belongs to this subscription until close(). No shared credentials or frame cache.
-export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url=>new WebSocket(url)}={}){
+export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurface=false,retainFrame=false,connectSocket=url=>new WebSocket(url)}={}){
   let ws,ctx,decoder,codec,width,height,seq,ts,state,timer,retry
-  let ready=false,closed=false,pts=0,lag=0,outstanding=0,lastArrival=0,lastRequest=-Infinity
+  let switching=false,ready=false,closed=false,pts=0,lag=0,outstanding=0,lastArrival=0,lastRequest=-Infinity
   function notify(callback,value){try{callback?.(value)}catch{ /* Consumer callbacks cannot interrupt cleanup. */ }}
   function setState(next){
     if(next!==state){state=next;notify(onState,next)}
@@ -21,7 +21,35 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
     // Reset the bitmap even if a previous consumer left a transform or clipping region.
     if(ctx)try{canvas.width=canvas.width}catch{}
   }
+  // The presentation surface outlives decoder changes. Resizing its backing store
+  // would discard the composited texture, even when drawImage follows immediately.
+  let shownW,shownH,probe,held,holdTimer
+  function discardHeld(){
+    clearTimeout(holdTimer);held?.close();held=null
+  }
+  function black(image){
+    probe??=new OffscreenCanvas(32,18).getContext('2d',{willReadFrequently:true})
+    probe.drawImage(image,0,0,32,18)
+    const pixels=probe.getImageData(0,0,32,18).data
+    for(let i=0;i<pixels.length;i+=4)if(pixels[i]>8||pixels[i+1]>8||pixels[i+2]>8)return false
+    return true
+  }
+  function present(image){
+    const resized=shownW!==width||shownH!==height
+    if(stableSurface){
+      if(!shownW||Math.abs(canvas.width*height-canvas.height*width)>2*(canvas.width+canvas.height)){
+        const scale=1920/Math.max(width,height)
+        canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale)
+      }
+    }else if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
+    ctx.drawImage(image,0,0,canvas.width,canvas.height)
+    shownW=width;shownH=height
+    switching=false;clearTimeout(timer);clearTimeout(retry)
+    if(resized)notify(onSize,{width,height})
+    if(!closed)setState('playing')
+  }
   function releaseDecoder(){
+    discardHeld()
     const old=decoder;decoder=null;outstanding=0
     try{old?.close()}catch{}
   }
@@ -42,7 +70,7 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
   }
   function requestKey(){
     clearTimeout(retry)
-    if(closed||state!=='waiting')return
+    if(closed||(state!=='waiting'&&state!=='recovering'))return
     const now=performance.now()
     if(now-lastRequest>=1100){
       try{ws.send(JSON.stringify({op:'key'}));lastRequest=now}
@@ -53,15 +81,24 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
   }
   function waitForKey(deferRequest=false){
     releaseDecoder();seq=ts=undefined;lag=0
-    if(state==='waiting')return
+    if(state==='waiting'||state==='recovering')return
     deadline('未收到可解码的画面，请检查设备状态。')
-    clear();setState('waiting')
+    clearTimeout(retry);switching=false
+    if(retainFrame&&state==='playing')setState('recovering')
+    else{clear();setState('waiting')}
     if(closed)return
     if(deferRequest)retry=setTimeout(requestKey,2000)
     else requestKey()
   }
   function configure(frame,profile){
-    releaseDecoder()
+    // A complete IDR starts its own prediction chain. Retire only the decoder;
+    // leave the last displayed bitmap and the live subscription alone until output.
+    if(state==='playing'&&!switching){
+      switching=true
+      deadline('切换画面超时。')
+      retry=setTimeout(()=>waitForKey(),2000)
+    }
+    releaseDecoder();lag=0;ts=seq=undefined
     codec=profile;width=frame.width;height=frame.height
     const current=decoder=new VideoDecoder({
       output(image){
@@ -70,13 +107,27 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
           outstanding--
           // decodeQueueSize does not include frames already submitted to the hardware decoder.
           if(pts-image.timestamp>500000)return
-          if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
-          ctx.drawImage(image,0,0,width,height)
-          clearTimeout(timer);clearTimeout(retry);setState('playing')
+          // A capture reset may yield an opaque black IDR. Give its successor
+          // one short interval, but still show a genuinely black static desktop.
+          if(stableSurface&&shownW&&(width!==shownW||height!==shownH)&&typeof OffscreenCanvas==='function'&&image.clone&&black(image)){
+            if(!held){
+              held=image.clone()
+              holdTimer=setTimeout(()=>{
+                try{if(!closed&&decoder===current)present(held)}catch{finish('无法显示预览画面。')}
+                finally{discardHeld()}
+              },220)
+            }
+            return
+          }
+          discardHeld();present(image)
         }catch{finish('无法显示预览画面。')}
         finally{image.close()}
       },
-      error(){if(current===decoder)finish('浏览器无法解码此 H.264 画面。')}
+      error(){
+        if(current!==decoder)return
+        if(switching)return waitForKey()
+        finish('浏览器无法解码此 H.264 画面。')
+      }
     })
     // No description: WebCodecs expects Annex B with in-band SPS and PPS.
     current.configure({codec,codedWidth:width,codedHeight:height,optimizeForLatency:true})
@@ -85,15 +136,16 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
     const now=performance.now()
     // Sequence and capture clock wrap independently at 2^32. Compare elapsed time, never wall clocks.
     const delta=ts===undefined?0:(frame.timestamp-ts)>>>0
+    let reset=false
     if(decoder){
       lag=Math.max(0,lag+now-lastArrival-delta)
-      if(frame.seq!==((seq+1)>>>0)||frame.width!==width||frame.height!==height||
-          decoder.decodeQueueSize>=3||outstanding>=6||lag>500||delta>0x7fffffff)waitForKey(frame.key)
+      reset=frame.seq!==((seq+1)>>>0)||frame.width!==width||frame.height!==height||
+          decoder.decodeQueueSize>=3||outstanding>=6||lag>500||delta>0x7fffffff
+      if(reset&&!frame.key){waitForKey();return}
     }
-    if(closed)return
     if(frame.key){
       const profile=avcCodec(frame.data)
-      if(!decoder||codec!==profile)configure(frame,profile)
+      if(!decoder||reset||codec!==profile)configure(frame,profile)
     }
     if(!decoder)return // Never feed deltas across a broken prediction chain.
     pts+=ts===undefined?1:Math.max(1,delta)*1000

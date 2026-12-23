@@ -34,6 +34,8 @@ window.addEventListener('pagehide', () => preview.close(), {once: true})
 
 `openPreview` 同步返回 `{close()}`；`close()` 可重复调用。使用独占的 `<canvas>`，切换设备前先关闭旧句柄，异步换票期间若组件已销毁就不要再打开。状态为 `connecting → waiting → playing`，断序或积压可能重新进入 `waiting`。结束时先释放资源并清空画布，再通知 `closed`，异常结束另通知 `onError(Error)`。不会自动重连，重试须重新换票。不要在 `closed` 回调中先销毁错误提示区域。
 
+同一订阅内收到新尺寸的关键帧时，保留上一帧直到新帧绘制完成，不重新进入 `waiting`。可通过 `onSize({width,height})` 调整布局。选择 `retainFrame:true` 时，丢失参考帧等待恢复会保留最后画面并进入 `recovering`，调用方应暂停输入直到恢复 `playing`；关闭或断连仍立即清屏。
+
 ## 可信插件后端示例（与 Hub 同机）
 
 插件必须验证自己的登录会话和权限，不能把管理接口暴露给任意网页。**只使用预览专用的单设备令牌，不能用任何 MCP 令牌（包括单设备 MCP grant）、配对密码或临时 PIN。** 专用令牌只能在后端保存并换取短期预览票，不得发给浏览器。

@@ -5,7 +5,7 @@ import {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
-import {maintainUsb} from './clients/windows/usb-maintenance.mjs'
+import {maintainUsb,prepareReceiver} from './clients/windows/usb-maintenance.mjs'
 import {probeWindowsUsb} from './packages/protocol/usb-endpoint.mjs'
 import {controller} from './clients/windows/tray.mjs'
 import {attach} from './packages/client-core/device.mjs'
@@ -39,7 +39,29 @@ test('组件探测区分未安装、仅助手和主控就绪，不执行附加�
     assert.deepEqual(calls,[['cloudwork-status'],['port']].slice(0,i+1))
   }
 })
-test('配对、开关、重连不安装组件；维护只在断开时显式执行，且不修改权限',async t=>{
+test('本机主动开启接收只检查一次；远程、重连、关闭无安装副作用',async t=>{
+  const calls=[];let ui
+  const ctl=controller(folder(t),()=>{},{platform:'win32',prepare:async(_,pipe,current)=>{assert.ok(current());calls.push(pipe)},
+    start:async o=>{ui=o.ui;ui.paired('wss://test/device');return {readyState:1,terminate(){},setUsbReceive(){}}}})
+  const toggle=value=>ctl.command({action:'permissions',key:'usbReceive',value})
+  await ctl.command({action:'connect',url:'wss://test/device'})
+  await ui.setPermission('usbReceive',true);await toggle(false);assert.equal(calls.length,0)
+  await toggle(true);await toggle(true);await toggle(false);assert.equal(calls.length,1)
+  await ctl.command({action:'disconnect'})
+})
+test('主控已就绪不提权，缺少时单次启动，授权取消不重试',async()=>{
+  let starts=0,state='ready',exit=3
+  const opts={inspect:async()=>state,installed:()=>true,start:(file,args,options)=>{
+    starts++;assert.deepEqual(args,['--receiver-enable']);assert.equal(options.shell,false)
+    const child=new EventEmitter();queueMicrotask(()=>{if(exit===0)state='ready';child.emit('exit',exit)});return child
+  }}
+  const run=()=>prepareReceiver('app','pipe',()=>true,opts)
+  await run();assert.equal(starts,0);state='controller'
+  await assert.rejects(run(),/取消/);assert.equal(starts,1)
+  exit=0;await run();assert.equal(starts,2);await run();assert.equal(starts,2)
+  state='missing';await assert.rejects(run(),/未响应/);assert.equal(starts,2)
+})
+test('配对、共享开关、重连不安装组件；维护只在断开时显式执行，且不修改权限',async t=>{
   const root=folder(t),calls=[],events=[]
   const req={action:'usbComponent',operation:'install'}
   const connect={action:'connect',url:'wss://test/device'}

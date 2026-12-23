@@ -7,7 +7,7 @@ import {createInterface} from 'node:readline'
 import {join} from 'node:path'
 import {existsSync, readFileSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
 import {startDevice} from '../../packages/client-core/device.mjs'
-import {maintainUsb} from './usb-maintenance.mjs'
+import {maintainUsb,prepareReceiver} from './usb-maintenance.mjs'
 import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
 import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
 import {discover} from '../../packages/client-core/discovery.mjs'
@@ -160,7 +160,7 @@ async function launchInstaller(root,bytes){
 }
 
 export function controller(root,send,{retryMs=1000,start=startDevice,scan=discover,query=stableRelease,downloadInstaller=windowsInstaller,install=launchInstaller,idle,
-  maintenance=maintainUsb,platform=process.platform,app=join(import.meta.dirname,'..','..'),exists=existsSync,now=Date.now}={}){
+  maintenance=maintainUsb,prepare=prepareReceiver,platform=process.platform,app=join(import.meta.dirname,'..','..'),exists=existsSync,now=Date.now}={}){
   const win32=platform==='win32'
   const reader=win32?desktopReader(join(app,'CloudWorkCapture.exe')):null
   const activity=activityTracker(send,{reader})
@@ -403,6 +403,13 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         if(session!==s||socket!==s.socket||!['online','paused'].includes(s.state))throw Error('连接已结束')
         try{save(next)}catch(e){disconnect();throw e}
         desktopChanges++;return
+      }
+      if(win32&&key==='usbReceive'&&enabled&&!remote&&!s?.temporary){
+        if(maintaining||installing)throw Error('组件维护中，请稍后再试。')
+        const current=()=>!closing&&session===s&&s?.socket===socket&&prefs===p
+        maintaining=true
+        try{await prepare(app,USB_HELPER_PIPE,current)}finally{maintaining=false}
+        if(!current())throw Error('连接或权限已改变，未开启接收。')
       }
       save(next)
       if(key==='mode'){

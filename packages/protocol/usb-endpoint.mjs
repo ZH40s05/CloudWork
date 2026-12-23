@@ -97,15 +97,21 @@ function runHelper(path,args,{socket=new Socket(),stream=false,windowsPorts=fals
   })
 }
 // Local diagnostics never bind devices, enable permissions or install a driver.
-export async function probeWindowsUsb(helper,request=runHelper){
+export async function windowsUsbState(helper,request=runHelper){
   try{
     const info=await request(helper,['cloudwork-status'],{probeOnly:true})
     if(JSON.parse(info.out).helper!==true)throw Error()
-  }catch{return '助手未就绪，请先检查本机 USB 组件。'}
+  }catch{return 'missing'}
   try{
     await request(helper,['port'],{windowsPorts:true,probeOnly:true})
-    return '助手可用，接收主控可读取。实际使用仍需本机权限。'
-  }catch{return '助手可用，接收主控未就绪。不会自动安装主控。'}
+    return 'ready'
+  }catch{return 'controller'}
+}
+export async function probeWindowsUsb(helper,request=runHelper){
+  const state=await windowsUsbState(helper,request)
+  if(state==='missing')return '助手未就绪，请先检查本机 USB 组件。'
+  if(state==='controller')return '助手可用，接收主控未就绪。请在本机关闭再开启接收。'
+  return '助手可用，接收主控可读取。实际使用仍需本机权限。'
 }
 
 const inactive=()=>Error('USB/IP 未启用，或端点已暂停、断开或取消')

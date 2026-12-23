@@ -336,6 +336,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const hello={monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     previewV:preview?1:undefined,
     previewInputV:preview?1:undefined,
+    previewTouchV:preview?1:undefined,
     policyV:policy?2:undefined,usb:policy&&!policy.usb?undefined:usb.descriptor}
   attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg)=>{
     if(ui?.current&&!ui.current())throw Error()

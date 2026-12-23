@@ -15,7 +15,7 @@ import {hub,settings} from './server/hub.mjs'
 test('观看画面忽略黑边，缩放后使用主屏绝对坐标，退出时取消延迟点击',()=>{
   const code=readFileSync(new URL('./server/preview-view.js',import.meta.url),'utf8')
   const {screenPoint,textLine,bindDesktop}=runInNewContext(code.slice(0,code.indexOf('function renderPreview'))+';({screenPoint,textLine,bindDesktop})',
-    {TextEncoder,btoa,clearTimeout,setTimeout})
+    {performance:{now:(n=>()=>n+=80)(0)},TextEncoder,btoa,clearTimeout,setTimeout})
   const canvas={width:960,height:600,getBoundingClientRect:()=>({left:20,top:30,width:800,height:800}),
     focus(){},addEventListener(){},setPointerCapture(){}}
   const event=(x,y)=>({clientX:x,clientY:y,button:0,isPrimary:true,pointerId:1,preventDefault(){}})
@@ -30,6 +30,10 @@ test('观看画面忽略黑边，缩放后使用主屏绝对坐标，退出时�
   canvas.onpointerdown(event(411,425));canvas.onpointerup(event(411,425))
   canvas.onpointerdown(event(411,425));canvas.onpointerup(event(411,425))
   assert.equal(lines.length,2);assert.equal(lines[0],'drag 0 0 65535 65535');assert.match(lines[1],/^double /)
+  const finger={...event(420,430),pointerType:'touch'}
+  canvas.onpointerdown(finger);canvas.onpointermove({...finger,clientY:680});canvas.onpointerup({...finger,clientY:680})
+  canvas.onpointerdown(finger);canvas.onpointercancel(finger);canvas.onlostpointercapture(finger)
+  assert.deepEqual(lines.slice(2),['touch 0 32768 32768','touch 1 32768 65535','touch 2 32768 65535','touch 0 32768 32768','touch 3 0 0'])
 })
 
 test('管理首页页脚显示服务端版本',()=>{
@@ -43,6 +47,8 @@ test('管理首页页脚显示服务端版本',()=>{
   assert.ok(html.includes("actions.append(btn('观看与控制'"))
   assert.doesNotMatch(html,/\['watch','观看'\]|tab==='watch'/)
   assert.match(html,/id="coverView"/);assert.doesNotMatch(html,/refreshCovers/)
+  assert.doesNotMatch(html,/leaveCovers\(\);fleetRows\.replaceChildren|function leaveCovers\(\)\{[^}]*clearCovers/)
+  assert.ok(html.includes('parked.get(d.id)')&&!html.includes('clearCovers(true)'))
   assert.ok(html.includes("localStorage.setItem('cw-layout',mode)")&&html.includes("btn('',()=>openDevice(id),'host-card')"))
   assert.doesNotMatch(html,/watchRequested|toggle\('wide',.*watch/)
   assert.doesNotMatch(html,/import .+preview\.mjs/)

@@ -42,12 +42,12 @@ function fixture(t){
     const handle=openPreview({canvas,url,ticket,onState:s=>states.push(s),onError:e=>errors.push(e),...opts})
     handles.push(handle);return handle
   }
-  async function connect(){
-    const handle=start();assert.equal(typeof handle.close,'function');await Promise.resolve()
+  async function connect(options){
+    const handle=start(options);assert.equal(typeof handle.close,'function');await Promise.resolve()
     const ws=sockets.at(-1);ws.onopen();ws.message(JSON.stringify({ready:true}))
     return {ws,handle}
   }
-  return {start,connect,sockets,decoders,states,errors,images,pixels:()=>pixels,advance:n=>now+=n}
+  return {global,start,connect,sockets,decoders,states,errors,images,pixels:()=>pixels,advance:n=>now+=n}
 }
 
 test('预览握手只在首条消息交票；由 SPS 配置 Annex B，处理序号与时间戳回绕',async t=>{
@@ -66,6 +66,46 @@ test('预览握手只在首条消息交票；由 SPS 配置 Annex B，处理序�
   handle.close();handle.close();f.decoders[1].output()
   assert.equal(f.images.length,2);assert.ok(ws.closed&&f.decoders[1].closed);assert.equal(f.pixels(),false)
   assert.equal(f.states.at(-1),'closed');assert.deepEqual(f.errors,[])
+})
+
+test('固定显示画布：自动升降档遇到纯黑首帧不清屏，后续正常帧立即呈现',async t=>{
+  const f=fixture(t),sizes=[]
+  f.global('OffscreenCanvas',class{
+    getContext(){return this}
+    drawImage(image){this.dark=image.dark}
+    getImageData(){return {data:[0,0,this.dark?0:255,255]}}
+  })
+  const {ws,handle}=await f.connect({stableSurface:true,onSize:s=>sizes.push(s.width)})
+  ws.frame(1,{width:1280,height:800});f.decoders[0].output()
+  const held={close(){this.closed=true}}
+  ws.frame(2,{width:960,height:600});const decoder=f.decoders[1]
+  decoder.cb.output({dark:true,clone:()=>held,close(){}})
+  assert.equal(f.images.length,1);assert.ok(f.pixels());assert.deepEqual(sizes,[1280])
+  ws.frame(3,{key:false,width:960,height:600});decoder.output()
+  assert.ok(held.closed);assert.deepEqual(sizes,[1280,960])
+  assert.deepEqual(f.images.map(args=>args.slice(3)),[[1920,1200],[1920,1200]])
+  handle.close();assert.ok(!f.pixels());assert.deepEqual(f.errors,[])
+})
+
+test('连续关键帧切档保留旧画面，同一连接首帧解码成功后才切换尺寸',async t=>{
+  const f=fixture(t),sizes=[]
+  const {ws,handle}=await f.connect({retainFrame:true,onSize:({width})=>sizes.push(width)})
+  ws.frame(1);f.decoders[0].output()
+  for(const [seq,width] of [[2,1920],[3,960],[5,1600],[6,1280]]){
+    const prev=f.decoders.at(-1);ws.frame(seq,{width,height:width*5/8})
+    assert.ok(prev.closed&&f.pixels());prev.output();prev.cb.error()
+    assert.equal(f.states.at(-1),'playing');assert.equal(sizes.at(-1),f.images.at(-1)[3])
+    f.decoders.at(-1).output();assert.equal(sizes.at(-1),width)
+  }
+  assert.deepEqual(f.states,['connecting','waiting','playing']);assert.deepEqual(ws.sent,[{ticket}])
+  assert.equal(f.sockets.length,1);assert.deepEqual(f.errors,[]);handle.close();assert.ok(!f.pixels())
+})
+test('换档解码失败保留最后一帧，补关键帧后恢复；断开仍清屏',async t=>{
+  const f=fixture(t),{ws}=await f.connect({retainFrame:true})
+  ws.frame(1);f.decoders[0].output();ws.frame(2,{width:1280,height:800});f.decoders[1].cb.error()
+  assert.ok(f.pixels());assert.equal(f.states.at(-1),'recovering');assert.deepEqual(ws.sent.at(-1),{op:'key'})
+  ws.frame(3,{width:1280,height:800});f.decoders.at(-1).output()
+  assert.equal(f.states.at(-1),'playing');ws.onclose();assert.ok(!f.pixels())
 })
 
 test('预览断序、解码积压和迟到时舍弃预测链，限频索取关键帧并忽略旧解码器回调',async t=>{

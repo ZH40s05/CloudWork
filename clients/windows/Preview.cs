@@ -467,9 +467,66 @@ internal static unsafe class Preview {
         }
         return batch.ToArray();
     }
+    // x64 POINTER_TOUCH_INFO: one bounded contact, primary-screen pixel coordinates.
+    [StructLayout(LayoutKind.Explicit,Size=144)] struct Touch {
+        [FieldOffset(0)] public uint type; [FieldOffset(4)] public uint id;
+        [FieldOffset(12)] public uint flags; [FieldOffset(32)] public int x; [FieldOffset(36)] public int y;
+        [FieldOffset(100)] public uint mask; [FieldOffset(104)] public int left; [FieldOffset(108)] public int top;
+        [FieldOffset(112)] public int right; [FieldOffset(116)] public int bottom;
+    }
+    [DllImport("user32.dll",SetLastError=true)] static extern bool InitializeTouchInjection(uint count,uint feedback);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool InjectTouchInput(uint count,ref Touch contact);
+    static bool touchReady,touching;
+    static Touch contact;
+    static long lastTouch;
+    static readonly object touchLock=new object();
+    static readonly System.Threading.Timer expiry=new System.Threading.Timer(delegate{
+        lock(touchLock)if(touching&&Clock.ElapsedMilliseconds-lastTouch>=900)EndTouch(true);
+    },null,Timeout.Infinite,Timeout.Infinite);
+    static Touch PointAt(string line,Rectangle rect){
+        string[] parts=line.Split(' ');
+        if(parts.Length!=4||parts[0]!="touch")throw new FormatException();
+        int phase=Number(parts[1],0,3);
+        int x=rect.Left+(int)((Number(parts[2],0,65535)*(long)(rect.Width-1)+32767)/65535);
+        int y=rect.Top+(int)((Number(parts[3],0,65535)*(long)(rect.Height-1)+32767)/65535);
+        // InitializeTouchInjection(1, ...) reserves only slot zero. ID 1 fails with ERROR_INVALID_PARAMETER.
+        return new Touch{type=2,id=0,flags=phase==0?0x10006u:phase==1?0x20006u:phase==2?0x40000u:0x48000u,
+            x=x,y=y,mask=4,left=x-2,top=y-2,right=x+2,bottom=y+2};
+    }
+    static bool Inject(ref Touch t){
+        if(InjectTouchInput(1,ref t))return true;
+        if(Marshal.GetLastWin32Error()!=21)return false; // ERROR_NOT_READY: same timestamp
+        Thread.Sleep(2);return InjectTouchInput(1,ref t);
+    }
+    static void EndTouch(bool cancel){
+        lock(touchLock){
+            if(!touching)return;
+            // Windows requires UP at exactly the last successfully injected point.
+            contact.flags=cancel?0x48000u:0x40000u;
+            Inject(ref contact);touching=false;expiry.Change(Timeout.Infinite,Timeout.Infinite);
+        }
+    }
+    static void ApplyTouch(string line,Rectangle rect){
+        Touch next=PointAt(line,rect);
+        lock(touchLock){
+            if(next.flags==0x48000){EndTouch(true);return;}
+            if(next.flags==0x10006){
+                EndTouch(true);
+                foreach(int key in BusyKeys)if(GetAsyncKeyState(key)<0)return;
+                if(!touchReady)touchReady=InitializeTouchInjection(1,1);
+                if(!touchReady)return;
+            }else if(!touching)return;
+            bool up=next.flags==0x40000;
+            if(up)next.flags=0x20006;
+            if(!Inject(ref next)){EndTouch(true);return;}
+            contact=next;touching=true;lastTouch=Clock.ElapsedMilliseconds;
+            if(up)EndTouch(false);else expiry.Change(1000,Timeout.Infinite);
+        }
+    }
     static bool ApplyInput(string line,Rectangle rect){
-        Input[] batch=ParseInput(line,rect);
         if(!Interactive()||Screen.PrimaryScreen.Bounds!=rect)return false;
+        if(line.StartsWith("touch ",StringComparison.Ordinal)){ApplyTouch(line,rect);return true;}
+        Input[] batch=ParseInput(line,rect);
         foreach(int key in BusyKeys)if(GetAsyncKeyState(key)<0)return true;
         // One synchronous insert: no held state across commands and no retry on UIPI denial.
         uint sent=SendInput((uint)batch.Length,batch,40);
@@ -490,6 +547,9 @@ internal static unsafe class Preview {
     // Pure parser/layout tests. No desktop, encoder, or input API calls.
     static int InputTest(){
         var rect=new Rectangle(0,0,1920,1080);
+        Touch sample=PointAt("touch 0 65535 0",rect);
+        if(Marshal.SizeOf(typeof(Touch))!=144||sample.id!=0||sample.mask!=4||sample.x!=1919||sample.y!=0||sample.flags!=0x10006||
+           PointAt("touch 2 0 65535",rect).y!=1079)return 4;
         Input[] drag=ParseInput("drag 0 65535 65535 0",rect),key=ParseInput("key 65 5",rect);
         Input[] text=ParseInput("text 5Lit8J+YgA==",rect);
         if(Marshal.SizeOf(typeof(Input))!=40||drag.Length!=11||drag[0].x*1920/65536!=0||
@@ -523,6 +583,7 @@ internal static unsafe class Preview {
                 else if(op==null||op=="stop"||!ApplyInput(op,rect))break;
             }
         }catch(Exception){/* A malformed pipe or inaccessible desktop terminates the session. */}
+        EndTouch(true);
         Environment.Exit(0);
     }
     [MTAThread] static int Main(string[] args){

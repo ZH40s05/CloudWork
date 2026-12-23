@@ -231,7 +231,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       peer.policy=peer.managed?policyOf(msg.policy,legacyGuest):null
       if(msg.monitorV===1&&msg.publicKey&&peer.policyV===2)peer.monitor=monitorSession(socket,now)
       if(msg.previewV===1&&msg.publicKey&&peer.policyV===2&&req.socket.encrypted)
-        preview.bind(peer,device.id,req,device.expiresAt,msg.previewInputV===1)
+        preview.bind(peer,device.id,req,device.expiresAt,msg.previewInputV===1,msg.previewTouchV===1)
       peer.restrict=restrict
       peer.tasksBlocked=device.tasksBlocked||device.access?.tasks===false
       peer.temporary=temporary

@@ -21,7 +21,7 @@ function subscribeScreen(id,canvas,state,end,control=false,edge=640,cover){
   api('api/v1/preview/tickets',control?{id,control:true,edge}:{id,edge,cover}).then(({ticket,age=0})=>{
     if(cancelled)return
     const url=(location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/v1/preview'
-    viewer=startViewer({canvas,url,ticket,connectSocket:href=>socket=new WebSocket(href),onState(s){
+    viewer=startViewer({canvas,url,ticket,retainFrame:!cover,stableSurface:!cover,onSize(size){if(!cancelled&&!cover)state('size',size)},connectSocket:href=>socket=new WebSocket(href),onState(s){
       if(cancelled)return
       if(s==='closed')queueMicrotask(()=>{if(!cancelled)end('连接已结束')})
       else state(s,age)
@@ -42,19 +42,49 @@ function textLine(value){
   const bytes=new TextEncoder().encode(value)
   if(bytes.length<=90)return 'text '+btoa(String.fromCharCode(...bytes))
 }
-function bindDesktop(canvas,enabled,send){
+function bindDesktop(canvas,enabled,send,touchAllowed=()=>true){
   let down,first,timer,lastWheel=0
-  function reset(){clearTimeout(timer);down=first=null}
+  let finger,pulse
+  function endFinger(point){
+    if(!finger)return
+    clearTimeout(pulse);finger=null
+    send(point?'touch 2 '+point:'touch 3 0 0')
+  }
+  function updateFinger(){
+    if(!finger)return
+    if(!enabled())return endFinger()
+    send('touch 1 '+finger.point);finger.time=performance.now()
+    clearTimeout(pulse);pulse=setTimeout(updateFinger,250)
+  }
+  function reset(){endFinger();clearTimeout(timer);down=first=null}
   function flush(){if(first)send('click '+first.point);reset()}
   canvas.oncontextmenu=e=>e.preventDefault()
   canvas.onpointerdown=e=>{
     if(!enabled()||!e.isPrimary||![0,2].includes(e.button))return
     const point=screenPoint(canvas,e);if(!point)return
     e.preventDefault();canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId)
+    if(e.pointerType==='touch'){
+      flush()
+      if(!touchAllowed())return
+      if(send('touch 0 '+point)){
+        finger={id:e.pointerId,point,time:performance.now()}
+        pulse=setTimeout(updateFinger,250)
+      }
+      return
+    }
     down={point,x:e.clientX,y:e.clientY,button:e.button,id:e.pointerId}
   }
-  canvas.onpointercancel=reset
+  canvas.onpointermove=e=>{
+    if(!finger||finger.id!==e.pointerId)return
+    e.preventDefault()
+    const point=screenPoint(canvas,e);if(!point||!enabled())return endFinger()
+    finger.point=point
+    if(performance.now()-finger.time>=65)updateFinger()
+  }
+  canvas.onlostpointercapture=e=>{if(finger?.id===e.pointerId)endFinger()}
+  canvas.onpointercancel=e=>{if(finger?.id===e.pointerId||down?.id===e.pointerId)reset()}
   canvas.onpointerup=e=>{
+    if(finger?.id===e.pointerId)return endFinger(enabled()?screenPoint(canvas,e):null)
     if(!enabled()||!down||down.id!==e.pointerId)return
     const a=down,b=screenPoint(canvas,e);down=null;if(!b)return
     const distance=p=>Math.hypot(e.clientX-p.x,e.clientY-p.y)
@@ -88,11 +118,14 @@ function renderPreview(d){
   modal.setAttribute('aria-label',d.name+' · 桌面');canvas.setAttribute('aria-label',d.name+' 的桌面')
   label.setAttribute('role','status');hint.append(icon('device'),text);stage.append(canvas,hint)
   group.append(bar,stage,entry,help);modal.append(group);document.body.append(modal)
-  let close,control=false,playing=false,times=[]
-  const enabled=()=>control&&playing&&group.isConnected&&document.hasFocus()&&!document.hidden
+  let close,control=false,playing=false,recovering=false,times=[]
+  const enabled=()=>control&&playing&&!recovering&&group.isConnected&&document.hasFocus()&&!document.hidden
   const input=node('input');input.placeholder='输入文字后按回车发送';input.autocomplete='off';input.maxLength=90
   input.setAttribute('aria-label','发送文本到远端')
-  const reset=bindDesktop(canvas,enabled,send)
+  const reset=bindDesktop(canvas,enabled,send,()=>{
+    if(d.preview?.touch)return true
+    help.textContent='此设备需更新 Windows 客户端才能使用原生触摸';return false
+  })
   function send(line){
     if(!enabled()||!line)return false
     const now=performance.now();times=times.filter(t=>now-t<1000)
@@ -112,10 +145,14 @@ function renderPreview(d){
   const resolution=node('small','pv-resolution')
   const quality=node('select','pv-quality');quality.setAttribute('aria-label','画面清晰度')
   for(const [value,title] of [[0,'自动'],[1920,'高清 · 1920'],[1600,'清晰 · 1600'],[1280,'标准 · 1280'],[960,'省流 · 960']])quality.add(new Option(title,String(value)))
+  let autoEdge
   function targetEdge(){
-    if(+quality.value)return +quality.value
+    if(+quality.value){autoEdge=undefined;return +quality.value}
     const pixels=Math.max(stage.clientWidth,stage.clientHeight)*(devicePixelRatio||1)
-    return pixels>1600?1920:pixels>1280?1600:1280
+    // Keep the current tier across fractional zoom and small toolbar/layout changes.
+    if(autoEdge===1920&&pixels>=1536||autoEdge===1600&&pixels>=1216&&pixels<=1664||autoEdge===1280&&pixels<=1344)return autoEdge
+    autoEdge=pixels>1600?1920:pixels>1280?1600:1280
+    return autoEdge
   }
   let timer
   function fit(){
@@ -123,7 +160,6 @@ function renderPreview(d){
     stage.style.setProperty('--screen-ratio',canvas.width+' / '+canvas.height)
     const scale=Math.min(stage.clientWidth/canvas.width,stage.clientHeight/canvas.height)
     canvas.style.width=canvas.width*scale+'px';canvas.style.height=canvas.height*scale+'px'
-    resolution.textContent=canvas.width+' × '+canvas.height
   }
   function resize(){
     fit();clearTimeout(timer)
@@ -134,7 +170,7 @@ function renderPreview(d){
   modal.onclose=()=>{stop();observer.disconnect();clearTimeout(timer);window.removeEventListener('resize',resize);modal.remove()}
   modal.sync=current=>{
     if(current?.id!==d.id){modal.close();return}
-    if(current.preview?.allowed===d.preview?.allowed&&current.preview?.control===d.preview?.control&&previewIssue(current)===issue)return
+    if(current.preview?.allowed===d.preview?.allowed&&current.preview?.control===d.preview?.control&&current.preview?.touch===d.preview?.touch&&previewIssue(current)===issue)return
     d=current;issue=previewIssue(d);stop(issue||'可开始观看')
   }
   const full=btn('全屏',async()=>{
@@ -146,6 +182,7 @@ function renderPreview(d){
   function display(message){
     playing=!message;canvas.hidden=!playing;hint.hidden=playing;text.textContent=message
     if(!playing)reset()
+    recovering=false
     group.classList.toggle('driving',control&&playing);canvas.tabIndex=control&&playing?0:-1
     label.textContent=control?'接管中':playing?'观看中':'主屏幕'
     toggle.textContent=close?'暂停':'观看';toggle.disabled=!!issue
@@ -168,8 +205,13 @@ function renderPreview(d){
     if(issue||document.hidden||!group.isConnected||drive&&!d.preview.control)return
     stop();control=drive
     document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',hide);window.addEventListener('blur',blur)
-    close=subscribeScreen(d.id,canvas,state=>{
-      if(state==='playing')display('')
+    close=subscribeScreen(d.id,canvas,(state,size)=>{
+      if(state==='size'){resolution.textContent=size.width+' × '+size.height;fit()}
+      if(state==='recovering'){recovering=true;reset();label.textContent='同步中'}
+      if(state==='playing'){
+        if(playing){recovering=false;label.textContent=control?'接管中':'观看中';fit()}
+        else display('')
+      }
       if(state==='waiting')display('等待画面…')
     },stop,drive,targetEdge())
     display('正在连接…')
@@ -232,18 +274,39 @@ function finishCover(item,message){
   item.box.classList.remove('loading')
   item.caption.textContent=message
 }
-function clearCovers(all=false){
-  for(const [box,item] of covers){
-    if(!all&&box.isConnected&&!document.hidden&&!fleet.hidden&&fleetRows.classList.contains('covers'))continue
-    intersections.unobserve(box);finishCover(item,'');item.image.width=0;box.remove();covers.delete(box)
+function dropCover(item){
+  intersections.unobserve(item.box);finishCover(item,'');item.image.width=0
+  item.box.remove();covers.delete(item.box)
+  parked.delete(item.id)
+}
+// Filtered-out and alternate-layout cards retain their canvas, not a subscription.
+const parked=new Map()
+function parkCovers(all=false){
+  for(const item of covers.values()){
+    if(!all&&item.box.isConnected&&fleetRows.classList.contains('covers'))continue
+    if(item.image.hidden||item.due<=Date.now()){dropCover(item);continue}
+    intersections.unobserve(item.box);finishCover(item,item.caption.textContent)
+    item.visible=false;item.box.remove();covers.delete(item.box)
+    parked.set(item.id,item)
+    if(parked.size>64)dropCover(parked.values().next().value)
   }
 }
+function pruneCovers(rows){
+  if(!covers.size&&!parked.size)return
+  const allowed=new Set(rows.filter(d=>!previewIssue(d)).map(d=>d.id))
+  for(const item of covers.values())if(!allowed.has(item.id)&&!item.issue)dropCover(item)
+  for(const item of parked.values())if(!allowed.has(item.id)||item.due<=Date.now())dropCover(item)
+}
 function syncCovers(rows){
-  clearCovers()
+  parkCovers()
   if(document.hidden||!fleetRows.classList.contains('covers'))return
   rows.forEach(({d},i)=>{
     const card=fleetRows.children[i],issue=previewIssue(d)
     let box=card.querySelector('.cover'),item=covers.get(box)
+    if(!item&&!issue&&parked.has(d.id)){
+      item=parked.get(d.id);parked.delete(d.id);box=item.box
+      card.lastChild.before(box);covers.set(box,item);intersections.observe(box)
+    }
     if(!item){
       box=node('span','cover');const image=d.bitmap?.canvas||node('canvas'),caption=node('span'),reload=icon('refresh')
       reload.classList.add('reload');image.hidden=true;box.append(icon('device'),image,caption,reload);card.lastChild.before(box)
@@ -283,9 +346,13 @@ function pumpCovers(){
     showCover(item,Date.now()-age);done(item.caption.textContent)
   },()=>done('截图失败，请刷新'),false,640,mode)
 }
+// Navigation suspends capture without discarding the already painted card.
 function leaveCovers(){
-  if(!fleetRows.classList.contains('covers'))return
-  clearCovers(true)
+  for(const item of covers.values()){
+    if(!item.close)continue
+    finishCover(item,item.image.hidden?'等待截图':item.caption.textContent)
+    item.queued=true
+  }
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveCovers()})
-window.addEventListener('pagehide',leaveCovers)
+window.addEventListener('pagehide',()=>{for(const item of [...covers.values(),...parked.values()])dropCover(item)})

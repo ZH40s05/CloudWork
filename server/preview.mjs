@@ -19,7 +19,7 @@ function singleField(bytes,key){
   return msg[key]
 }
 
-// Complete gestures only: no persistent key-down or mouse-down state.
+// Touch phases: 0 down, 1 update, 2 up, 3 cancel. Only negotiated controllers may send them.
 function validInput(line){
   if(typeof line!=='string'||line.length>125||/[^ -~]/.test(line))return false
   const [op,...parts]=line.split(' ')
@@ -33,6 +33,7 @@ function validInput(line){
   if(op==='key')return values.length===2&&a>=8&&a<=222&&b>=0&&b<=7&&
     ![16,17,18,91,92,160,161,162,163,164,165].includes(a)&&!((b&3)===3&&(a===46||a===35))
   const coord=x=>x>=0&&x<=65535
+  if(op==='touch')return values.length===3&&a>=0&&a<=3&&coord(b)&&coord(c)
   if(op==='scroll')return values.length===3&&coord(a)&&coord(b)&&c!==0&&Math.abs(c)<=5
   return (op==='drag'?values.length===4:['click','double','right'].includes(op)&&values.length===2)&&values.every(coord)
 }
@@ -64,6 +65,7 @@ export function previewRouter({live,now,json,management}){
     const p=peer?.preview
     const allowed=!!p?.allowed&&trusted(p)
     const info={supported:!!p,allowed,viewers:p?.watchers.size??0,control:p?.input?allowed&&full(p):undefined}
+    if(p?.touch&&info.control)info.touch=true
     const cached=allowed&&budget&&covers.get(p)
     if(cached&&budget.count>0&&cached.frame.length<=budget.bytes&&now()-cached.at<coverTTL){
       info.cover={age:Math.max(0,now()-cached.at),data:cached.frame.toString('base64')}
@@ -72,9 +74,9 @@ export function previewRouter({live,now,json,management}){
     return info
   }
   function full(p){return p.input&&p.peer.policy.cua&&p.peer.policy.foreground}
-  function bind(peer,id,req,expiresAt,input){
+  function bind(peer,id,req,expiresAt,input,touch){
     peer.preview={id,peer,until:expiresAt??Infinity,endpoint:origin(req),allowed:false,watchers:new Set(),
-      source:null,nextKey:0,nextSlow:0,input,controller:null,inputs:[]}
+      source:null,nextKey:0,nextSlow:0,touch,input,controller:null,inputs:[]}
   }
   function notify(p,op,ticket){
     send(p.peer.socket,{preview:{op,viewers:p.watchers.size,ticket}})
@@ -168,6 +170,7 @@ export function previewRouter({live,now,json,management}){
   function remove(s){
     const v=viewers.get(s);if(!v)return
     const {p}=v;clearTimeout(v.timer);viewers.delete(s);p.watchers.delete(s);s.terminate()
+    if(p.controller===s&&p.touch&&open(p.source))send(p.source,{op:'input',line:'touch 3 0 0'})
     if(p.controller===s)p.controller=null
     if(p.watchers.size){notify(p,'viewers');resize(p)}
     else stop(p)
@@ -223,12 +226,18 @@ export function previewRouter({live,now,json,management}){
       if(msg?.op==='key'&&Object.keys(msg).length===1){v.needKey=true;requestKey(p);return}
       if(admin&&msg?.op==='size'&&Object.keys(msg).length===2&&sizes.has(msg.edge)){v.edge=msg.edge;resize(p);return}
       if(!control||p.controller!==s||msg?.op!=='input'||Object.keys(msg).length!==2||!validInput(msg.line))throw Error()
-      // No input before a usable frame or on a backlogged connection. Never retry.
-      if(!p.allowed||v.needKey||!open(p.source)||p.source.bufferedAmount>0)throw Error()
+      if(msg.line.startsWith('touch ')&&!p.touch)throw Error()
+      // Before the first IDR reject input. Later congestion or a resync must not
+      // tear down an established controller; drop stale gestures without replay.
+      if(!p.allowed||!v.started||!open(p.source))throw Error()
       const time=now()
       p.inputs=p.inputs.filter(at=>time-at<1000)
       if(p.inputs.length>=24)throw Error()
       p.inputs.push(time)
+      if(v.needKey||p.source.bufferedAmount>0){
+        if(/^touch [23] /.test(msg.line))send(p.source,{op:'input',line:'touch 3 0 0'})
+        return
+      }
       send(p.source,{op:'input',line:msg.line})
     }
   }
@@ -258,7 +267,7 @@ export function previewRouter({live,now,json,management}){
         if(v.sending||viewer.bufferedAmount>0){v.needKey=slow=true;continue}
         if(!key&&(v.needKey||gap)){v.needKey=missing=true;continue}
         if(v.cover&&key){saveCover(p,raw);v.cover=false}
-        v.needKey=false;v.sending=true
+        v.started=true;v.needKey=false;v.sending=true
         viewer.send(raw,{binary:true},error=>{
           v.sending=false
           if(error)remove(viewer)

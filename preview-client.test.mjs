@@ -88,6 +88,15 @@ test('跨管道分片解析，单帧背压、关键帧恢复、慢速反馈和�
   t.mock.timers.tick(600);assert.equal(f.killed,1);assert.deepEqual(f.messages,[{previewAllowed:true}])
 })
 
+test('快速触摸抬起紧跟未写完的按下时不转成取消；真正取消仍释放',t=>{
+  const f=fake(t);f.begin();f.child.stdout.write(frame(1,true));f.callbacks.shift()()
+  const send=phase=>emit(f.source,{op:'input',line:'touch '+phase+' 50 60'})
+  for(const phase of [2,3]){
+    f.child.stdin.cork();send(0);send(phase);f.child.stdin.uncork()
+    assert.deepEqual(f.commands.slice(-2),['touch 0 50 60','touch '+phase+' 50 60'])
+  }
+})
+
 test('预览输入仅在当前完整控制、驱动活跃且首帧可见时直通，慢端和旧连接不积压',t=>{
   const f=fake(t);f.begin()
   const click=()=>emit(f.source,{op:'input',line:'click 12 34'})
@@ -109,8 +118,8 @@ test('输入仅接受规范数字、安全组合键及严格 UTF-8 文本，不�
   const b64=s=>'text '+Buffer.from(s).toString('base64')
   const push=line=>emit(f.source,{op:'input',line})
   const good=['click 0 65535','right 12 45','double 2 2','drag 12 23 0 65535','scroll 1 2 -5','scroll 2 1 5',
-    'key 8 0','key 222 7','key 65 1',b64('你好😀'),b64('a'.repeat(90))]
-  const bad=['start','stop','slow','key','click 1 2\n','click 1 2\rstop','drag 0 1 2','drag 0 0 1 65536',
+    'touch 0 0 65535','touch 1 5 6','touch 2 5 6','touch 3 0 0','key 8 0','key 222 7','key 65 1',b64('你好😀'),b64('a'.repeat(90))]
+  const bad=['touch 4 0 1','touch 1 0 65536','touch 1 0','start','stop','slow','key','click 1 2\n','click 1 2\rstop','drag 0 1 2','drag 0 0 1 65536',
     'scroll 0 0 -0','scroll 0 1 0','scroll 0 0 6','scroll 1 0 -6','click -1 0','click 0 65536','click 00 0',
     'right 1  2','double 2 3 4','scroll 1e2 1 1','key 7 0','key 223 0','key 65 8','key 46 3','key 35 7',
     ...[16,17,18,91,92,160,161,162,163,164,165].map(v=>'key '+v+' 0'),

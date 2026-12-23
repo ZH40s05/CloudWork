@@ -42,6 +42,7 @@ function validInput(line){
   const [a,b,c]=args.map(Number)
   if(args.some((s,i)=>!/^(0|[1-9][0-9]{0,4})$/.test(s)&&!(op==='scroll'&&i===2&&/^-[1-5]$/.test(s))))return false
   switch(op){
+    case 'touch':return args.length===3&&a<=3&&b<=65535&&c<=65535
     case 'click':case 'right':case 'double':return args.length===2&&a<=65535&&b<=65535
     case 'drag':return args.length===4&&args.every(v=>Number(v)<=65535)
     case 'scroll':return args.length===3&&a<=65535&&b<=65535&&c!==0&&Math.abs(c)<=5
@@ -115,9 +116,14 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
     }
     function input(message){
       if(Object.keys(message).length!==2||!validInput(message.line))return
-      // Drop rather than queue gestures on a stale frame, a congested pipe or a permission change.
-      if(!live()||!child||needKey||sending||ws.readyState!==WebSocket.OPEN||ws.bufferedAmount||
-         !child.stdin.writable||child.stdin.writableLength||child.stdin.writableNeedDrain)return
+      // UP often arrives in the same socket read as DOWN. A single pending pipe
+      // write or an outgoing video frame is not evidence of a stale touch.
+      const release=/^touch [23] /.test(message.line)
+      if(!live()||!child||ws.readyState!==WebSocket.OPEN||!child.stdin.writable)return
+      if(release){
+        if(needKey||ws.bufferedAmount>65536||child.stdin.writableLength>32||child.stdin.writableNeedDrain)
+          return command('touch 3 0 0')
+      }else if(needKey||sending||ws.bufferedAmount||child.stdin.writableLength||child.stdin.writableNeedDrain)return
       const policy=ui.policy?.()
       if(policy?.master!==true||policy.ssh!==true||policy.cua!==true||policy.foreground!==true||cuaActive()!==true)return
       const now=performance.now()

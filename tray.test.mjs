@@ -303,7 +303,7 @@ test('USB 权限：持久化、暂停时热切换、撤权清理失败不恢复�
   mkdirSync(join(root,'device'));writeFileSync(join(root,'device','device.json'),JSON.stringify({url}))
   t.after(()=>{assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})})
   let failUsbOff=false
-  const make=()=>controller(root,m=>messages.push(m),{platform:'win32',start:async opts=>{
+  const make=()=>controller(root,m=>messages.push(m),{platform:'win32',prepare:async()=>{},start:async opts=>{
     calls.push({usb:opts.usbEnabled,receive:opts.usbReceiveEnabled})
     opts.ui.paired(opts.manual)
     return {terminate(){},async setUsb(value){if(!value&&failUsbOff)throw Error('cleanup')},async setUsbReceive(){}}
