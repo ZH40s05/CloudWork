@@ -7,7 +7,7 @@ function renderMetrics(box,d,tab){
   }
   const toolbar=el('div','mt-tools'),stamp=dim('正在同步…'),content=el('div','mt-body')
   toolbar.append(stamp);box.append(toolbar,content)
-  let range=5,data=d.monitor,timer,busy=false,processes=false,received=Date.now(),failed=false
+  let range=preference('range-'+tab,5,[1,5,15]),data=d.monitor,timer,busy=false,processes=false,received=Date.now(),failed=false
   const num=Number.isFinite,fmt=n=>num(n)?String(Math.round(n*10)/10):'—',pct=n=>num(n)?fmt(n)+'%':'—'
   function bytes(n){
     if(!num(n))return '—'
@@ -82,7 +82,7 @@ function renderMetrics(box,d,tab){
   }
   if(tab!=='overview'){
     const group=el('div','mt-switch')
-    for(const n of [1,5,15]){const button=btn(n+' 分钟',()=>{range=n;for(const item of group.children)item.setAttribute('aria-pressed',String(item===button));draw()});button.setAttribute('aria-pressed',String(n===range));group.append(button)}
+    for(const n of [1,5,15]){const button=btn(n+' 分钟',()=>{range=n;remember('range-'+tab,n);for(const item of group.children)item.setAttribute('aria-pressed',String(item===button));draw()});button.setAttribute('aria-pressed',String(n===range));group.append(button)}
     toolbar.append(group)
   }
   if(tab==='performance'){

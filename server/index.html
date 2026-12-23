@@ -55,6 +55,7 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 .host-card .status.ok:before{animation:none}.host-card .status.warn{color:var(--warn)}.host-card .meter{background:var(--hover)}
 @container(max-width:629px){.compact .host-card{gap:8px;padding:12px 14px}.compact .fleet-label .icon,.compact .fleet-tags,.compact .fleet-data .meter{display:none}.compact .fleet-data{grid-template-columns:auto 1fr auto;gap:6px;justify-items:center}.compact .fleet-line{display:grid;gap:3px;font-size:12px}.compact .fleet-line span:first-child{width:auto}.compact .fleet-line b{min-width:0;text-align:left}.compact .fleet-traffic{border-top:1px solid var(--line);padding-top:7px}}
 /*%%VIEW_STYLES%%*/
+.host-card{position:relative;user-select:none}.host-card .grip{display:grid;place-items:center;flex:none;cursor:grab;touch-action:none;color:var(--muted);width:24px;height:30px;border-radius:6px}.grip:before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.45px,transparent 1.65px) 0 0/6px 6px}.grip:hover,.moving .grip{color:var(--blue);background:var(--hover)}.host-card.moving{cursor:grabbing;opacity:.62}.host-card.drop-target{outline:2px solid var(--blue);outline-offset:2px;background:var(--hover)}.fleet-top .grip{margin-left:-6px}.covers .fleet-top{position:relative;padding-right:21px}.covers .grip{position:absolute;right:-5px;top:-5px}
 </style>
 <body class="closed"><div id="shade"></div>
 <aside aria-label="管理导航"><div class="mast">
@@ -77,7 +78,7 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 <div class="fleet-legend" id="fleetLegend"></div>
 <div class="fleet-tools"><label class="fleet-search" data-icon="search"><input id="fleetQuery" type="search" autocomplete="off" placeholder="搜索主机、系统或备注" aria-label="筛选总览设备"></label>
 <select id="fleetFilter" aria-label="设备筛选"><option value="all">全部状态</option><option value="live">在线</option><option value="paused">暂停</option><option value="offline">离线</option><option value="alert">负载告警</option><option value="guest">临时协助</option></select>
-<select id="fleetSort" aria-label="排序"><option value="status">在线优先</option><option value="name">设备名称</option><option value="cpu">CPU 最高</option><option value="memory">内存最高</option><option value="disk">磁盘最满</option><option value="rtt">延迟最高</option></select>
+<select id="fleetSort" aria-label="排序"><option value="status">在线优先</option><option value="name">设备名称</option><option value="cpu">CPU 最高</option><option value="memory">内存最高</option><option value="disk">磁盘最满</option><option value="rtt">延迟最高</option><option value="manual">手动排序</option></select>
 <div class="view-switch" role="group" aria-label="总览布局"><button class="mini" data-icon="grid" id="gridView" aria-label="网格视图" title="网格视图" aria-pressed="true"></button><button class="mini" id="listView" data-icon="rows" aria-label="列表视图" title="列表视图" aria-pressed="false"></button><button class="mini" id="coverView" data-icon="device" aria-label="截图封面" title="截图封面" aria-pressed="false"></button></div></div>
 <div id="fleetRows" class="fleet-grid" aria-busy="true"><div class="skeleton"></div></div></div><div id="detail" hidden></div></section>
 <section id="usb" hidden></section>
@@ -180,6 +181,19 @@ function secret(title,value){
 }
 
 let current='',devices=[],keys=[],view='devices',epoch=0,saving=false
+// UI preferences only. Never persist gestures, permission changes or credentials.
+function remember(key,value){try{localStorage.setItem('cw-'+key,JSON.stringify(value))}catch{}}
+function preference(key,fallback,choices){
+  try{
+    const value=JSON.parse(localStorage.getItem('cw-'+key))
+    if(choices.includes(value))return value
+  }catch{}
+  return fallback
+}
+function restoreSelect(select,key){
+  select.value=preference(key,select.value,Array.from(select.options,o=>o.value))
+}
+const detailTabs=['overview','performance','network','access','usb','info','token']
 const date=ms=>new Date(ms).toLocaleString('zh-CN',{dateStyle:'medium',timeStyle:'short',hour12:false})
 function showName({name,display}){
   current=name;el('#title').textContent=el('#display').textContent=display;document.title=display+' · 设备管理'
@@ -303,7 +317,7 @@ function deviceCard(d){
   tabs.setAttribute('aria-label','设备详情')
   for(const [key,text] of [['overview','概览'],['performance','性能'],['network','网络'],['access','控制权限'],['usb','USB 设备'],['info','连接信息'],['token','单机令牌']]){
     if(temporary&&key==='token')continue
-    const button=btn(text,()=>{if(tab===key)return;tab=key;renderDetail(true)})
+    const button=btn(text,()=>{if(tab===key)return;tab=key;if(!temporary)remember('tab-'+id,key);renderDetail(true)})
     button.dataset.tab=key;button.setAttribute('aria-pressed',String(key===tab));tabs.append(button)
   }
   box.append(tabs,pane)
@@ -368,8 +382,10 @@ function rail(open){
   document.body.classList.toggle('closed',!open);el('aside').inert=!open;el('main').inert=open&&narrow.matches
   if(!open&&document.activeElement.closest('aside'))el('#reopen').focus()
 }
-narrow.onchange=()=>rail(!narrow.matches);rail(!narrow.matches)
-el('#collapse').onclick=el('#shade').onclick=()=>rail(false);el('#reopen').onclick=()=>{rail(true);el('#collapse').focus()}
+function restoreRail(){rail(!narrow.matches&&preference('rail',true,[true,false]))}
+narrow.onchange=restoreRail;restoreRail()
+el('#collapse').onclick=el('#shade').onclick=()=>{if(!narrow.matches)remember('rail',false);rail(false)}
+el('#reopen').onclick=()=>{if(!narrow.matches)remember('rail',true);rail(true);el('#collapse').focus()}
 let opened=null
 function closeMenu(){
   if(opened){opened.menu.hidden=true;opened.trigger.setAttribute('aria-expanded','false');opened=null}
@@ -398,6 +414,7 @@ function renderRail(){
   railKey=key
   const term=search.value.trim().toLowerCase(),rank=d=>d.online?0:1
   const visible=devices.filter(d=>[d.name,d.id,d.note,d.enrollmentName].some(s=>s?.toLowerCase().includes(term))).sort((a,b)=>rank(a)-rank(b))
+  if(sort.value==='manual'){const order=positions();visible.sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity))}
   const focus=document.activeElement.dataset.device
   for(const section of ['list','guests']){
     const list=el('#'+section),rows=visible.filter(d=>!!d.temporary===(section==='guests'))
@@ -414,6 +431,76 @@ function renderRail(){
 }
 const fleet=el('#fleet'),fleetRows=el('#fleetRows'),query=el('#fleetQuery'),filter=el('#fleetFilter'),sort=el('#fleetSort')
 const count=el('#fleetCount'),legend=el('#fleetLegend'),fleetSync=el('#fleetSync')
+let manual=[]
+try{const ids=JSON.parse(localStorage.getItem('cw-order'));if(Array.isArray(ids))manual=[...new Set(ids.filter(id=>typeof id==='string'))]}catch{}
+restoreSelect(filter,'filter');restoreSelect(sort,'sort')
+function positions(){return new Map(manual.map((id,i)=>[id,i]))}
+function moveCard(from,to){
+  const visible=Array.from(fleetRows.querySelectorAll('.host-card'),c=>c.dataset.device)
+  const start=visible.indexOf(from),end=visible.indexOf(to)
+  if(start<0||end<0||start===end)return
+  const ids=new Set(devices.map(d=>d.id))
+  if(!visible.every(id=>ids.has(id)))return
+  const base=sort.value==='manual'?manual.filter(id=>ids.has(id)):[]
+  // Only rearrange visible slots; filtered-out hosts retain their place.
+  const ordered=[...new Set([...base,...visible,...ids])]
+  const slots=new Set(visible)
+  visible.splice(start,1);visible.splice(end,0,from)
+  let i=0;manual=ordered.map(id=>slots.has(id)?visible[i++]:id)
+  sort.value='manual';remember('order',manual);remember('sort','manual')
+  railKey='';renderFleet();renderRail()
+}
+let drag,blockClick=false
+function endDrag(commit=false){
+  if(!drag)return
+  const {card,target,active,pointer,frame}=drag;drag=null
+  cancelAnimationFrame(frame);card.classList.remove('moving');target?.classList.remove('drop-target')
+  if(card.hasPointerCapture(pointer))card.releasePointerCapture(pointer)
+  if(!active)return
+  blockClick=true;setTimeout(()=>{blockClick=false},0)
+  if(commit&&target)moveCard(card.dataset.device,target.dataset.device)
+  else renderFleet()
+}
+function aim(){
+  const {card,x,y,target}=drag
+  const hit=document.elementFromPoint(x,y)?.closest('.host-card')
+  const next=hit!==card&&fleetRows.contains(hit)?hit:null
+  if(next!==target){target?.classList.remove('drop-target');next?.classList.add('drop-target');drag.target=next}
+}
+function edgeScroll(){
+  const main=el('main'),r=main.getBoundingClientRect(),y=drag.y
+  const step=y<r.top+48?-12:y>r.bottom-48?12:0
+  if(step){main.scrollTop+=step;aim()}
+  drag.frame=requestAnimationFrame(edgeScroll)
+}
+fleetRows.addEventListener('pointerdown',e=>{
+  const card=e.target.closest('.host-card')
+  if(!card||drag||e.button!==0||!e.isPrimary||e.target.closest('.cover'))return
+  if(e.pointerType!=='mouse'&&!e.target.closest('.grip'))return
+  drag={card,pointer:e.pointerId,x:e.clientX,y:e.clientY}
+})
+window.addEventListener('pointermove',e=>{
+  if(!drag||drag.pointer!==e.pointerId)return
+  if(!drag.active){
+    if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return
+    drag.active=true;drag.card.setPointerCapture(e.pointerId);drag.card.classList.add('moving')
+    drag.frame=requestAnimationFrame(edgeScroll)
+  }
+  drag.x=e.clientX;drag.y=e.clientY;aim()
+})
+window.addEventListener('pointerup',e=>{if(drag?.pointer===e.pointerId)endDrag(true)})
+window.addEventListener('pointercancel',e=>{if(drag?.pointer===e.pointerId)endDrag()})
+window.addEventListener('blur',()=>endDrag())
+fleetRows.addEventListener('lostpointercapture',e=>{if(drag?.pointer===e.pointerId&&drag.card===e.target)endDrag()})
+fleetRows.addEventListener('click',e=>{if(blockClick||e.target.closest('.grip')){e.preventDefault();e.stopPropagation()}},true)
+fleetRows.addEventListener('keydown',e=>{
+  const card=e.target.closest('.host-card')
+  if(!card||!e.altKey||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return
+  e.preventDefault()
+  const to=['ArrowUp','ArrowLeft'].includes(e.key)?card.previousElementSibling:card.nextElementSibling
+  if(to){moveCard(card.dataset.device,to.dataset.device);card.focus()}
+})
+window.addEventListener('keydown',e=>{if(e.key==='Escape')endDrag()})
 const available=n=>Number.isFinite(n)&&n>=0
 function ratio(used,total){return available(used)&&available(total)&&total?Math.min(used/total*100,100):null}
 function storage(used,total){
@@ -441,7 +528,9 @@ function hostButton(id){
   const card=btn('',()=>openDevice(id),'host-card');card.dataset.device=id
   const head=node('span','fleet-top'),label=node('span','fleet-label grow'),image=node('span','icon'),title=node('span','grow')
   image.append(icon('device'));title.append(node('strong','truncate'),node('small','fleet-facts'));label.append(image,title)
-  head.append(label,node('span','status'))
+  const grip=node('span','grip');grip.title='拖动排序 · Alt + 方向键';grip.setAttribute('aria-hidden','true')
+  card.setAttribute('aria-keyshortcuts','Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight')
+  head.append(grip,label,node('span','status'))
   const data=node('span','fleet-data')
   for(const name of ['CPU','内存','磁盘']){
     const line=node('span','fleet-line'),meter=node('span','meter');meter.append(node('i'))
@@ -494,16 +583,18 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   if(!tags.childElementCount)tags.append(live?'暂无可用通道':'查看设备详情')
   tags.append(icon('arrow'))
 }
-function resetFleet(){query.value='';filter.value='all';renderFleet()}
+function resetFleet(){query.value='';filter.value='all';remember('filter','all');renderFleet()}
 function renderFleet(){
-  if(view!=='devices'||selected||!synced)return
+  if(view!=='devices'||selected||drag?.active||!synced)return
   const all=devices.map(summarize),term=query.value.trim().toLowerCase(),key=sort.value
   const visible=all.filter(({d,os,state,alert})=>{
     if(filter.value!=='all'&&!(filter.value==='guest'?d.temporary:filter.value==='alert'?alert:state===filter.value))return false
     return !term||[d.name,d.id,d.note,d.enrollmentName,os].some(s=>s?.toLowerCase().includes(term))
   })
   const rank={live:0,paused:1,offline:2}
-  visible.sort((a,b)=>(key==='status'?rank[a.state]-rank[b.state]:key==='name'?0:(b[key]??-1)-(a[key]??-1))||a.d.name.localeCompare(b.d.name,'zh-CN',{numeric:true}))
+  const order=positions()
+  visible.sort((a,b)=>(key==='manual'?(order.get(a.d.id)??Infinity)-(order.get(b.d.id)??Infinity):
+    key==='status'?rank[a.state]-rank[b.state]:key==='name'?0:(b[key]??-1)-(a[key]??-1))||a.d.name.localeCompare(b.d.name,'zh-CN',{numeric:true}))
   count.textContent=(visible.length===all.length?'':visible.length+' / ')+all.length+' 台'
   legend.replaceChildren()
   for(const [type,name,tone] of [['live','在线','ok'],['paused','暂停','warn'],['offline','离线',''],['alert','负载告警','warn']]){
@@ -542,8 +633,10 @@ function layout(mode){
 }
 try{const saved=localStorage.getItem('cw-layout');if(['list','cover'].includes(saved))layout(saved)}catch{}
 for(const key of ['grid','list','cover'])el('#'+key+'View').onclick=()=>layout(key)
-query.oninput=filter.onchange=sort.onchange=renderFleet
-function openDevice(id){selected=id;tab='overview';search.value='';switchView('devices')}
+query.oninput=renderFleet
+filter.onchange=()=>{remember('filter',filter.value);renderFleet()}
+sort.onchange=()=>{remember('sort',sort.value);railKey='';renderRail();renderFleet()}
+function openDevice(id){selected=id;tab=preference('tab-'+id,'overview',detailTabs);search.value='';switchView('devices')}
 function showFleet(){selected='';switchView('devices')}
 el('#back').onclick=showFleet
 
@@ -667,7 +760,7 @@ for(const [key,input] of Object.entries(usbInputs))input.onchange=async()=>{
 
 function switchView(next){
   const changed=view!==next
-  view=next;message()
+  endDrag();view=next;remember('view',next);message()
   if(view!=='devices')selected=''
   if(changed){
     const usb=el('#usb');usb.replaceChildren()
@@ -687,7 +780,7 @@ let refreshError='',currentDisplay=0
 async function refresh(force=false){
   if(saving)return
   const n=++epoch;el('#refresh').disabled=true
-  const initial=!synced&&!document.hidden&&fleetRows.classList.contains('covers')
+  const initial=view==='devices'&&!selected&&!synced&&!document.hidden&&fleetRows.classList.contains('covers')
   const requests=[api('list',initial?{covers:true}:{}).then(async rows=>{
     if(initial&&n===epoch)await prepareCovers(rows)
     if(n!==epoch)return
@@ -714,7 +807,7 @@ async function refresh(force=false){
   }
 }
 el('#refresh').onclick=()=>{message();refresh(true);el('#usb > div, #detail .pane > div')?.refreshUsb?.()}
-refresh()
+queueMicrotask(()=>switchView(preference('view','devices',['devices','usb','keys','settings'])))
 function tick(){
   if(document.hidden||view!=='devices')return
   if(!selected&&synced&&Date.now()-synced>15000&&!fleetSync.textContent.startsWith('同步延迟'))renderFleet()

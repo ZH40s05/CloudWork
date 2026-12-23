@@ -36,6 +36,29 @@ test('观看画面忽略黑边，缩放后使用主屏绝对坐标，退出时�
   assert.deepEqual(lines.slice(2),['touch 0 32768 32768','touch 1 32768 65535','touch 2 32768 65535','touch 0 32768 32768','touch 3 0 0'])
 })
 
+test('总览拖拽按设备身份记忆，筛选时保留隐藏位置，删除后不复活旧设备',()=>{
+  const code=readFileSync(new URL('./server/index.html',import.meta.url),'utf8')
+  const prefs=code.slice(code.indexOf('function remember('),code.indexOf('const detailTabs='))
+  const actions=code.slice(code.indexOf('let manual=[]'),code.indexOf('let drag,blockClick'))
+  const store=new Map(),localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}
+  let show=['a','b','c']
+  const select=(...values)=>({value:values[0],options:values.map(value=>({value}))})
+  function load(){
+    const sort=select('status','manual'),filter=select('all','live')
+    const move=runInNewContext(prefs+actions+';moveCard',{sort,filter,localStorage,devices:['a','b','c'].map(id=>({id})),
+      fleetRows:{querySelectorAll:()=>show.map(device=>({dataset:{device}}))},renderFleet(){},renderRail(){},railKey:''})
+    return {sort,filter,move}
+  }
+  store.set('cw-sort','invalid');store.set('cw-filter','"unknown"')
+  const first=load();assert.equal(first.filter.value,'all');assert.equal(first.sort.value,'status')
+  first.move('c','a');assert.deepEqual(JSON.parse(store.get('cw-order')),['c','a','b'])
+  store.set('cw-order',JSON.stringify(['removed','c','a','b','c']));show=['c','b']
+  const next=load();assert.equal(next.sort.value,'manual');next.move('c','b')
+  assert.deepEqual(JSON.parse(store.get('cw-order')),['b','a','c'])
+  localStorage.getItem=localStorage.setItem=()=>{throw Error('storage denied')}
+  assert.doesNotThrow(()=>load().move('c','b'))
+})
+
 test('管理首页页脚显示服务端版本',()=>{
   let html
   page({writeHead(){},end(body){html=body}},'./index.html')

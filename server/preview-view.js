@@ -145,6 +145,8 @@ function renderPreview(d){
   const resolution=node('small','pv-resolution')
   const quality=node('select','pv-quality');quality.setAttribute('aria-label','画面清晰度')
   for(const [value,title] of [[0,'自动'],[1920,'高清 · 1920'],[1600,'清晰 · 1600'],[1280,'标准 · 1280'],[960,'省流 · 960']])quality.add(new Option(title,String(value)))
+  const qualityKey=d.temporary?'quality-guest':'quality-'+d.id
+  restoreSelect(quality,qualityKey)
   let autoEdge
   function targetEdge(){
     if(+quality.value){autoEdge=undefined;return +quality.value}
@@ -166,7 +168,7 @@ function renderPreview(d){
     timer=setTimeout(()=>{if(playing)close?.resize(targetEdge())},350)
   }
   const observer=new ResizeObserver(resize);observer.observe(stage)
-  quality.onchange=resize;window.addEventListener('resize',resize)
+  quality.onchange=()=>{remember(qualityKey,quality.value);resize()};window.addEventListener('resize',resize)
   modal.onclose=()=>{stop();observer.disconnect();clearTimeout(timer);window.removeEventListener('resize',resize);modal.remove()}
   modal.sync=current=>{
     if(current?.id!==d.id){modal.close();return}
