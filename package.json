@@ -1,6 +1,6 @@
 {
   "name": "cloudwork-bridge",
-  "version": "0.3.5",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node server/hub.mjs",
     "device": "node packages/client-core/device.mjs",
-    "test": "node --test test.mjs usb.test.mjs usb-endpoint.test.mjs usb-helper.test.mjs ssh.test.mjs discovery.test.mjs tasks.test.mjs release.test.mjs tray.test.mjs desktop-capture.test.mjs server.test.mjs installer.test.mjs recovery.test.mjs lifecycle.test.mjs session-stability.test.mjs usb-readiness.test.mjs maintenance.test.mjs",
+    "test": "node --test test.mjs usb.test.mjs usb-endpoint.test.mjs usb-helper.test.mjs ssh.test.mjs discovery.test.mjs tasks.test.mjs release.test.mjs tray.test.mjs desktop-capture.test.mjs server.test.mjs installer.test.mjs recovery.test.mjs lifecycle.test.mjs session-stability.test.mjs usb-readiness.test.mjs maintenance.test.mjs enrollment.test.mjs host-access.test.mjs access.test.mjs usb-directions.test.mjs monitor-client.test.mjs monitor-hub.test.mjs preview-frame.test.mjs preview-client.test.mjs preview-hub.test.mjs preview-sdk.test.mjs preview-tray.test.mjs preview-e2e.test.mjs",
     "desktop-check": "node clients/windows/desktop-check.mjs",
     "updates": "node packages/update.mjs"
   },

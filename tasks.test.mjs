@@ -30,6 +30,15 @@ function fixture(t){
 const call=(provider,task)=>provider.callTool({name:'project_task',arguments:{task}})
 const receipt=result=>JSON.parse(result.content[0].text)
 
+test('任务撤权信号在启动前和运行中均生效',{timeout:3000},async t=>{
+  const {task,configure}=fixture(t)
+  const provider=configure({hold:{...task,args:['probe.mjs','wait']}})
+  const ctrl=new AbortController(),invoke=()=>provider.callTool({name:'project_task',arguments:{task:'hold'}},{signal:ctrl.signal})
+  const running=invoke();ctrl.abort()
+  assert.equal((await running).isError,true)
+  assert.equal(receipt(await invoke()).error,'cancelled')
+})
+
 test('缺少或清空配置不注册命令工具；仅公开任务名称和描述',async t=>{
   const {dir,task,configure}=fixture(t)
   assert.deepEqual(projectTasks(dir).tools,[])

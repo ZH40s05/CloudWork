@@ -10,6 +10,8 @@ out.parent.mkdir(exist_ok=True)
 modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windows/desktop-check.mjs '
            'clients/windows/desktop-capture.mjs clients/windows/usb-maintenance.mjs '
            'packages/client-core/device.mjs packages/client-core/tasks.mjs '
+           'packages/client-core/monitor.mjs packages/client-core/monitor.ps1 '
+           'packages/client-core/preview.mjs packages/protocol/preview.mjs '
             'packages/protocol/policy.mjs packages/protocol/ssh.mjs packages/client-core/ssh.mjs packages/protocol/usb.mjs packages/protocol/usb-endpoint.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
            'package.json package-lock.json').split()
 
@@ -32,6 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copyfile(sys.argv[3], stage/'CloudWork.exe')
     shutil.copyfile(Path(sys.argv[3]).with_name('CloudWorkProbe.exe'), stage/'CloudWorkProbe.exe')
     shutil.copyfile(Path(sys.argv[3]).with_name('CloudWorkCapture.exe'), stage/'CloudWorkCapture.exe')
+    shutil.copyfile(Path(sys.argv[3]).with_name('CloudWorkPreview.exe'), stage/'CloudWorkPreview.exe')
     runtime = Path(sys.argv[4])
     if len(sys.argv)>5:
         # Export only the public leaf certificate, even for a combined input PEM.

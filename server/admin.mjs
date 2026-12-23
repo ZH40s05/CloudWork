@@ -29,7 +29,16 @@ export function adminSettings(env,tls,ports){
 }
 
 export function page(res,file,mode=''){
-  const html=readFileSync(new URL(file,import.meta.url),'utf8')
+  const source=name=>readFileSync(new URL(name,import.meta.url),'utf8')
+  let html=source(file)
+  if(file==='./index.html'){
+    // Keep the admin views under the same authentication and CSP as the page.
+    const frames=source('../packages/protocol/preview.mjs').replace(/^export /gm,'')
+    const sdk=source('../packages/preview-sdk/preview.mjs').replace(/^import .+preview\.mjs['"];?$/gm,'').replace(/^export /gm,'')
+    const preview=`const startViewer=(()=>{${frames}\n;${sdk}\n;return openPreview})()`
+    html=html.replace('/*%%VIEW_STYLES%%*/',()=>[source('./metrics.css'),source('./usb-view.css'),source('./preview-view.css')].join('\n'))
+      .replace('/*%%VIEW_SCRIPTS%%*/',()=>[source('./metrics.js'),source('./usb-view.js'),preview,source('./preview-view.js')].join('\n;\n'))
+  }
   res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer',
     'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
   res.end(html.replace('%%MODE%%',mode).replace('%%VERSION%%',metadata.version))
@@ -76,7 +85,7 @@ export function adminAuth(dir,config,now,json){
     }
     if(!['/login','/setup','/password'].includes(req.url)){
       if(!valid())return json(res,{},401)
-      return action(data)
+      return action(data,valid)
     }
     const first=req.url==='/setup',change=req.url==='/password'
     if(first!==!state||(change&&!valid()))return json(res,{error:'状态已变更，请刷新页面'},403)

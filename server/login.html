@@ -1,15 +1,52 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>CloudWork · 管理登录</title>
+<script>
+const root=document.documentElement, scheme=matchMedia('(prefers-color-scheme:dark)')
+function useTheme(theme){
+  root.dataset.theme=theme==='dark'||theme==='light'?theme:scheme.matches?'dark':'light'
+}
+try{useTheme(localStorage.getItem('cw-theme'))}catch{useTheme()}
+scheme.onchange=()=>useTheme()
+document.addEventListener('visibilitychange',()=>root.classList.toggle('sleep',document.hidden))
+root.classList.toggle('sleep',document.hidden)
+</script>
 <style>
-*{box-sizing:border-box}body{margin:0;padding:20px;min-height:100dvh;display:grid;place-items:center;background:#f2f6fa;color:#183044;font:15px/1.55 system-ui,sans-serif}form{width:min(395px,100%);background:white;padding:clamp(22px,5vw,34px);border:1px solid #dce5ef;border-radius:22px;box-shadow:0 12px 48px #12334b0a}b{font-size:13px;letter-spacing:1.5px;color:#08695b}h1{font-size:24px;margin:.7em 0}label{display:block;margin-top:14px}input,button{font:inherit;padding:11px 12px;border-radius:10px;width:100%;border:1px solid #cbd8e3;margin-top:5px}button{background:#08695b;color:white;cursor:pointer;border:none;font-weight:600}button:disabled{opacity:.6}small,p{color:#617589;font-size:13px}output{display:block;color:#ae3830;margin:12px 0}a{color:#08695b}input:focus{outline:2px solid #08695b}[hidden]{display:none}
+*{box-sizing:border-box}[hidden]{display:none!important}
+:root{color-scheme:light;--bg:#fff;--sub:#f6f7f9;--hover:#eceef2;--text:#171c25;--muted:#747d8b;--line:#e6e9ef;--blue:#2166f6;--accent:#1b60ea;--soft:#e2ecff;--danger:#c8323c;--warn:#a76409;--purple:#734ad4;--ease:cubic-bezier(.18,.77,.21,1)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#202123;--sub:#191a1c;--hover:#303235;--text:#f5f6f8;--muted:#a9b0ba;--line:#37393e;--blue:#377af6;--accent:#80acff;--soft:#25395a;--danger:#ff9195;--warn:#ffc166;--purple:#c4acff}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+button,a,input,textarea{font:inherit;color:inherit}button,a{border:1px solid var(--line);border-radius:9px;background:transparent;min-height:37px;padding:6px 13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:13px;line-height:1.45}button:hover,a:hover{background:var(--hover)}button:not(:disabled):active,a:active{transform:scale(.965);transition-duration:90ms}
+button.primary{background:var(--blue);border-color:transparent;color:white}button.primary:hover{background:#1558df;box-shadow:0 4px 13px #1760ed20}.danger{color:var(--danger)}.danger.solid{border-color:currentColor}button.ghost,a.ghost,#theme{border-color:transparent}.mini,#theme{padding:6px;min-width:32px;min-height:32px;color:var(--muted);border:none}
+button:disabled,input:disabled{opacity:.54;cursor:not-allowed}:focus-visible{outline:2px solid var(--accent);outline-offset:1px}input:not([type=checkbox]),textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px;min-width:0;width:100%}textarea{resize:vertical}label{display:grid;gap:7px}input::placeholder{color:var(--muted);opacity:1}
+h1,h2,h3,p{margin:0}h1{font-size:25px;letter-spacing:-.7px;line-height:1.35}h2{font-size:21px}h3{font-size:15px}small,p,.muted{font-size:13px;color:var(--muted);line-height:1.65}svg{width:16px;height:16px;flex:none}output:empty{display:none}output:not(:empty){display:block;color:var(--danger);font-size:13px;animation:shake .26s}.success:not(:empty){color:var(--accent)}
+.brand{display:flex;gap:11px;align-items:center;font-weight:650;font-size:16px;letter-spacing:-.45px}.brand svg{width:26px;height:26px}#theme:hover{transform:rotate(24deg);color:var(--accent)}:root[data-theme=light] .sun,:root[data-theme=dark] .moon{display:none}
+button,a,input,textarea,body,aside,dialog,form,header,.segment,.status,.box{transition:background-color .21s,color .2s,border-color .2s,box-shadow .23s,transform .24s var(--ease)}
+@keyframes enter{from{opacity:0;transform:translateY(6px)}}@keyframes shake{25%,75%{transform:translateX(-3px)}50%{transform:translateX(3px)}}@keyframes spin{to{transform:rotate(360deg)}}@keyframes fade{from{opacity:0}}
+button.primary:disabled:after{content:"";width:11px;height:11px;border:2px solid #fff7;border-top-color:white;border-radius:50%;animation:spin .85s linear infinite}
+html.sleep *,html.sleep ::before,html.sleep ::after{animation-play-state:paused!important;transition:none!important}@media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}button:active,#theme:hover{transform:none!important}}
+@media(max-width:650px){input:not([type=checkbox]),textarea{font-size:16px}}
+body{background:var(--sub);min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:15px}form{width:min(400px,100%);border-radius:17px;background:var(--bg);padding:28px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);box-shadow:0 10px 36px #091d3810;animation:enter .32s var(--ease)}.mast{display:flex;justify-content:space-between;align-items:center;padding-bottom:19px;border-bottom:1px solid var(--line)}p{text-align:center}button.primary{min-height:42px}h1{font-size:22px}label{font-weight:500}label input{font-weight:400}input:focus-visible{box-shadow:0 0 0 4px #2166f614}@media(max-width:390px){form{padding:19px}}
 </style>
-<form id="auth" data-mode="%%MODE%%" method="post"><b>CLOUDWORK SERVER</b><h1>管理登录</h1>
+<form id="auth" data-mode="%%MODE%%" method="post">
+<div class="mast">
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="var(--blue)"/><path d="M12 22H10a5 5 0 0 1-1-9.9A7 7 0 0 1 22.6 13 4.6 4.6 0 0 1 22 22h-2M13 17l3-3 3 3m-3-3v11" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>CloudWork</div>
+<button id="theme" type="button" title="切换明暗主题" aria-label="切换明暗主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path class="moon" d="M20.6 13.1A9 9 0 0 1 10.9 3.4a9 9 0 1 0 9.7 9.7Z"/><g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g></svg></button>
+</div>
+<h1>管理登录</h1>
 <label id="previous" hidden>当前密码<input type="password" name="current" autocomplete="current-password"></label>
 <label><span id="caption">管理密码</span><input type="password" name="password" required minlength="6" maxlength="128" autocomplete="current-password"></label>
 <label id="confirm" hidden>确认新密码<input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label>
-<output role="alert"></output><button>登录</button><p>此浏览器将保持登录 30 天。</p><a hidden href="/">取消</a></form>
+<output role="alert"></output><button class="primary">登录</button><p>请使用管理员密码，而非设备接入密码。<br>此浏览器将保持登录 30 天。</p><a hidden href="/">取消</a></form>
 <script type="module">
 const $=s=>document.querySelector(s), form=$('#auth'), mode=form.dataset.mode, fields=form.elements
+document.querySelector('#theme').onclick=()=>{
+  useTheme(root.dataset.theme==='dark'?'light':'dark')
+  try{localStorage.setItem('cw-theme',root.dataset.theme)}catch{}
+}
 if(mode!=='login'){
  const setup=mode==='setup'
  $('h1').textContent=setup?'设置管理密码':'修改管理密码'
@@ -17,11 +54,12 @@ if(mode!=='login'){
  fields.password.autocomplete='new-password'
  $('#previous').hidden=setup;fields.current.required=!setup
  $('#confirm').hidden=false;fields.confirm.required=true
- $('button').textContent=setup?'设置并登录':'保存新密码'
+ $('button.primary').textContent=setup?'设置并登录':'保存新密码'
+ if(setup)$('p').textContent='仅用于管理服务器。添加设备时，请另行创建设备接入密码。'
  if(!setup){$('a').hidden=false;$('p').textContent='修改后，其他浏览器需要重新登录。'}
 }
 form.onsubmit=async e=>{
- e.preventDefault();const out=$('output'),button=$('button')
+ e.preventDefault();const out=$('output'),button=$('button.primary')
  if(mode!=='login'&&fields.password.value!==fields.confirm.value){out.textContent='两次输入的密码不一致';return}
  button.disabled=true;out.textContent=''
  try{

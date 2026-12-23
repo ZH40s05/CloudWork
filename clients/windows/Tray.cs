@@ -22,6 +22,8 @@ sealed class Tray : ApplicationContext {
     int restarts;
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly ToolStripMenuItem state = new ToolStripMenuItem("启动中…");
+    readonly ToolStripMenuItem desktopMenu = new ToolStripMenuItem("桌面控制");
+    bool previewWatching;
     readonly ToolStripMenuItem pause = new ToolStripMenuItem("暂停");
     readonly ToolStripMenuItem disconnect = new ToolStripMenuItem("断开连接");
     readonly ToolStripMenuItem forget = new ToolStripMenuItem("移除服务器…");
@@ -46,7 +48,7 @@ sealed class Tray : ApplicationContext {
     string updateId;
     // An unconfirmed upgrade candidate must still be able to exit on readiness timeout.
     void UpgradeExit(){
-        if(exiting || paused || cancelRequested || usbBusy)return;
+        if(exiting || temporary || paused || cancelRequested || usbBusy)return;
         if(mode!="online" && mode!="offline" && String.IsNullOrEmpty(updateId))return;
         if(mode=="online"){
             try{using(var online=EventWaitHandle.OpenExisting(OnlineEvent+Process.GetCurrentProcess().Id))online.Set();}
@@ -212,18 +214,31 @@ sealed class Tray : ApplicationContext {
         }
     }
 
-    static Icon Dot(Color color) {
+    static Icon CloudIcon(Color color) {
         using (var bmp = new Bitmap(32,32)) using (var g = Graphics.FromImage(bmp))
-        using (var brush = new SolidBrush(color)) using (var pen = new Pen(Color.White,3)) {
+        using (var brush = new SolidBrush(color)) using (var pen = new Pen(Color.White,2.5f)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.FillEllipse(brush,1,1,30,30); g.DrawArc(pen,8,8,16,16,40,280);
+            using(var tile=new GraphicsPath()){
+                tile.AddArc(0,0,16,16,180,90);tile.AddArc(16,0,16,16,270,90);
+                tile.AddArc(16,16,16,16,0,90);tile.AddArc(0,16,16,16,90,90);
+                tile.CloseFigure();g.FillPath(brush,tile);
+            }
+            pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+            using(var cloud=new GraphicsPath()){
+                cloud.AddBezier(11,23,3,23,3,13,10,13);
+                cloud.AddBezier(10,13,11,5,22,5,23,14);
+                cloud.AddBezier(23,14,29,15,28,23,21,23);
+                g.DrawPath(pen,cloud);
+            }
+            g.DrawLine(pen,16,15,16,25);
+            g.DrawLines(pen,new[]{new Point(12,19),new Point(16,15),new Point(20,19)});
             var handle = bmp.GetHicon();
             try { using (var i = Icon.FromHandle(handle)) return (Icon)i.Clone(); }
             finally { DestroyIcon(handle); }
         }
     }
     void PaintStatus(string text, Color c) {
-        var old = icon.Icon; icon.Icon = Dot(c); if(old!=null) old.Dispose();
+        var old = icon.Icon; icon.Icon = CloudIcon(c); if(old!=null) old.Dispose();
         state.Text=text; icon.Text="CloudWork Client · "+text;
     }
     void Tell(string message) { icon.ShowBalloonTip(5000,"CloudWork",message,ToolTipIcon.Info); }
@@ -255,13 +270,33 @@ sealed class Tray : ApplicationContext {
         }
         usbBusy=true;Send(new {action="usbComponent",operation=operation});
     }
+    void AddMode(string value,string label){
+        var choice=new ToolStripMenuItem(label){Tag=value};
+        // No CheckOnClick: the worker confirms the active mode in its next status.
+        choice.Click+=delegate{
+            if(desktopMenu.Enabled && !choice.Checked)Send(new {action="permissions",key="mode",value=value});
+        };
+        desktopMenu.DropDownItems.Add(choice);
+    }
+    string SyncMode(Dictionary<string,object> m,bool trusted){
+        desktopMenu.Enabled=trusted && !cancelRequested && (mode=="offline"||mode=="online"||mode=="paused");
+        string current=!(bool)m["cua"]?"terminal":(bool)m["foreground"]?"full":"background";
+        string label="";
+        foreach(ToolStripMenuItem item in desktopMenu.DropDownItems){
+            item.Checked=(string)item.Tag==current;
+            if(item.Checked)label=item.Text;
+        }
+        return label;
+    }
     Tray() {
         var handle=dispatch.Handle;
         var menu = new ContextMenuStrip();
-        state.Enabled=forget.Enabled=pause.Enabled=disconnect.Enabled=false;
+        state.Enabled=desktopMenu.Enabled=forget.Enabled=pause.Enabled=disconnect.Enabled=false;
         menu.Items.Add(state);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(pair);var servers=menu.Items.Add("服务器…",null,delegate{Panel();if(window.Ready)window.Emit(new {type="pick"});else pickOnReady=true;});
+        AddMode("terminal","仅终端");AddMode("background","后台控制");AddMode("full","完整控制");
+        menu.Items.Add(desktopMenu);
         menu.Items.Add(pause);menu.Items.Add(disconnect);menu.Items.Add(forget);
         menu.Opening+=delegate{servers.Enabled=ready;pair.Visible=pairing==null||!pairing.ContainsFocus;pause.Visible=pause.Enabled;disconnect.Visible=disconnect.Enabled;forget.Visible=forget.Enabled;};
         menu.Items.Add(new ToolStripSeparator());
@@ -283,7 +318,7 @@ sealed class Tray : ApplicationContext {
         };
         pair.Click+=delegate{Panel();};
         pause.Click+=delegate{Send(new {action=paused?"resume":"pause"});};
-        disconnect.Click+=delegate{cancelRequested=true;Send(new {action="disconnect"});};
+        disconnect.Click+=delegate{cancelRequested=!temporary;Send(new {action="disconnect"});};
         icon.ContextMenuStrip=menu;PaintStatus("启动中",Color.Gray);
         bool rolledBack=Environment.GetEnvironmentVariable("CW_ROLLED_BACK")=="1";
         Environment.SetEnvironmentVariable("CW_ROLLED_BACK",null);
@@ -298,11 +333,13 @@ sealed class Tray : ApplicationContext {
     }
     void WorkerLost(Process old) {
         if(exiting||old!=worker)return;
+        desktopMenu.Enabled=false;
+        previewWatching=false;
         usbBusy=false;
         activity.Clear();
         if(DateTime.UtcNow-restartWindow>TimeSpan.FromMinutes(2)){restartWindow=DateTime.UtcNow;restarts=0;}
         if(++restarts>3){Tell("设备进程连续退出，请重新启动 CloudWork。");ExitThread();return;}
-        bool resume=!cancelRequested && (paused||mode=="online"||mode=="retrying"||mode=="connecting");
+        bool resume=!temporary && !cancelRequested && (paused||mode=="online"||mode=="retrying"||mode=="connecting");
         try {StartWorker();if(resume)Send(new {action="reconnect",paused=paused});}
         catch {ExitThread();}
         finally {old.Dispose();}
@@ -326,7 +363,11 @@ sealed class Tray : ApplicationContext {
         switch((string)m["type"]) {
             case "activity":
                 activity.Begin(m);
-                Send(new {action="painted",id=m["id"],edge=m.ContainsKey("nativeRead")?activity.PrimaryEdge():0L});break;
+                Send(new {action="painted",id=m["id"],edge=m.ContainsKey("nativeRead")?activity.PrimaryEdge():0L});
+                // Avoid repainting the panel during a desktop capture. Never forward call details.
+                if(window!=null && window.PanelVisible && !m.ContainsKey("desktopRead") && !m.ContainsKey("nativeRead"))
+                    window.Emit(new {type="pulse"});
+                break;
             case "end":activity.End(Convert.ToInt32(m["id"]));break;
             case "idle":activity.Clear();break;
             case "usbComponent":usbBusy=false;MessageBox.Show((string)m["text"],"CloudWork · USB 组件");break;
@@ -336,14 +377,28 @@ sealed class Tray : ApplicationContext {
                 pause.Text=paused?"恢复":"暂停";
                 pause.Enabled=mode=="paused"||mode=="online";disconnect.Enabled=mode!="offline";
                 ready=true;bound=(bool)m["bound"];
-                bool desktop=(bool)m["cua"],foreground=(bool)m["foreground"];
+                temporary=m.ContainsKey("temporary") && (bool)m["temporary"];
+                disconnect.Text=!temporary?"断开连接":mode=="waiting"||mode=="connecting"?"取消协助":"结束协助";
+                bool trusted=(bool)m["master"] && (bool)m["ssh"];
+                if(mode=="offline" && cancelRequested){Unattended(false);cancelRequested=false;}
+                string desktopLabel=SyncMode(m,trusted);
+                var preview=m.ContainsKey("preview")?m["preview"] as Dictionary<string,object>:null;
+                int viewers=mode=="online" && !paused && trusted && preview!=null?Convert.ToInt32(preview["viewers"]):0;
+                if(viewers>0 && !previewWatching)Tell("正在共享主屏幕，可从托盘菜单暂停连接。");
+                previewWatching=viewers>0;
                 forget.Enabled=bound;
                 state.ToolTipText=(string)m["host"];
-                if(paused) PaintStatus("已暂停",Color.DarkOrange);
-                else if(mode=="online") { if(!unattended && !cancelRequested) Unattended(true); PaintStatus(!desktop?"已连接 · 纯终端":foreground?"已连接 · 允许前台操作":"已连接 · 仅后台操作",Color.SeaGreen); }
+                if(paused) PaintStatus(temporary?"临时协助已暂停":"已暂停",Color.DarkOrange);
+                else if(mode=="waiting") PaintStatus("等待协助配对",Color.MediumSlateBlue);
+                else if(mode=="online") {
+                    if(!temporary && !unattended && !cancelRequested) Unattended(true);
+                    if(!trusted)PaintStatus("已连接 · 保留旧授权限制",Color.DarkOrange);
+                    else if(viewers>0)PaintStatus((temporary?"临时协助 · ":"")+"屏幕共享中 · "+viewers+" 人观看",Color.OrangeRed);
+                    else PaintStatus((temporary?"临时协助中 · ":"已连接 · ")+desktopLabel,temporary?Color.MediumSlateBlue:Color.FromArgb(33,104,239));
+                }
                 else if(mode=="retrying") PaintStatus("正在自动重连",Color.RoyalBlue);
-                else if(mode=="connecting") PaintStatus("连接中",Color.RoyalBlue);
-                else { if(cancelRequested){Unattended(false);cancelRequested=false;} PaintStatus("未连接",Color.SlateGray); }
+                else if(mode=="connecting") PaintStatus("连接中",temporary?Color.MediumSlateBlue:Color.RoyalBlue);
+                else PaintStatus(trusted?"未连接":"未连接 · 保留旧授权限制",Color.SlateGray);
                 if(!String.IsNullOrEmpty(updateId)){
                     try{using(var ok=EventWaitHandle.OpenExisting(updateId))ok.Set();}catch(WaitHandleCannotBeOpenedException){}
                     updateId=null;
@@ -354,14 +409,14 @@ sealed class Tray : ApplicationContext {
                 Tell("已清除本机配对。");break;
             case "servers":case "address":case "invalidAddress":case "error":
                 if(window!=null)window.Push(line);
-                if((string)m["type"]=="error"&&(window==null||!window.Visible))Tell((string)m["text"]);break;
+                if((string)m["type"]=="error"&&(window==null||!window.PanelVisible))Tell((string)m["text"]);break;
             case "updateAvailable":Tell((string)m["text"]+"。点击“检查更新”即可静默安装。");break;
             case "updateFailed":
             case "update":Tell((string)m["text"]);break;
         }
     }
     string mode="starting",lastStatus;
-    bool ready,bound,pickOnReady;
+    bool ready,temporary,bound,pickOnReady;
     FlutterWindow window;
     void Panel(){
         if(window==null){
@@ -370,7 +425,7 @@ sealed class Tray : ApplicationContext {
                 if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;window.Emit(new {type="hidden"});window.Hide();}
             };
         }
-        window.Show();window.WindowState=FormWindowState.Normal;window.Activate();window.FocusView();
+        window.ShowPanel();
     }
     void PanelCommand(Dictionary<string,object> m){
         if(exiting)return;
@@ -378,18 +433,22 @@ sealed class Tray : ApplicationContext {
         switch((string)m["action"]){
             case "ready":
                 window.Ready=true;window.Emit(new {type="info",machine=Environment.MachineName});
+                window.ReportVisibility(true);
                 if(lastStatus!=null)window.Push(lastStatus);
                 if(pickOnReady){pickOnReady=false;window.Emit(new {type="pick"});}break;
             case "drag":window.DragHeader();break;
+            case "maximize":window.ToggleMaximize();break;
             case "minimize":window.WindowState=FormWindowState.Minimized;break;
             case "hide":window.Close();break;
             case "check":DesktopCheck();break;
+            case "checkUsb":UsbAction("check");break;
             case "forget":forget.PerformClick();break;
             case "removeHistory":Send(m);break;
             case "removePair":case "switch":
                 if(!bound)break;
                 cancelRequested=true;Send(new {action=(string)m["action"]=="switch"?"switch":"forget",url=m["url"]});break;
             case "disconnect":disconnect.PerformClick();break;
+            case "acceptTrust":if(!temporary)Send(new {action="acceptTrust"});break;
             case "address":case "connect":case "permissions":case "discover":case "silentUpdate":case "update":case "pause":case "resume":Send(m);break;
         }
     }
@@ -443,10 +502,105 @@ sealed class FlutterWindow : Form {
     protected override CreateParams CreateParams {
         get {
             var p=base.CreateParams;
-            p.Style|=0x20000; // WS_MINIMIZEBOX: keep taskbar minimize/restore.
-            p.ClassStyle|=0x20000; // CS_DROPSHADOW for a borderless popup.
+            // Native resize, Win+arrows and Snap; Flutter paints the full client area.
+            p.Style=(p.Style&0x7fffffff)|0x00cf0000; // WS_OVERLAPPEDWINDOW, not WS_POPUP
             return p;
         }
+    }
+    // The Flutter child covers all pixels. Delegate only the native frame hit areas
+    // to its same-thread parent; normal pointer input remains with Flutter.
+    const int WmHitTest=0x84, HitMaxButton=9;
+    sealed class ChildFrame : NativeWindow {
+        readonly FlutterWindow owner;
+        public ChildFrame(FlutterWindow form,IntPtr hwnd){owner=form;AssignHandle(hwnd);}
+        protected override void WndProc(ref Message m){
+            if(m.Msg==WmHitTest && owner.FrameHit(m.LParam)!=0){m.Result=new IntPtr(-1);return;} // HTTRANSPARENT
+            base.WndProc(ref m);
+        }
+    }
+    readonly ChildFrame childFrame;
+    static double ScaleFor(IntPtr hwnd){return Math.Max(96u,GetDpiForWindow(hwnd))/96.0;}
+    int FrameHit(IntPtr packed){
+        int pos=unchecked((int)packed.ToInt64());
+        var p=PointToClient(new Point(unchecked((short)pos),pos>>16));
+        var size=ClientSize;if(!ClientRectangle.Contains(p))return 0;
+        double scale=ScaleFor(Handle);
+        if(WindowState==FormWindowState.Normal){
+            int edge=(int)Math.Ceiling(6*scale);
+            bool left=p.X<edge,right=p.X>=size.Width-edge;
+            if(p.Y<edge)return left?13:right?14:12; // HTTOPLEFT / HTTOPRIGHT / HTTOP
+            if(p.Y>=size.Height-edge)return left?16:right?17:15;
+            if(left||right)return left?10:11;
+        }
+        // Shared with the 32 dp maximize button beside close in the Flutter header.
+        double inset=(size.Width-p.X)/scale,y=p.Y/scale;
+        return inset>46 && inset<=78 && y>=10 && y<42 ? HitMaxButton : 0;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MinMaxInfo { public Point reserved,maxSize,maxPosition,minTrack,maxTrack; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int left,top,right,bottom; }
+    static Size MinSize(double scale){return new Size((int)Math.Ceiling(380*scale),(int)Math.Ceiling(420*scale));}
+    static Rectangle Fit(Rectangle bounds,Rectangle work,double scale){
+        var min=MinSize(scale);
+        int w=Math.Min(work.Width,Math.Max(min.Width,bounds.Width));
+        int h=Math.Min(work.Height,Math.Max(min.Height,bounds.Height));
+        return new Rectangle(Math.Max(work.X,Math.Min(bounds.X,work.Right-w)),
+            Math.Max(work.Y,Math.Min(bounds.Y,work.Bottom-h)),w,h);
+    }
+    sealed class Position {
+        public string monitor;public int x,y,width,height;public bool maximized;
+    }
+    static readonly string PositionFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CloudWork","data","window.json");
+    bool startMaximized,wasMaximized;
+    bool? reportedMaximized;
+    void LoadPosition(){
+        Position saved=null;
+        try{
+            var file=new FileInfo(PositionFile);
+            if(file.Exists && file.Length<=2048)saved=json.Deserialize<Position>(File.ReadAllText(PositionFile));
+        }catch(Exception e){Debug.WriteLine(e.Message);}
+        Screen screen=null;
+        if(saved!=null)foreach(var candidate in Screen.AllScreens)if(candidate.DeviceName==saved.monitor)screen=candidate;
+        bool center=screen==null;
+        var area=(screen??Screen.FromPoint(Cursor.Position)).WorkingArea;
+        // Create the HWND on the destination monitor before measuring its effective DPI.
+        Location=new Point(area.X+area.Width/2-150,area.Y+area.Height/2-150);
+        double scale=ScaleFor(Handle);
+        int w=(int)Math.Round((saved==null?440:saved.width)*scale),h=(int)Math.Round((saved==null?500:saved.height)*scale);
+        int x=area.X+(center?(area.Width-w)/2:(int)Math.Round(saved.x*scale));
+        int y=area.Y+(center?(area.Height-h)/2:(int)Math.Round(saved.y*scale));
+        Bounds=Fit(new Rectangle(x,y,w,h),area,scale);
+        startMaximized=saved!=null&&saved.maximized;
+    }
+    void SavePosition(){
+        if(!IsHandleCreated||controller==IntPtr.Zero)return;
+        try{
+            var rect=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            if(rect.Width<=0||rect.Height<=0)return;
+            var screen=Screen.FromRectangle(rect);var area=screen.WorkingArea;
+            double scale=ScaleFor(Handle);
+            var saved=new Position{monitor=screen.DeviceName,maximized=wasMaximized,
+                x=(int)Math.Round((rect.X-area.X)/scale),y=(int)Math.Round((rect.Y-area.Y)/scale),
+                width=(int)Math.Round(rect.Width/scale),height=(int)Math.Round(rect.Height/scale)};
+            Directory.CreateDirectory(Path.GetDirectoryName(PositionFile));
+            File.WriteAllText(PositionFile,json.Serialize(saved));
+        }catch(Exception e){Debug.WriteLine(e.Message);}
+    }
+    public void ShowPanel(){
+        if(WindowState==FormWindowState.Normal&&!Visible)Bounds=Fit(Bounds,Screen.FromRectangle(Bounds).WorkingArea,ScaleFor(Handle));
+        Show();
+        if(startMaximized){startMaximized=false;WindowState=FormWindowState.Maximized;}
+        else if(WindowState==FormWindowState.Minimized)WindowState=wasMaximized?FormWindowState.Maximized:FormWindowState.Normal;
+        Activate();FocusView();
+    }
+    public void ToggleMaximize(){
+        WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+    }
+    void ReportWindow(bool force){
+        if(WindowState!=FormWindowState.Minimized)wasMaximized=WindowState==FormWindowState.Maximized;
+        if(!force && reportedMaximized==wasMaximized)return;
+        reportedMaximized=wasMaximized;Emit(new {type="window",maximized=wasMaximized});
     }
     public void DragHeader(){
         // Only enter the native move loop while the primary button is held.
@@ -455,9 +609,9 @@ sealed class FlutterWindow : Form {
         SendMessage(Handle,0xA1,new IntPtr(2),new IntPtr((pos.Y<<16)|(pos.X&65535))); // WM_NCLBUTTONDOWN / HTCAPTION
     }
     public FlutterWindow(Action<Dictionary<string,object>> handler){
-        command=handler;callback=Receive;Text="CloudWork";StartPosition=FormStartPosition.CenterScreen;
-        FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;BackColor=Color.FromArgb(241,244,250);
-        var parent=Handle;float scale=GetDpiForWindow(parent)/96f;ClientSize=new Size((int)(414*scale),(int)(460*scale));
+        command=handler;callback=Receive;Text="CloudWork";StartPosition=FormStartPosition.Manual;
+        FormBorderStyle=FormBorderStyle.None;BackColor=Color.FromArgb(241,244,250);
+        LoadPosition();var parent=Handle;
         int round=2;DwmSetWindowAttribute(parent,33,ref round,sizeof(int)); // Windows 11; ignored on Windows 10.
         var data=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data");
         var props=new Properties{assets=Path.Combine(data,"flutter_assets"),icu=Path.Combine(data,"icudtl.dat"),aot=Path.Combine(data,"app.so")};
@@ -468,16 +622,67 @@ sealed class FlutterWindow : Form {
         controller=FlutterDesktopViewControllerCreate(ClientSize.Width,ClientSize.Height,engine);
         if(controller==IntPtr.Zero)throw new Exception("Flutter 窗口初始化失败");
         child=FlutterDesktopViewGetHWND(FlutterDesktopViewControllerGetView(controller));
-        SetParent(child,parent);ResizeView();FlutterDesktopViewControllerForceRedraw(controller);
+        SetParent(child,parent);childFrame=new ChildFrame(this,child);
+        ResizeView();FlutterDesktopViewControllerForceRedraw(controller);
     }
-    void ResizeView(){if(child!=IntPtr.Zero)MoveWindow(child,0,0,ClientSize.Width,ClientSize.Height,true);}
-    protected override void OnResize(EventArgs e){base.OnResize(e);ResizeView();}
+    void ResizeView(){if(child!=IntPtr.Zero && WindowState!=FormWindowState.Minimized)MoveWindow(child,0,0,ClientSize.Width,ClientSize.Height,true);}
+    bool? reportedVisible;
+    public bool PanelVisible {get{return Ready && Visible && WindowState!=FormWindowState.Minimized;}}
+    public void ReportVisibility(bool force=false){
+        if(!Ready)return;
+        ReportWindow(force);
+        bool visible=PanelVisible;
+        if(!force && reportedVisible==visible)return;
+        reportedVisible=visible;Emit(new {type="visibility",visible=visible});
+    }
+    protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible)SavePosition();ReportVisibility();}
+    protected override void OnResizeEnd(EventArgs e){base.OnResizeEnd(e);SavePosition();}
+    protected override void OnResize(EventArgs e){base.OnResize(e);ResizeView();ReportVisibility();}
     public void FocusView(){if(child!=IntPtr.Zero)SetFocus(child);}
     protected override void OnActivated(EventArgs e){base.OnActivated(e);FocusView();}
+    // WM_NCCALCSIZE removes native chrome. During WM_WINDOWPOSCHANGED WinForms
+    // can add it back to an already restored rectangle. Ignore only that exact echo.
+    bool applyingPosition;
+    protected override void SetBoundsCore(int x,int y,int width,int height,BoundsSpecified specified){
+        if(applyingPosition && WindowState==FormWindowState.Normal && x==Left && y==Top &&
+           new Size(width,height)==SizeFromClientSize(Size))return;
+        base.SetBoundsCore(x,y,width,height,specified);
+    }
     protected override void WndProc(ref Message m){
+        switch(m.Msg){
+            case 0x83: // WM_NCCALCSIZE: no system caption or frame in the client area.
+                m.Result=IntPtr.Zero;return;
+            case WmHitTest:
+                int hit=FrameHit(m.LParam);
+                m.Result=new IntPtr(hit==0?1:hit);return; // HTCLIENT or native resize / maximize
+            case 0x24: // WM_GETMINMAXINFO: maximize on this monitor, excluding its taskbar.
+                base.WndProc(ref m);
+                var info=(MinMaxInfo)Marshal.PtrToStructure(m.LParam,typeof(MinMaxInfo));
+                var screen=Screen.FromHandle(m.HWnd);var area=screen.WorkingArea;
+                info.maxPosition=new Point(area.X-screen.Bounds.X,area.Y-screen.Bounds.Y);
+                info.maxSize=new Point(area.Width,area.Height);
+                var min=MinSize(ScaleFor(m.HWnd));
+                info.minTrack=new Point(Math.Min(min.Width,area.Width),Math.Min(min.Height,area.Height));
+                Marshal.StructureToPtr(info,m.LParam,false);return;
+            case 0x2e0: // WM_DPICHANGED: Windows suggests a rectangle in physical pixels.
+                if(WindowState==FormWindowState.Normal){
+                    var rect=(Rect)Marshal.PtrToStructure(m.LParam,typeof(Rect));
+                    var next=Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom);
+                    Bounds=Fit(next,Screen.FromRectangle(next).WorkingArea,(m.WParam.ToInt64()&0xffff)/96.0);
+                    ResizeView();return;
+                }
+                break;
+            case 0x7e: // WM_DISPLAYCHANGE
+            case 0x1a: // WM_SETTINGCHANGE / SPI_SETWORKAREA
+                if((m.Msg==0x7e||m.WParam.ToInt64()==47) && IsHandleCreated && WindowState==FormWindowState.Normal)
+                    Bounds=Fit(Bounds,Screen.FromRectangle(Bounds).WorkingArea,ScaleFor(m.HWnd));
+                break;
+        }
         IntPtr result;
         if(controller!=IntPtr.Zero&&FlutterDesktopViewControllerHandleTopLevelWindowProc(controller,m.HWnd,(uint)m.Msg,m.WParam,m.LParam,out result)!=0){m.Result=result;return;}
-        base.WndProc(ref m);
+        if(m.Msg!=0x47){base.WndProc(ref m);return;}
+        bool outer=applyingPosition;applyingPosition=true;
+        try{base.WndProc(ref m);}finally{applyingPosition=outer;}
     }
     void Receive(IntPtr source,ref MessageData data,IntPtr user){
         try{
@@ -495,6 +700,8 @@ sealed class FlutterWindow : Form {
     }
     protected override void Dispose(bool disposing){
         if(disposing&&controller!=IntPtr.Zero){
+            SavePosition();
+            if(childFrame!=null)childFrame.ReleaseHandle();
             Ready=false;var old=controller;controller=child=IntPtr.Zero;
             FlutterDesktopMessengerSetCallback(messenger,Channel,null,IntPtr.Zero);FlutterDesktopViewControllerDestroy(old);
         }

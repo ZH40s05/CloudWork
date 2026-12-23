@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {Script,runInNewContext} from 'node:vm'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -11,10 +12,43 @@ import metadata from './package.json' with {type:'json'}
 import {existsSync,mkdtempSync,realpathSync,rmSync,readFileSync} from 'node:fs'
 import {hub,settings} from './server/hub.mjs'
 
+test('观看画面忽略黑边，缩放后使用主屏绝对坐标，退出时取消延迟点击',()=>{
+  const code=readFileSync(new URL('./server/preview-view.js',import.meta.url),'utf8')
+  const {screenPoint,textLine,bindDesktop}=runInNewContext(code.slice(0,code.indexOf('function renderPreview'))+';({screenPoint,textLine,bindDesktop})',
+    {TextEncoder,btoa,clearTimeout,setTimeout})
+  const canvas={width:960,height:600,getBoundingClientRect:()=>({left:20,top:30,width:800,height:800}),
+    focus(){},addEventListener(){},setPointerCapture(){}}
+  const event=(x,y)=>({clientX:x,clientY:y,button:0,isPrimary:true,pointerId:1,preventDefault(){}})
+  assert.equal(screenPoint(canvas,event(21,179)),null)
+  assert.equal(screenPoint(canvas,event(420,430)),'32768 32768')
+  assert.equal(screenPoint(canvas,event(20,180)),'0 0')
+  assert.equal(screenPoint(canvas,event(820,680)),'65535 65535')
+  assert.equal(textLine('中文'),'text 5Lit5paH');assert.equal(textLine('中'.repeat(31)),undefined)
+  const lines=[],reset=bindDesktop(canvas,()=>true,line=>lines.push(line))
+  canvas.onpointerdown(event(20,180));canvas.onpointerup(event(820,680))
+  canvas.onpointerdown(event(420,430));canvas.onpointerup(event(420,430));reset()
+  canvas.onpointerdown(event(411,425));canvas.onpointerup(event(411,425))
+  canvas.onpointerdown(event(411,425));canvas.onpointerup(event(411,425))
+  assert.equal(lines.length,2);assert.equal(lines[0],'drag 0 0 65535 65535');assert.match(lines[1],/^double /)
+})
+
 test('管理首页页脚显示服务端版本',()=>{
   let html
   page({writeHead(){},end(body){html=body}},'./index.html')
   assert.ok(html.includes(`<footer>v${metadata.version}</footer>`))
+  assert.ok(html.includes('function renderMetrics(')&&html.includes('function renderUsb('))
+  assert.doesNotMatch(html,/%%VIEW_/)
+  assert.match(html,/const startViewer=/);assert.match(html,/function renderPreview\(/)
+  assert.doesNotThrow(()=>new Script(html.split('<script type="module">')[1].split('</script>')[0]))
+  assert.ok(html.includes("actions.append(btn('观看与控制'"))
+  assert.doesNotMatch(html,/\['watch','观看'\]|tab==='watch'/)
+  assert.match(html,/id="coverView"/);assert.match(html,/id="refreshCovers"/)
+  assert.ok(html.includes("localStorage.setItem('cw-layout',mode)")&&html.includes("btn('',()=>openDevice(id),'host-card')"))
+  assert.doesNotMatch(html,/watchRequested|toggle\('wide',.*watch/)
+  assert.doesNotMatch(html,/import .+preview\.mjs/)
+  let login
+  page({writeHead(){},end(body){login=body}},'./login.html','login')
+  assert.doesNotMatch(login,/renderMetrics|renderUsb|startViewer|renderPreview/)
 })
 
 test('原生服务默认回环；公开设备入口必须有完整 TLS 配置',()=>{

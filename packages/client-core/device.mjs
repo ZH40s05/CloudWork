@@ -1,6 +1,6 @@
 import {sshEndpoint} from './ssh.mjs'
 import metadata from '../../package.json' with {type:'json'}
-import {generateKeyPairSync,createPrivateKey,createPublicKey,sign} from 'node:crypto'
+import {generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
 import {hostname} from 'node:os'
 import {isIP} from 'node:net'
 import {X509Certificate} from 'node:crypto'
@@ -16,6 +16,7 @@ import {discover} from './discovery.mjs'
 import {projectTasks} from './tasks.mjs'
 import {usbManager} from '../protocol/usb-endpoint.mjs'
 import {unframe} from '../protocol/usb.mjs'
+import {createPreview} from './preview.mjs'
 
 export async function connectDriver(transport) {
   const client=new Client({name:'cloudwork-device',version:metadata.version})
@@ -45,23 +46,62 @@ function deviceKey(dir){
   return key
 }
 
- export function attach(socket,driver,credentials,isActive,onPaired,begin,identity,onName,usb=null,revision=()=>0) {
-  let challenged=false,binding=''
+export function attach(socket,driver,credentials,isActive,onPaired,begin,identity,onName,usb=null,revision=()=>0,control={}) {
+  let challenged=false,binding='',managed=false
   socket.once('upgrade',res=>{
     if(res.socket.encrypted)binding=res.socket.exportKeyingMaterial(32,'EXPORTER-CloudWork-device').toString('hex')
   })
   let paired=false
-  const busy=new Set()
-  const ssh=credentials.sshExec?sshEndpoint(socket,isActive,begin):null
+  const busy=new Map()
+  socket.cancelCalls=lane=>{for(const [key,ctrl] of busy)if(!lane||key===lane)ctrl.abort()}
+  socket.once('close',()=>socket.cancelCalls())
+  const ssh=credentials.sshExec?sshEndpoint(socket,()=>isActive('ssh'),begin):null
   socket.cancelSSH=()=>ssh?.close(true)
-  socket.on('open',()=>socket.send(JSON.stringify({...credentials,batchChecks:true,longInput:true,version:metadata.version,tools:driver.tools})))
+  socket.once('open',()=>{
+    socket.send(JSON.stringify({...credentials,batchChecks:true,longInput:true,version:metadata.version,tools:driver.tools}))
+    credentials=null
+  })
+  socket.reportPolicy=(ack,error)=>{
+    if(!managed||socket.readyState!==WebSocket.OPEN)return
+    const policy=control.policy(),paused=control.paused()
+    control.preview?.check()
+    socket.send(JSON.stringify({policy,paused,ack,error}))
+    // Advertise only after the Hub has applied resume or restored trust.
+    control.preview?.refresh()
+    control.monitorActive?.(!paused&&policy.master&&policy.ssh)
+  }
    socket.on('message',async (raw,isBinary)=>{
      try {
-       if(isBinary){const packet=paired&&unframe(raw);if(packet)usb?.receiveBinary(packet);else socket.terminate();return}
+       if(isBinary){
+        const packet=paired&&unframe(raw)
+        if(!packet)socket.terminate()
+        else if(isActive('usb'))usb?.receiveBinary(packet)
+        return
+      }
       const msg=JSON.parse(raw.toString())
-       if(paired&&msg.ssh&&ssh)return ssh.receive(msg)
-       if(paired&&msg.usb){await usb?.receive(msg);return}
+      if(paired&&msg.preview!==undefined){control.preview?.receive(msg.preview);return}
+      if(paired&&msg.monitorDetail!==undefined){
+        if(typeof msg.monitorDetail?.processes==='boolean')control.monitorDetail?.(msg.monitorDetail.processes)
+        return
+      }
+      if(paired&&msg.ssh&&ssh)return ssh.receive(msg)
+      if(paired&&msg.usb){
+        if(msg.usb.op!=='release'&&!isActive('usb')){
+          const {key,leaseId}=msg.usb
+          return socket.send(JSON.stringify({usb:{op:'error',key,leaseId,error:'USB/IP 未授权'}}))
+        }
+        await usb?.receive(msg);return
+      }
+      if(paired && managed && msg.setPermission){
+        const {key,value,id}=msg.setPermission
+        if(typeof id!=='string'||!id||id.length>128)throw Error()
+        try{await control.setPermission(key,value);socket.reportPolicy(id)}
+        catch(e){socket.reportPolicy(id,e.message||'权限设置失败')}
+        return
+      }
       const {paired:id,key,params,issued,challenge,serverName}=msg
+      if(!paired&&typeof msg.pairError==='string'){control.failed?.(msg.pairError);return socket.terminate()}
+      if(!paired&&msg.waiting===true&&challenged&&control.waiting){control.waiting(msg.expiresAt,msg.policyV);return}
       if(!paired && challenge!==undefined){
         if(!identity||challenged||typeof challenge!=='string'||!/^[\w-]{32}$/.test(challenge))throw Error()
         challenged=true
@@ -69,21 +109,27 @@ function deviceKey(dir){
         socket.send(JSON.stringify({proof:sign(null,data,identity).toString('base64url')}))
         return
       }
-      if(!paired && id){onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true);paired=true;return}
+      if(!paired && id){
+        if(identity&&!challenged)throw Error()
+        managed=(msg.policyV===1||msg.policyV===2)&&!!control.policy
+        onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true,msg)
+        paired=true;socket.reportPolicy();return
+      }
       if(paired && !key && serverName!==undefined){onName?.(displayName(serverName)??'');return}
       if(!paired || !key || !validate(params)) return socket.terminate()
       const lane=channel(params.name)
       if(busy.has(lane)) return socket.terminate()
-      busy.add(lane)
+      const ctrl=new AbortController()
+      busy.set(lane,ctrl)
       if(socket.readyState!==WebSocket.OPEN) return
       // Decide before painting a foreground warning; check again at dispatch in case
       // the local user tightened permissions while the tray was painting.
       const preview=begin && driver.preview?driver.preview(params):params
       const started=revision(lane)
-      const unchanged=()=>isActive() && revision(lane)===started
+      const unchanged=()=>!ctrl.signal.aborted && isActive(lane) && revision(lane)===started
       const allowedNow=()=>socket.readyState===WebSocket.OPEN && unchanged() &&
         driver.tools.some(t=>t.name===params.name) && (!driver.preview||!!driver.preview(params))
-      const end=preview && begin && isActive() ? await begin(preview,allowedNow) : undefined
+      const end=preview && begin && isActive(lane) ? await begin(preview,allowedNow) : undefined
       try{
         if(socket.readyState!==WebSocket.OPEN)return
         let result
@@ -92,7 +138,7 @@ function deviceKey(dir){
         else if(!preview)result=backgroundDenied()
         else if(!driver.tools.some(t=>t.name===params.name))result=error('本机未开启此能力')
         else try{
-          result=await driver.client.callTool(params)
+          result=await driver.client.callTool(params,undefined,{signal:ctrl.signal})
           if(!allowedNow())result=error('权限已改变，操作可能已执行，结果已丢弃，请勿重放。')
           else if(params.name==='get_desktop_state' && end?.mapDesktop)result=end.mapDesktop(result)
         }
@@ -156,11 +202,11 @@ export function combine(tasks,driver,allowForeground=()=>false) {
     const args=params.arguments
     return {...params,arguments:{...args,steps:args.steps.map(decodeStep)}}
   }
-  return {tools,preview,client:{callTool(params){
+  return {tools,preview,client:{callTool(params,_schema,options){
     if(!tools.some(t=>t.name===params.name) || !validate(params)) throw Error('未启用或参数错误')
-    if(params.name==='project_task')return tasks.callTool(params)
+    if(params.name==='project_task')return tasks.callTool(params,options)
     const call=prepare(params)
-    return call?driver.client.callTool(call):backgroundDenied()
+    return call?driver.client.callTool(call,undefined,options):backgroundDenied()
   }}}
 }
 
@@ -198,18 +244,20 @@ export function deviceEndpoint(address,localCert,bundle=new URL('../../developme
   return {endpoint,ca:explicit??(verified?pem:undefined)}
 }
 
-export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui}={}){
+export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui,password,temporary=false}={}){
   if(!ui && !process.stdin.isTTY) throw Error('请从本机交互终端连接')
-  mkdirSync(dir,{recursive:true,mode:0o700})
+  if(temporary&&!ui)throw Error('临时协助需要本机面板')
+  if(!temporary)mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
-  const saved=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
-  const tasks=projectTasks(dir)
+  const saved=!temporary&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
+  const tasks=temporary?{tools:[]}:projectTasks(dir)
   if(restore&&!saved)throw Error('自动重连缺少设备身份')
   const rl=ui?null:createInterface({input:process.stdin,output:process.stdout})
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
   if(!ui) console.log('服务器：',address.href)
-  const credentials=saved?{token:saved.token}:{enroll:true}
-  const identity=deviceKey(dir)
+  let pin=temporary?String(randomInt(1000000)).padStart(6,'0'):undefined
+  const credentials=temporary?{assistPin:pin}:saved?{token:saved.token}:{enroll:true,password}
+  const identity=temporary?generateKeyPairSync('ed25519').privateKey:deviceKey(dir)
   const publicKey=createPublicKey(identity).export({format:'jwk'}).x
   const cert=join(dir,'server.pem')
   const {endpoint,ca}=deviceEndpoint(address,cert)
@@ -221,11 +269,18 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   if(!ui)console.log('本次提供：',[...(sshExec?['SSH 终端']:[]),...device.tools.map(t=>t.name)].join(', ')||'仅配对')
    const socket=new WebSocket(endpoint,{ca,maxPayload:maxFrameBytes,handshakeTimeout:10000})
   socket.once('open',()=>heartbeat(socket))
-  let paired=false
+  let paired=false,waiting=false,expiry,expiresAt=0
+  function expireAt(time,limit){
+    if(!Number.isSafeInteger(time)||time<=Date.now())throw Error()
+    clearTimeout(expiry)
+    expiresAt=Math.min(time,Date.now()+limit)
+    expiry=setTimeout(()=>socket.terminate(),expiresAt-Date.now()).unref()
+  }
   let networkError
   socket.on('error',e=>{networkError=e.code;if(!ui)console.error(e.message)})
   const stop=()=>socket.terminate()
   socket.on('close',()=>{
+    clearTimeout(expiry)
     process.off('SIGINT',stop);rl?.close()
     if(driver){driver.client.onclose=undefined;void driver.client.close().catch(()=>{})}
     if(ui) ui.closed(paired,networkError)
@@ -233,17 +288,68 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   })
   if(rl){process.once('SIGINT',stop);rl.on('SIGINT',stop)}
   if(driver) driver.client.onclose=stop
-  const isActive=()=>socket.readyState===WebSocket.OPEN&&(!ui||ui.isActive())
-  const usb=usbManager({enabled:usbEnabled,receiveEnabled:usbReceiveEnabled,isActive,send:message=>{if(socket.readyState!==WebSocket.OPEN)return;if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))}})
+  const policy=ui?.policy?.()
+  let independent=false
+  const isActive=lane=>paired&&socket.readyState===WebSocket.OPEN&&(!ui||ui.isActive(lane))&&
+    (!temporary||(Date.now()<expiresAt&&lane!=='tasks'))&&
+    (lane!=='usb'||independent||!policy||ui.policy().usb)
+  // A receive-only client cannot grant that direction to a pre-v2 Hub.
+  const usb=usbManager({independent:!!policy,enabled:usbEnabled,receiveEnabled:usbReceiveEnabled,
+    isActive:()=>isActive('usb'),send:message=>{if(socket.readyState!==WebSocket.OPEN)return;if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))}})
   const cleanupUsb=()=>{void usb.releaseAll().catch(e=>console.error('USB/IP 清理失败：'+e.message))}
   socket.on('close',cleanupUsb)
-  const advertiseUsb=()=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({usb:{...usb.descriptor,receive:usb.descriptor.canImport,paused:!isActive()}}))}
+  const advertiseUsb=()=>{
+    if(!paired||socket.readyState!==WebSocket.OPEN)return
+    const descriptor=!independent&&policy&&!ui.policy().usb?{...usb.descriptor,enabled:false,canImport:false,canExport:false}:usb.descriptor
+    socket.send(JSON.stringify({usb:{...descriptor,receive:descriptor.canImport,paused:!isActive('usb')}}))
+    ui?.usbStatus?.(descriptor)
+  }
   socket.refreshUsb=()=>{
-    if(!isActive())cleanupUsb()
+    if(!isActive('usb'))cleanupUsb()
     else if(paired)usb.onReadinessChange(advertiseUsb)
     advertiseUsb()
   }
-   attach(socket,device,{sshExec,serverNames:true,publicKey,usb:usb.descriptor,...credentials,name:hostname()},()=>!ui || ui.isActive(),(id,issued,label,canRefresh)=>{
+  // Load telemetry only for peers that opted in on both sides. A failed
+  // sampler must never terminate SSH, USB or desktop control.
+  let monitor,monitorV=0,sampling=false,detailAt=-Infinity,processAt=-Infinity
+  const canReport=()=>sampling&&isActive('ssh')
+  function report(data){
+    if(!canReport()||socket.bufferedAmount>65536)return
+    const frame=JSON.stringify({monitor:data})
+    if(Buffer.byteLength(frame)<=65536)socket.send(frame)
+  }
+  function monitorActive(enabled){
+    if(!monitorV||enabled===sampling)return
+    sampling=enabled
+    if(!enabled){monitor?.stop();return}
+    import('./monitor.mjs').then(({createMonitor})=>{
+      if(!canReport())return
+      monitor??=createMonitor({socket,report})
+      monitor.start()
+    }).catch(()=>{sampling=false})
+  }
+  socket.once('close',()=>monitorActive(false))
+  const preview=sshExec&&policy&&ui.previewAllowed&&ui.previewStatus?createPreview({
+    cuaActive:()=>!!driver&&isActive('cua')&&allowForeground(),
+    socket,endpoint,ca,ui,trusted:()=>independent&&isActive('ssh')&&!ui.paused()&&ui.policy().master&&ui.policy().ssh
+  }):null
+  const hello={monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
+    previewV:preview?1:undefined,
+    previewInputV:preview?1:undefined,
+    policyV:policy?2:undefined,usb:policy&&!policy.usb?undefined:usb.descriptor}
+  attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg)=>{
+    if(ui?.current&&!ui.current())throw Error()
+    independent=msg.policyV===2&&!!policy
+    monitorV=independent&&msg.monitorV===1?1:0
+    if(temporary){
+      if(!independent||!waiting||Date.now()>=expiresAt||msg.temporary!==true||issued!==undefined)throw Error()
+      expireAt(msg.expiresAt,3600000)
+    }else if(msg.temporary)throw Error()
+    if((msg.policyV===1||independent)&&msg.restrict&&ui?.restrict){
+      ui.restrict(msg.restrict)
+      if(!ui.policy().usb)void usb.setEnabled(false).catch(stop)
+      if(!ui.policy().usbReceive)void usb.setReceive(false).catch(stop)
+    }
     if(canRefresh && ui)socket.setCua=async enabled=>{
       if(!!driver===enabled)return
       const next=enabled?await openDriver():null
@@ -254,21 +360,53 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       socket.send(JSON.stringify({desktopTools:driver?.tools??[]}))
       if(old){old.client.onclose=undefined;await old.client.close().catch(()=>{})}
     }
-    socket.setUsb=async enabled=>{const cleanup=usb.setEnabled(enabled);advertiseUsb();await cleanup}
+    if(msg.restrict?.cua===false && driver && ui?.restrict && socket.setCua)void socket.setCua(false).catch(stop)
+    socket.setUsb=async enabled=>{
+      const cleanup=usb.setEnabled(enabled)
+      if(independent)advertiseUsb()
+      else socket.refreshUsb() // Legacy servers couple both directions to the export grant.
+      await cleanup
+    }
     socket.setUsbReceive=async enabled=>{const cleanup=usb.setReceive(enabled);advertiseUsb();await cleanup}
     // Only a paired socket may advertise: the server drops an unpaired device that sends a USB descriptor.
     socket.rescanUsb=async()=>{usb.rescan?.();advertiseUsb()}
-     if(!saved && (typeof issued!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(issued)))throw Error('服务器未签发有效身份')
-    if(!saved) writeFileSync(file,JSON.stringify({token:issued,url:address.href}),{flag:'wx',mode:0o600})
+    if(!temporary&&!saved){
+      if(typeof issued!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(issued))throw Error('服务器未签发有效身份')
+      writeFileSync(file,JSON.stringify({token:issued,url:address.href}),{flag:'wx',mode:0o600})
+    }
     paired=true
-    if(ui) ui.paired(address.href,label)
+    if(ui)ui.paired(address.href,label,expiresAt)
     else console.log('设备已连接，已启用的操作直接执行，Ctrl+C 断开。')
-    advertiseUsb()
-    usb.onReadinessChange(advertiseUsb)
-   },ui?.begin,identity,ui?.renamed,usb,ui?.revision)
+    preview?.paired(independent&&msg.previewV===1)
+    advertiseUsb();usb.onReadinessChange(advertiseUsb)
+  },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
+    preview,
+    monitorActive,monitorDetail(processes){
+      if(!monitor||!canReport())return
+      const time=Date.now(),request=processes&&time-processAt>=5000
+      if(!request&&time-detailAt<1000)return
+      detailAt=time;if(request)processAt=time
+      monitor.detail(request)
+    },
+    policy:ui?.policy,paused:ui?.paused,setPermission(key,value){
+      if(temporary||!independent||!ui?.setPermission)throw Error('此连接不允许服务器修改权限')
+      return ui.setPermission(key,value)
+    },
+    failed:text=>{networkError='PAIR_FAILED';if(ui)ui.failed?.(text);else console.error(text)},
+    waiting:temporary?(time,version)=>{
+      if(version!==2){ui.failed?.('临时协助需要新版服务器，请先升级。');throw Error()}
+      if(waiting)throw Error()
+      expireAt(time,180000);waiting=true;ui.waiting(pin,expiresAt);pin=undefined
+    }:undefined
+  })
   return socket
 }
 
-if(import.meta.main) await startDevice({
-  manual:process.argv.slice(2).find(s=>!s.startsWith('--')),cua:process.argv.includes('--cua'),foreground:process.argv.includes('--foreground'),usbEnabled:process.argv.includes('--usb'),usbReceiveEnabled:process.argv.includes('--usb-receive')
-})
+if(import.meta.main){
+  const password=process.env.CW_ENROLLMENT_PASSWORD
+  delete process.env.CW_ENROLLMENT_PASSWORD
+  await startDevice({password,manual:process.argv.slice(2).find(s=>!s.startsWith('--')),
+    cua:process.argv.includes('--cua'),foreground:process.argv.includes('--foreground'),
+    usbEnabled:process.argv.includes('--usb'),usbReceiveEnabled:process.argv.includes('--usb-receive')
+  })
+}

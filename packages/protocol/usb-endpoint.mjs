@@ -109,7 +109,7 @@ export async function probeWindowsUsb(helper,request=runHelper){
 }
 
 const inactive=()=>Error('USB/IP 未启用，或端点已暂停、断开或取消')
-export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=>true,commands,port,helper=process.env.CW_USB_HELPER||''}={}){
+export function usbManager({enabled=false,receiveEnabled=false,independent=false,send,isActive=()=>true,commands,port,helper=process.env.CW_USB_HELPER||''}={}){
   // A complete command adapter lets tests inject fake tools without discovery or hardware access.
   let allowReceive=receiveEnabled===true
   const options=commands?{...commands,client:commands.client??'',server:commands.server??'',port,helper,canImport:allowReceive}:{port,helper,canImport:allowReceive}
@@ -117,9 +117,18 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
   const call=(file,args)=>helper?runHelper(helper,args):commands.run(file,args)
   const windows=descriptor.platform==='win32',leases=new Map(),probes=new Map()
   const available=descriptor.builtin||typeof commands?.run==='function'
-  let active=enabled===true&&available,epoch=0
-  descriptor.enabled=active
-  const usable=()=>active&&isActive()===true
+  // In v2 the two grants are peers. A receive-only Windows endpoint must be
+  // able to probe its controller before it can advertise an enabled channel.
+  const exportSupported=descriptor.canExport
+  let sharing=enabled===true,epoch=0,importEpoch=0
+  function syncCapabilities(){
+    if(!independent){descriptor.enabled=available&&sharing;return}
+    descriptor.canExport=available&&sharing&&exportSupported
+    descriptor.canImport=available&&allowReceive&&descriptor.canImport
+    descriptor.enabled=descriptor.canExport||descriptor.canImport
+  }
+  syncCapabilities()
+  const usable=()=>available&&(sharing||(independent&&allowReceive))&&isActive()===true
   const verifyController=windows&&descriptor.builtin
   const readPorts=(probeOnly=false)=>verifyController?runHelper(helper,['port'],{windowsPorts:true,probeOnly}):call(descriptor.client,['port'])
   let notifyReadiness,pendingPorts
@@ -133,6 +142,7 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
         if(!allowReceive||!usable())return false
         if(descriptor.canImport!==ready){
           descriptor.canImport=ready
+          syncCapabilities()
           notifyReadiness?.()
         }
         return ready
@@ -141,7 +151,8 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
     }
     return pendingPorts
   }
-  const canUse=lease=>usable()&&!lease.cancelled&&leases.get(lease.id)===lease&&(!lease.message||lease.message.op!=='import'||allowReceive)
+  const canUse=lease=>usable()&&!lease.cancelled&&leases.get(lease.id)===lease&&
+    (lease.message.op==='import'?allowReceive:sharing)
   function check(lease){if(!canUse(lease))throw inactive()}
   const reply=(m,op,data={})=>send?.({usb:{op,leaseId:m.leaseId,key:m.key,...data}})
   // Capability probes run at most once per manager; rescan() drops them. A failed probe is not cached.
@@ -162,7 +173,7 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
       try{help=output(await probe('clientAttach',descriptor.client,['attach','--help']))}catch{help=''}
     }
     descriptor.variant=modernClient(help)?'modern':'legacy'
-    if(descriptor.variant==='legacy')descriptor.canImport=false
+    if(descriptor.variant==='legacy'){descriptor.canImport=false;syncCapabilities()}
     return descriptor.variant
   }
   // Older usbipd-win has no --guid; it can only stop sharing by bus id.
@@ -181,7 +192,7 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
   async function list(){
     const current=epoch
     if(!usable())return []
-    if(windows&&!descriptor.canExport)return []
+    if((independent||windows)&&!descriptor.canExport)return []
     try{
       if(verifyController&&allowReceive)await refreshController()
       if(!usable()||epoch!==current)return []
@@ -328,17 +339,17 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
     })()
     return lease.cleanup
   }
-  async function releaseAll(){
-    epoch++
-    pendingPorts=undefined
-    if(verifyController)descriptor.canImport=false
-    const errors=(await Promise.allSettled([...leases.keys()].map(release))).filter(r=>r.status==='rejected').map(r=>r.reason)
-    if(errors.length)throw new AggregateError(errors,errors.map(e=>e.message).join('; '))
-  }
-  async function releaseImports(){
-    const results=await Promise.allSettled([...leases.values()].filter(lease=>lease.message.op==='import').map(lease=>release(lease.id)))
+  async function releaseDirection(op){
+    const selected=[...leases.values()].filter(lease=>!op||lease.message.op===op)
+    const results=await Promise.allSettled(selected.map(lease=>release(lease.id)))
     const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason)
     if(errors.length)throw new AggregateError(errors,errors.map(error=>error.message).join('; '))
+  }
+  function releaseAll(){
+    epoch++;importEpoch++
+    pendingPorts=undefined
+    if(verifyController){descriptor.canImport=false;syncCapabilities()}
+    return releaseDirection()
   }
   function receiveBinary(data){
     const lease=leases.get(data?.leaseId)
@@ -376,7 +387,12 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
       if(m.op==='import'){
         if(!descriptor.canImport)throw Error('本机未提供所需的 USB/IP 能力')
         // Only a modern Windows client can attach once to the ephemeral port; find out on first use.
-        if(windows&&!descriptor.builtin){await clientVariant();if(!usable())throw inactive();if(!descriptor.canImport)throw Error('本机未提供所需的 USB/IP 能力')}
+        if(windows&&!descriptor.builtin){
+          const current=importEpoch
+          await clientVariant()
+          if(!usable()||current!==importEpoch)throw inactive()
+          if(!descriptor.canImport)throw Error('本机未提供所需的 USB/IP 能力')
+        }
       }
       if(leases.has(m.leaseId)||(m.op==='export'&&[...leases.values()].some(l=>l.message.op==='export'&&l.busid===m.busid)))throw Error('本机已有此 USB/IP 租约或设备正在使用')
     }catch(e){return reply(m,'error',{error:e.message})}
@@ -393,7 +409,7 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
     // Recompute the descriptor in place; active leases and their native state are left alone.
     pendingPorts=undefined
     Object.assign(descriptor,usbDescriptor({...options,canImport:allowReceive}))
-    descriptor.enabled=active
+    syncCapabilities()
     if(notifyReadiness)void refreshController()
     return descriptor
   }
@@ -405,14 +421,20 @@ export function usbManager({enabled=false,receiveEnabled=false,send,isActive=()=
     notifyReadiness=notify
     return refreshController()
   },setEnabled(value){
-    active=descriptor.enabled=value===true&&available
-    if(!active)return releaseAll()
+    sharing=value===true
+    syncCapabilities()
+    if(independent){
+      if(sharing)return Promise.resolve()
+      epoch++
+      return releaseDirection('export')
+    }
+    if(!descriptor.enabled)return releaseAll()
     if(notifyReadiness)void refreshController()
     return Promise.resolve()
   },async setReceive(value){
     allowReceive=value===true
     refreshDescriptor()
-    if(!allowReceive)await releaseImports()
+    if(!allowReceive){importEpoch++;await releaseDirection('import')}
     return descriptor
   }}
 }

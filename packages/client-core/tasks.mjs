@@ -42,13 +42,14 @@ function capture(stream){
 
 const result=(data,isError)=>({isError,content:[{type:'text',text:JSON.stringify(data)}]})
 
-function run(task,{program,args,cwd,timeoutMs}){
+function run(task,{program,args,cwd,timeoutMs},signal){
+  if(signal?.aborted)return result({task,error:'cancelled'},true)
   return new Promise(resolve=>{
     // LTspice reads its first-run preferences from the roaming profile.
     const env=process.platform==='win32' ? {SystemRoot:process.env.SystemRoot,APPDATA:process.env.APPDATA} : {}
     let proc
     try {
-      proc=spawn(program,args,{cwd,env,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']})
+      proc=spawn(program,args,{signal,cwd,env,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']})
     } catch {
       resolve(result({task,exitCode:null,error:'start_failed'},true)); return
     }
@@ -82,10 +83,10 @@ export function projectTasks(dir){
     inputSchema:{type:'object',properties:{task:{type:'string',enum:[...tasks.keys()]}},
       required:['task'],additionalProperties:false}
   }]:[]
-  return {tools,async callTool(params){
+  return {tools,async callTool(params,{signal}={}){
     const args=params?.arguments
     if(params?.name!=='project_task' || !record(args) || Object.keys(args).length!==1 ||
       !Object.hasOwn(args,'task') || !tasks.has(args.task)) return result({error:'invalid_task'},true)
-    return run(args.task,tasks.get(args.task))
+    return run(args.task,tasks.get(args.task),signal)
   }}
 }

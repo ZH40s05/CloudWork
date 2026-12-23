@@ -1,7 +1,7 @@
 import {hub} from './server/hub.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createPublicKey} from 'node:crypto'
+import {createPublicKey,createHash,randomBytes} from 'node:crypto'
 import WebSocket from 'ws'
 import {startDevice} from './packages/client-core/device.mjs'
 import {readFileSync,mkdtempSync,realpathSync,rmSync,writeFileSync,mkdirSync,existsSync} from 'node:fs'
@@ -113,21 +113,22 @@ test('面板：已绑定仍能发现，权限跨重启且不受启动参数覆�
   await assert.rejects(ctl.command({action:'connect',url:other}),/解除旧配对/)
   assert.equal(calls.length,0)
   await ctl.command({action:'reconnect'});assert.equal(calls[0].cua,true)
-  await ctl.command({action:'pause'});await change('cua',false)
+  await ctl.command({action:'pause'});await change('mode','terminal')
   assert.equal(calls[1].cua,false);assert.equal(messages.at(-1).state,'paused')
   await ctl.command({action:'resume'});assert.equal(calls[0].ui.isActive(),false)
   assert.equal(calls[1].ui.foregroundAllowed(),false)
-  await assert.rejects(change('foreground',true),/CUA/)
-  await assert.rejects(change('master',false),/权限/)
+  for(const old of ['foreground','master','ssh','cua'])await assert.rejects(change(old,true),/无效/)
+  await assert.rejects(change('mode','interactive'),/无效/)
+  assert.equal(calls[1].ui.isActive('ssh'),true)
   await assert.rejects(change('usb',true),/权限/)
   await ctl.command({action:'disconnect'});assert.equal(calls[1].ui.isActive(),false)
   ctl=create();await ctl.command({action:'reconnect',cua:true});assert.equal(calls[2].cua,false)
-  await change('cua',true);assert.equal(calls[3].cua,true)
-  await change('foreground',true);assert.equal(calls[3].ui.foregroundAllowed(),true)
+  await change('mode','background');assert.equal(calls[3].cua,true)
+  await change('mode','full');assert.equal(calls[3].ui.foregroundAllowed(),true)
   assert.equal(calls.length,4)
   await ctl.command({action:'quit'});ctl=create();await ctl.command({action:'reconnect'})
   assert.equal(calls[4].ui.foregroundAllowed(),true)
-  await ctl.command({action:'pause'});await change('foreground',false)
+  await ctl.command({action:'pause'});await change('mode','background')
   assert.equal(calls[4].ui.foregroundAllowed(),false);assert.equal(messages.at(-1).state,'paused')
   await ctl.command({action:'quit'})
   writeFileSync(join(root,'permissions.json'),JSON.stringify({master:false,cua:true}))
@@ -151,12 +152,13 @@ test('三档热切换：不重连、不恢复暂停，加载失败回到纯终�
   }})
   const change=(key,value)=>ctl.command({action:'permissions',key,value})
   await ctl.command({action:'connect',url});assert.equal(ui.foregroundAllowed(),false)
-  await change('foreground',true);await ctl.command({action:'pause'})
-  await change('cua',false);assert.equal(ui.foregroundAllowed(),false)
-  await change('cua',true);assert.equal(ui.foregroundAllowed(),true)
+  await change('mode','full');await ctl.command({action:'pause'})
+  await change('mode','terminal');assert.equal(ui.foregroundAllowed(),false)
+  await change('mode','full');assert.equal(ui.foregroundAllowed(),true)
   assert.equal(states.at(-1).state,'paused');assert.equal(ui.isActive(),false)
-  await ctl.command({action:'resume'});await change('cua',false)
-  fail=true;await assert.rejects(change('cua',true),/无法切换/)
+  await ctl.command({action:'resume'});await change('mode','terminal')
+  fail=true;await assert.rejects(change('mode','full'),/无法切换/)
+  assert.equal(states.at(-1).mode,'terminal');assert.equal(states.at(-1).foreground,false)
   assert.equal(ui.isActive(),true);assert.equal(states.at(-1).cua,false)
   assert.deepEqual(changes,[false,true,false]);assert.equal(starts,1)
   await ctl.command({action:'quit'})
@@ -165,20 +167,27 @@ test('三档热切换：不重连、不恢复暂停，加载失败回到纯终�
 test('设备长期身份：原位迁移、切服返回、拒绝冒用和同名隔离',{timeout:8000},async t=>{
   const root=mkdtempSync(join(realpathSync(tmpdir()),'cw-identity-'))
   const device=join(root,'device');mkdirSync(device)
+  const issued=randomBytes(24).toString('base64url'),paired=randomBytes(24).toString('base64url')
+  mkdirSync(join(root,'a'))
+  writeFileSync(join(root,'a','devices.json'),JSON.stringify([{id:paired,name:'旧设备',note:'',digest:createHash('sha256').update(issued).digest('hex')}]))
   const hubs=[hub(join(root,'a')),hub(join(root,'b'))]
   t.after(()=>{
-    for(const h of hubs){for(const s of h.ws.clients)s.terminate();h.ws.close();h.edge.close()}
+    for(const h of hubs){for(const s of h.ws.clients)s.terminate();h.ws.close();h.edge.close();h.web.close()}
     assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})
   })
   for(const h of hubs){h.edge.listen(0,'127.0.0.1');await once(h.edge,'listening')}
   const [a,b]=hubs.map(h=>'ws://127.0.0.1:'+h.edge.address().port+'/device')
-  const legacy=new WebSocket(a);await once(legacy,'open')
-  legacy.send(JSON.stringify({enroll:true,tools:[]}))
-  const {issued,paired}=JSON.parse((await once(legacy,'message'))[0])
-  legacy.close();await once(legacy,'close')
+  const passwords=new Map()
+  for(const h of hubs){
+    h.web.listen(0,'127.0.0.1');await once(h.web,'listening')
+    const res=await fetch('http://127.0.0.1:'+h.web.address().port+'/keys',{method:'POST',headers:{'X-CloudWork':h.admin},
+      body:JSON.stringify({action:'create',name:'测试',days:0,maxUses:0})})
+    assert.equal(res.status,200)
+    passwords.set(h===hubs[0]?a:b,(await res.json()).password)
+  }
   writeFileSync(join(device,'device.json'),JSON.stringify({url:a,token:issued}))
   const joinServer=async(dir,manual)=>{
-    const socket=await startDevice({dir,manual,ui:{closed(){},paired(){},isActive:()=>true}})
+    const socket=await startDevice({dir,manual,password:passwords.get(manual),ui:{closed(){},paired(){},isActive:()=>true}})
     assert.equal(socket.rescanUsb,undefined)
     const [first]=await once(socket,'message');assert.ok(JSON.parse(first).challenge)
     const [reply]=await once(socket,'message');const {paired:id}=JSON.parse(reply)
@@ -192,7 +201,7 @@ test('设备长期身份：原位迁移、切服返回、拒绝冒用和同名�
   assert.equal(await joinServer(device,a),paired)
   const key=createPublicKey(readFileSync(join(device,'identity.pem'))).export({format:'jwk'}).x
   const fake=new WebSocket(a);await once(fake,'open')
-  fake.send(JSON.stringify({enroll:true,publicKey:key,tools:[]}))
+  fake.send(JSON.stringify({enroll:true,password:passwords.get(a),publicKey:key,tools:[]}))
   await once(fake,'message');fake.send(JSON.stringify({proof:'A'.repeat(86)}));await once(fake,'close')
   assert.equal(await joinServer(device,a),paired)
   assert.notEqual(await joinServer(join(root,'other'),a),paired)
@@ -218,8 +227,9 @@ test('托盘：默认离线、连接即执行、暂停和恢复、断开和重�
     assert.equal(res.status,200,path);return res.json()
   }
   const url='ws://127.0.0.1:'+h.edge.address().port+'/device'
-  const connect=async()=>{const ready=once(events,'online');await cmd('connect',{url});await ready}
-  await cmd('permissions',{key:'cua',value:false})
+  const {password}=await api('keys',{action:'create',name:'测试',days:0,maxUses:0})
+  const connect=async()=>{const ready=once(events,'online');await cmd('connect',{url,password});await ready}
+  await cmd('permissions',{key:'mode',value:'terminal'})
   const defaultLabel=await api('server-name');assert.equal(defaultLabel.name,'');assert.ok(defaultLabel.display)
   await api('server-name',{name:'  开发机房  '})
   await connect()
@@ -244,8 +254,8 @@ test('托盘：默认离线、连接即执行、暂停和恢复、断开和重�
     await ready
   }
   await drop('online');await check()
-  await cmd('pause');assert.match((await run()).content[0].text,/暂停/)
-  await drop('paused');assert.match((await run()).content[0].text,/暂停/)
+  await cmd('pause');await assert.rejects(run(),/选择在线电脑|暂停/)
+  await drop('paused');await assert.rejects(run(),/选择在线电脑|暂停/)
   await cmd('resume');await check()
   await drop('retrying')
   await cmd('disconnect')
@@ -305,7 +315,9 @@ test('USB 权限：持久化、暂停时热切换、撤权清理失败不恢复�
   await ctl.command({type:'usbSetup'});await ctl.command({action:'usbSetup'})
   assert.equal(messages.some(m=>m.type==='usbSetup'),false)
   await ctl.command({action:'connect',url})
-  await change('usb',true);await change('usbReceive',true)
+  await change('usbReceive',true)
+  assert.equal(messages.at(-1).usb,false);assert.equal(messages.at(-1).usbReceive,true)
+  await change('usb',true)
   assert.equal(messages.at(-1).usb,true);assert.equal(messages.at(-1).usbReceive,true)
   await ctl.command({action:'pause'});await change('usb',false)
   assert.equal(messages.at(-1).state,'paused');assert.equal(messages.at(-1).usb,false)

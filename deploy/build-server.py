@@ -14,7 +14,10 @@ if hashlib.sha256(runtime.read_bytes()).hexdigest() != '4f2b175a6d53a5c617a80dba
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)/'cloudwork-server'
     base.mkdir()
-    for name in ['package.json','package-lock.json','server/hub.mjs','server/usb.mjs','server/ssh.mjs','packages/protocol/ssh.mjs','packages/protocol/usb.mjs','packages/protocol/usb-endpoint.mjs','server/advertise.mjs','server/sessions.mjs','server/cua-0.59.3.json',
+    for name in ['package.json','package-lock.json','server/hub.mjs','server/enrollment.mjs','server/permissions.mjs','server/usb.mjs','server/ssh.mjs','packages/protocol/ssh.mjs','packages/protocol/usb.mjs','packages/protocol/usb-endpoint.mjs','server/advertise.mjs','server/sessions.mjs','server/cua-0.59.3.json',
+                 'server/monitor.mjs','server/metrics.js','server/metrics.css','server/usb-view.js','server/usb-view.css',
+                 'server/preview.mjs','server/preview-view.js','server/preview-view.css','packages/protocol/preview.mjs',
+                 'packages/preview-sdk/preview.mjs','packages/preview-sdk/README.md',
                  'server/names.mjs','server/login.html','server/admin.mjs','server/index.html','packages/protocol/policy.mjs','packages/protocol/discovery.mjs','packages/update.mjs']:
         (base/name).parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(root/name, base/name)

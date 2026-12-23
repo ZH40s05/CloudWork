@@ -1,0 +1,252 @@
+function previewIssue(d){
+  if(!d.online)return '设备离线'
+  if(d.paused||!d.access?.master)return '设备已暂停'
+  if(!d.preview?.supported)return '此连接不支持预览'
+  if(!d.preview.allowed)return '画面暂不可用，请检查连接或客户端版本'
+  if(!window.isSecureContext||!window.VideoDecoder)return '请使用支持 WebCodecs 的安全浏览器'
+  return ''
+}
+// A cancelled ticket request must never open a late socket.
+function subscribeScreen(id,canvas,state,end,control=false,edge=640,cover){
+  let cancelled=false,viewer,socket
+  const close=()=>{cancelled=true;viewer?.close()}
+  close.input=line=>{
+    if(cancelled||!control||socket?.readyState!==1||socket.bufferedAmount>512)return false
+    socket.send(JSON.stringify({op:'input',line}));return true
+  }
+  close.resize=next=>{
+    if(cancelled||edge===next||socket?.readyState!==1)return
+    socket.send(JSON.stringify({op:'size',edge:next}));edge=next
+  }
+  api('api/v1/preview/tickets',control?{id,control:true,edge}:{id,edge,cover}).then(({ticket,age=0})=>{
+    if(cancelled)return
+    const url=(location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/v1/preview'
+    viewer=startViewer({canvas,url,ticket,connectSocket:href=>socket=new WebSocket(href),onState(s){
+      if(cancelled)return
+      if(s==='closed')queueMicrotask(()=>{if(!cancelled)end('连接已结束')})
+      else state(s,age)
+    },onError:e=>{if(!cancelled)end(e.message)}})
+  }).catch(e=>{if(!cancelled)end(e.message)})
+  return close
+}
+// The canvas uses object-fit:contain. Never map letterboxing onto desktop edges.
+function screenPoint(canvas,e){
+  const r=canvas.getBoundingClientRect(),scale=Math.min(r.width/canvas.width,r.height/canvas.height)
+  const w=canvas.width*scale,h=canvas.height*scale
+  const x=(e.clientX-r.left-(r.width-w)/2)/w,y=(e.clientY-r.top-(r.height-h)/2)/h
+  if(!(x>=0&&x<=1&&y>=0&&y<=1))return null
+  return Math.round(x*65535)+' '+Math.round(y*65535)
+}
+function textLine(value){
+  if(!value||/[\u0000-\u001f\u007f-\u009f]/u.test(value))return
+  const bytes=new TextEncoder().encode(value)
+  if(bytes.length<=90)return 'text '+btoa(String.fromCharCode(...bytes))
+}
+function bindDesktop(canvas,enabled,send){
+  let down,first,timer,lastWheel=0
+  function reset(){clearTimeout(timer);down=first=null}
+  function flush(){if(first)send('click '+first.point);reset()}
+  canvas.oncontextmenu=e=>e.preventDefault()
+  canvas.onpointerdown=e=>{
+    if(!enabled()||!e.isPrimary||![0,2].includes(e.button))return
+    const point=screenPoint(canvas,e);if(!point)return
+    e.preventDefault();canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId)
+    down={point,x:e.clientX,y:e.clientY,button:e.button,id:e.pointerId}
+  }
+  canvas.onpointercancel=reset
+  canvas.onpointerup=e=>{
+    if(!enabled()||!down||down.id!==e.pointerId)return
+    const a=down,b=screenPoint(canvas,e);down=null;if(!b)return
+    const distance=p=>Math.hypot(e.clientX-p.x,e.clientY-p.y)
+    if(a.button===2){flush();send('right '+b)}
+    else if(distance(a)>4){flush();send('drag '+a.point+' '+b)}
+    else if(first&&distance(first)<6){reset();send('double '+b)}
+    else{flush();first=a;timer=setTimeout(flush,235)}
+  }
+  canvas.addEventListener('wheel',e=>{
+    const p=screenPoint(canvas,e);if(!enabled()||!p||!e.deltaY||e.ctrlKey)return
+    e.preventDefault();if(performance.now()-lastWheel<80)return
+    lastWheel=performance.now();send('scroll '+p+' '+(e.deltaY>0?-1:1))
+  },{passive:false})
+  canvas.onkeydown=e=>{
+    if(!enabled()||e.key==='Escape'||e.metaKey||e.isComposing)return
+    e.preventDefault();e.stopPropagation()
+    if(e.repeat)return
+    const mods=Number(e.ctrlKey)+2*Number(e.altKey)+4*Number(e.shiftKey),vk=e.keyCode
+    if(!e.ctrlKey&&!e.altKey&&[...e.key].length===1){flush();send(textLine(e.key));return}
+    if(vk<8||vk>222||[16,17,18,91,92,160,161,162,163,164,165].includes(vk)||(mods&3)===3&&[35,46].includes(vk))return
+    flush();send('key '+vk+' '+mods)
+  }
+  return reset
+}
+function renderPreview(d){
+  if(el('.pv-dialog[open]'))return
+  const group=node('div','pv'),bar=node('div','pv-tools'),stage=node('div','pv-stage'),label=node('span','pv-status')
+  const hint=node('div','pv-hint'),text=node('span'),canvas=node('canvas')
+  let issue=previewIssue(d)
+  const modal=node('dialog','pv-dialog'),help=node('small','pv-help'),entry=node('div','pv-entry')
+  modal.setAttribute('aria-label',d.name+' · 桌面');canvas.setAttribute('aria-label',d.name+' 的桌面')
+  label.setAttribute('role','status');hint.append(icon('device'),text);stage.append(canvas,hint)
+  group.append(bar,stage,entry,help);modal.append(group);document.body.append(modal)
+  let close,control=false,playing=false,times=[]
+  const enabled=()=>control&&playing&&group.isConnected&&document.hasFocus()&&!document.hidden
+  const input=node('input');input.placeholder='输入文字后按回车发送';input.autocomplete='off';input.maxLength=90
+  input.setAttribute('aria-label','发送文本到远端')
+  const reset=bindDesktop(canvas,enabled,send)
+  function send(line){
+    if(!enabled()||!line)return false
+    const now=performance.now();times=times.filter(t=>now-t<1000)
+    if(times.length>=20||!close?.input(line)){help.textContent='连接忙，操作未发送';return false}
+    times.push(now);return true
+  }
+  function submit(){
+    const line=textLine(input.value)
+    if(!line){help.textContent='请输入单行文字，最多 90 个 UTF-8 字节';return}
+    if(send(line)){input.value='';canvas.focus({preventScroll:true})}
+  }
+  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit()}}
+  entry.append(input,btn('发送',submit))
+  const toggle=btn('观看',()=>close?stop('已暂停'):start(false))
+  const take=btn('接管',()=>start(!control),'primary')
+  const dismiss=btn('关闭',()=>modal.close())
+  const resolution=node('small','pv-resolution')
+  const quality=node('select','pv-quality');quality.setAttribute('aria-label','画面清晰度')
+  for(const [value,title] of [[0,'自动'],[1920,'高清 · 1920'],[1600,'清晰 · 1600'],[1280,'标准 · 1280'],[960,'省流 · 960']])quality.add(new Option(title,String(value)))
+  function targetEdge(){
+    if(+quality.value)return +quality.value
+    const pixels=Math.max(stage.clientWidth,stage.clientHeight)*(devicePixelRatio||1)
+    return pixels>1600?1920:pixels>1280?1600:1280
+  }
+  let timer
+  function fit(){
+    if(!playing||!canvas.width||!canvas.height)return
+    stage.style.setProperty('--screen-ratio',canvas.width+' / '+canvas.height)
+    const scale=Math.min(stage.clientWidth/canvas.width,stage.clientHeight/canvas.height)
+    canvas.style.width=canvas.width*scale+'px';canvas.style.height=canvas.height*scale+'px'
+    resolution.textContent=canvas.width+' × '+canvas.height
+  }
+  function resize(){
+    fit();clearTimeout(timer)
+    timer=setTimeout(()=>{if(playing)close?.resize(targetEdge())},350)
+  }
+  const observer=new ResizeObserver(resize);observer.observe(stage)
+  quality.onchange=resize;window.addEventListener('resize',resize)
+  modal.onclose=()=>{stop();observer.disconnect();clearTimeout(timer);window.removeEventListener('resize',resize);modal.remove()}
+  modal.sync=current=>{
+    if(current?.id!==d.id){modal.close();return}
+    if(current.preview?.allowed===d.preview?.allowed&&current.preview?.control===d.preview?.control&&previewIssue(current)===issue)return
+    d=current;issue=previewIssue(d);stop(issue||'可开始观看')
+  }
+  const full=btn('全屏',async()=>{
+    try{if(document.fullscreenElement===group)await document.exitFullscreen();else await group.requestFullscreen()}
+    catch{help.textContent='浏览器未允许全屏，请调整窗口大小'}
+  })
+  full.hidden=!document.fullscreenEnabled;bar.append(node('strong','truncate',d.name),label,resolution,quality,toggle,take,full,dismiss)
+  group.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===group?'退出全屏':'全屏'}
+  function display(message){
+    playing=!message;canvas.hidden=!playing;hint.hidden=playing;text.textContent=message
+    if(!playing)reset()
+    group.classList.toggle('driving',control&&playing);canvas.tabIndex=control&&playing?0:-1
+    label.textContent=control?'接管中':playing?'观看中':'主屏幕'
+    toggle.textContent=close?'暂停':'观看';toggle.disabled=!!issue
+    take.disabled=!d.preview?.control||!playing;take.textContent=control?'退出接管':'接管'
+    entry.hidden=!control||!playing;quality.disabled=full.disabled=!!issue
+    help.textContent=issue?'':!d.preview?.control?'只读 · 操作需要新版客户端和完整控制模式':control?'单击画面输入 · Esc 退出接管':'只读 · 接管后可使用鼠标和键盘'
+    if(playing){resize();if(control&&!entry.contains(document.activeElement))canvas.focus({preventScroll:true})}
+    else resolution.textContent=''
+  }
+  function stop(message='已停止'){
+    clearTimeout(timer);document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',hide);window.removeEventListener('blur',blur)
+    close?.();close=null;control=false;input.value='';canvas.width=0;display(message)
+  }
+  function hide(e){if(e.type==='pagehide'||document.hidden)stop('已暂停')}
+  function blur(){if(control)stop('已退出接管')}
+  group.addEventListener('keydown',e=>{
+    if(control&&e.key==='Escape'){e.stopPropagation();e.preventDefault();start(false)}
+  },true)
+  function start(drive){
+    if(issue||document.hidden||!group.isConnected||drive&&!d.preview.control)return
+    stop();control=drive
+    document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',hide);window.addEventListener('blur',blur)
+    close=subscribeScreen(d.id,canvas,state=>{
+      if(state==='playing')display('')
+      if(state==='waiting')display('等待画面…')
+    },stop,drive,targetEdge())
+    display('正在连接…')
+  }
+  modal.showModal();display(issue||'可开始观看');if(!issue)start(false)
+}
+
+// Only visible cards enter the queue. The Hub can replay a recent cover without capture.
+const covers=new Map(),refreshCovers=el('#refreshCovers')
+const intersections=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    const item=covers.get(target)
+    if(!item)continue
+    item.visible=isIntersecting
+    if(!isIntersecting&&item.close){finishCover(item,'已停止');item.queued=true}
+  }
+  pumpCovers()
+})
+function finishCover(item,message){
+  clearTimeout(item.timer);item.close?.();item.close=null
+  item.caption.textContent=message
+}
+function clearCovers(all=false){
+  for(const [box,item] of covers){
+    if(!all&&box.isConnected&&!document.hidden&&!fleet.hidden&&fleetRows.classList.contains('covers'))continue
+    intersections.unobserve(box);finishCover(item,'');item.image.width=0;box.remove();covers.delete(box)
+  }
+}
+function syncCovers(rows){
+  clearCovers()
+  if(document.hidden||!fleetRows.classList.contains('covers'))return
+  rows.forEach(({d},i)=>{
+    const card=fleetRows.children[i],issue=previewIssue(d)
+    let box=card.querySelector('.cover'),item=covers.get(box)
+    if(!item){
+      box=node('span','cover');const image=node('canvas'),caption=node('span')
+      image.hidden=true;box.append(icon('device'),image,caption);card.lastChild.before(box)
+      item={id:d.id,box,image,caption,queued:true};covers.set(box,item);intersections.observe(box)
+    }
+    if(issue){
+      finishCover(item,issue);item.image.width=0;item.image.hidden=true;item.queued=false
+      box.classList.remove('ready');box.title=''
+    }else if(item.issue||(!item.close&&Date.now()>=item.due)){item.queued=true}
+    item.issue=issue
+    if(item.queued&&item.image.hidden)item.caption.textContent='等待截图'
+  })
+  pumpCovers()
+}
+function pumpCovers(){
+  const items=[...covers.values()]
+  refreshCovers.disabled=items.some(c=>c.close)||!items.some(c=>c.visible&&!c.issue&&!c.queued)
+  if(document.hidden||fleet.hidden||items.some(c=>c.close))return
+  const item=items.find(c=>c.visible&&c.queued&&!c.issue)
+  if(!item)return
+  refreshCovers.disabled=true
+  item.queued=false;item.due=Date.now()+3600000
+  if(item.image.hidden)item.caption.textContent='正在截图…'
+  const mode=item.force?'refresh':'auto';item.force=false
+  const scratch=node('canvas'),done=message=>{finishCover(item,message);queueMicrotask(pumpCovers)}
+  item.timer=setTimeout(()=>done('截图超时'),10000)
+  item.close=subscribeScreen(item.id,scratch,(state,age)=>{
+    if(state!=='playing')return
+    const {image,box}=item,scale=Math.min(1,540/Math.max(scratch.width,scratch.height))
+    image.width=Math.round(scratch.width*scale);image.height=Math.round(scratch.height*scale)
+    image.getContext('2d').drawImage(scratch,0,0,image.width,image.height)
+    image.hidden=false;box.classList.add('ready');box.title='设备截图 · 点击查看概览'
+    const at=Date.now()-age;item.due=at+3600000
+    done(new Date(at).toLocaleTimeString('zh-CN',{hour12:false}))
+  },()=>done('截图失败，请刷新'),false,640,mode)
+}
+refreshCovers.onclick=()=>{
+  for(const c of covers.values())if(c.visible&&!c.issue&&!c.close)c.queued=c.force=true
+  pumpCovers()
+}
+function leaveCovers(){
+  if(!fleetRows.classList.contains('covers'))return
+  clearCovers(true)
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveCovers()})
+window.addEventListener('pagehide',leaveCovers)

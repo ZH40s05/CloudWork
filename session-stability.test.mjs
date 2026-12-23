@@ -1,3 +1,4 @@
+import {credential,introduce} from './pair-fixture.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {once} from 'node:events'
@@ -33,8 +34,8 @@ async function fixture(t){
   const connect=async()=>{
     const sock=new WebSocket('ws://127.0.0.1:'+edge.address().port+'/device')
     await once(sock,'open')
-    sock.send(JSON.stringify({enroll:true,tools:['run_steps','list_windows'].map(name=>({name,inputSchema:{type:'object'}}))}))
-    const {paired:id}=JSON.parse((await once(sock,'message'))[0])
+    const {paired:id}=await introduce(sock,{enroll:true,password:await credential(api),
+      tools:['run_steps','list_windows'].map(name=>({name,inputSchema:{type:'object'}}))})
     const sid=await start()
     assert.ok((await (await post(call('select_device',{id}),sid)).json()).result)
     async function begin(key){

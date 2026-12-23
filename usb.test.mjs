@@ -1,3 +1,4 @@
+import {credential,introduce} from './pair-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {frame,unframe,validateUsb} from './packages/protocol/usb.mjs'
@@ -73,21 +74,20 @@ test('USB/IP 经 WSS 和 MCP 热授权、暂停、释放和隔离迟到帧',{tim
   for(const s of [h.web,h.edge]){s.listen(0,'127.0.0.1');await once(s,'listening')}
   const base='http://127.0.0.1:'+h.web.address().port
   const api=async(path,obj={})=>(await fetch(base+'/'+path,{method:'POST',headers:{'x-cloudwork':h.admin},body:JSON.stringify(obj)})).json()
-  async function peer(name){
+  async function peer(name,policy){
     const s=new WebSocket('wss://127.0.0.1:'+h.edge.address().port+'/device',{ca:cert});sockets.push(s);await once(s,'open')
-    const ready=Promise.withResolvers(),events=[],received=[]
+    const events=[],received=[]
     const usb={protocol:'usbip-1.1.1',enabled:false,canExport:true,canImport:true,lifecycle:1}
     const send=m=>s.send(JSON.stringify(m))
     s.on('message',(buf,binary)=>{
       if(binary){received.push(unframe(buf));return}
       const msg=JSON.parse(buf)
-      if(msg.paired)ready.resolve(msg.paired)
       if(!msg.usb)return
       const {op,key,leaseId}=msg.usb;events.push(op)
       send({usb:{key,leaseId,op:({list:'listResult',export:'ready',import:'attached',release:'released'})[op],...(op==='list'?{devices:[{busid:'2-5'}]}:{})}})
     })
-    send({enroll:true,name,tools:[],usb})
-    const id=await ready.promise
+    const {paired:id}=await introduce(s,{enroll:true,password:await credential(api),name,policy,policyV:policy?2:undefined,tools:[],usb})
+    assert.ok(id)
     return {id,s,events,received,async update(next){Object.assign(usb,next);send({usb});const pong=once(s,'pong');s.ping();await pong}}
   }
   const source=await peer('usb-source'),target=await peer('usb-target')
@@ -120,4 +120,14 @@ test('USB/IP 经 WSS 和 MCP 热授权、暂停、释放和隔离迟到帧',{tim
   const revoke=once(target.s,'message');await access(source.id,'master',false);assert.equal(JSON.parse((await revoke)[0]).usb.op,'release')
   assert.equal(source.s.readyState,WebSocket.OPEN);assert.equal(target.s.readyState,WebSocket.OPEN)
   assert.ok(!(await call('usb_devices')).some(d=>d.id===source.id))
+  const basePolicy={master:true,ssh:true,cua:false,foreground:false,usb:false,usbReceive:false}
+  const sender=await peer('send',{...basePolicy,usb:true}),receiver=await peer('receive',{...basePolicy,usbReceive:true})
+  for(const p of [sender,receiver])await p.update({enabled:true})
+  const inventory=await call('usb_devices')
+  assert.equal(inventory.find(r=>r.id===receiver.id).usb.canExport,false)
+  assert.equal(inventory.find(r=>r.id===sender.id).usb.canImport,false)
+  assert.ok(!receiver.events.includes('list'))
+  await assert.rejects(call('usb_move',{...args,source:receiver.id,target:sender.id}),/导入/)
+  const sent=await call('usb_move',{...args,source:sender.id,target:receiver.id})
+  assert.equal((await call('usb_release',{leaseId:sent.leaseId})).released,true)
 })

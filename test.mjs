@@ -1,3 +1,4 @@
+import {credential,introduce,identity,pub} from './pair-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {once,EventEmitter} from 'node:events'
@@ -245,10 +246,10 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
   assert.equal((await post('list',{},'bad')).status,403)
   assert.equal((await post('invite')).status,404)
   const page=await (await fetch(base)).text()
-  assert.match(page,/权限设置/);assert.match(page,/master:'远程访问',cua:'CUA',usb:'USB'\}/)
-  assert.doesNotMatch(page,/项目任务|Agent 访问|邀请码|\/invite/)
+  assert.match(page,/远程访问/);assert.match(page,/USB/)
+  assert.doesNotMatch(page,/\/invite/)
   let active=true
-  const tokens=new Map()
+  const tokens=new Map(),identities=new Map(),password=await credential(api)
   // Simulate a public peer on the TLS socket itself, not with a trusted forwarding header.
   h.ws.on('connection',(_,req)=>Object.defineProperty(req.socket,'remoteAddress',{value:'203.0.113.7'}))
   async function pair(label,local){
@@ -257,11 +258,13 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
     const socket=new WebSocket(edge,{ca:cert});sockets.push(socket)
     return new Promise(resolve=>{
       socket.once('close',()=>resolve(null))
-      const credentials=tokens.has(label)?{token:tokens.get(label)}:{enroll:true}
+      if(!identities.has(label))identities.set(label,identity())
+      const pair=identities.get(label)
+      const credentials={publicKey:pub(pair),...tokens.has(label)?{token:tokens.get(label)}:{enroll:true,password}}
       attach(socket,d,{name:'同名',...credentials},()=>{
         if(active==='disconnect') socket.terminate()
         return active===true
-      },(id,issued)=>{if(issued)tokens.set(label,issued);resolve(id)})
+      },(id,issued)=>{if(issued)tokens.set(label,issued);resolve(id)},undefined,pair.privateKey)
     })
   }
   const a=await pair('A');assert.ok(a)
@@ -348,8 +351,7 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
   assert.deepEqual((await two.listTools()).tools,before)
   // A pre-checks endpoint must never see a batch that would terminate its socket.
   const legacy=new WebSocket(edge,{ca:cert});sockets.push(legacy);await once(legacy,'open')
-  legacy.send(JSON.stringify({name:'legacy',enroll:true,tools:[{name:'run_steps',inputSchema:{type:'object'}}]}))
-  const old=JSON.parse((await once(legacy,'message'))[0])
+  const old=await introduce(legacy,{name:'legacy',password,enroll:true,tools:[{name:'run_steps',inputSchema:{type:'object'}}]})
   await select(one,old.paired)
   await assert.rejects(one.callTool({name:'run_steps',arguments:checks}),/需升级/)
   await assert.rejects(one.callTool({name:'run_steps',arguments:large}),/8192/)
@@ -417,7 +419,7 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
     const sshDir=mkdtempSync(join(dir,'ssh-'))
     writeFileSync(join(sshDir,'server.pem'),cert)
     const ready=Promise.withResolvers();let online=true,front=false
-    const device=await startDevice({dir:sshDir,manual:edge,ui:{
+    const device=await startDevice({dir:sshDir,password,manual:edge,ui:{
       closed(){ready.reject(Error('配对中断'))},paired:ready.resolve,isActive:()=>online,foregroundAllowed:()=>front
     }})
     sockets.push(device)
@@ -473,6 +475,23 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
     await set('master',false);assert.match((await pending).content[0].text,/撤销/)
     await assert.rejects(run('true',5000,grant));await set('master',true)
     assert.deepEqual(await names(grant),['ssh_exec'])
+  })
+  await t.test('临时协助仅批准后可用真实 SSH，结束即失效且不写身份',{skip:process.platform!=='linux'},async()=>{
+    const guest=mkdtempSync(join(dir,'guest-'))
+    writeFileSync(join(guest,'server.pem'),cert)
+    const code=Promise.withResolvers(),ready=Promise.withResolvers()
+    const socket=await startDevice({dir:guest,temporary:true,manual:edge,ui:{
+      policy:()=>({master:true,ssh:true,cua:false,foreground:false,usb:false,usbReceive:false}),
+      paused:()=>false,waiting:code.resolve,paired:ready.resolve,isActive:()=>true,closed(){}
+    }})
+    sockets.push(socket)
+    const {id}=await api('assist',{pin:await code.promise})
+    await ready.promise;await select(one,id)
+    const run=()=>one.callTool({name:'ssh_exec',arguments:{command:'printf support'}})
+    assert.equal(JSON.parse((await run()).content[0].text).stdout,'support')
+    const closed=once(socket,'close');await api('revoke',{id});await closed
+    await assert.rejects(run())
+    for(const name of ['identity.pem','device.json'])assert.ok(!existsSync(join(guest,name)))
   })
   await api('client')
   await assert.rejects(one.listTools())
