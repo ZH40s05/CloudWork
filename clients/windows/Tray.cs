@@ -567,7 +567,7 @@ sealed class FlutterWindow : Form {
         // Create the HWND on the destination monitor before measuring its effective DPI.
         Location=new Point(area.X+area.Width/2-150,area.Y+area.Height/2-150);
         double scale=ScaleFor(Handle);
-        int w=(int)Math.Round((saved==null?440:saved.width)*scale),h=(int)Math.Round((saved==null?500:saved.height)*scale);
+        int w=(int)Math.Round((saved==null?390:saved.width)*scale),h=(int)Math.Round((saved==null?520:saved.height)*scale);
         int x=area.X+(center?(area.Width-w)/2:(int)Math.Round(saved.x*scale));
         int y=area.Y+(center?(area.Height-h)/2:(int)Math.Round(saved.y*scale));
         Bounds=Fit(new Rectangle(x,y,w,h),area,scale);

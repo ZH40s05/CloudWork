@@ -129,7 +129,8 @@ export function hub(dir, tls, now=Date.now, management=null) {
     for(const op of peer.pending.values())if(!peer.tools.some(t=>t.name===op.name))op.revoked=true
   }
   // Temporary sessions never enter devices.json, even when another device is edited.
-  function list(adminView=false){
+  function list(adminView=false,includeCovers=false){
+    const budget=includeCovers?{bytes:1024*1024,count:12}:null
     const labels=adminView?new Map(registry.keys({},devices).map(k=>[k.id,k.name])):null
     return [...devices,...guests.values()].flatMap(d=>{
       const {id,name,note}=d,peer=live.get(id)
@@ -141,7 +142,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       if(!adminView)return [summary]
       return [{...summary,access,managed,policyV:peer?.policyV??0,paused:!!peer?.paused,
         monitor:peer?.monitor?.summary()??null,
-        preview:preview.describe(peer),
+        preview:preview.describe(peer,budget),
         enrollmentName:labels.get(d.enrollmentId)??d.enrollmentName??'',
         usbReady:access?.usbReceive&&(peer?.policyV===2||access.usb)?!!(peer?.usb?.enabled&&peer.usb.canImport):null,
         usbExportReady:access?.usb?!!(peer?.usb?.enabled&&peer.usb.canExport):null,
@@ -504,7 +505,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
         }
         return json(res,{name:label,display:label||defaultName})
       }
-      if(req.url==='/list') return json(res,list(true))
+      if(req.url==='/list') return json(res,list(true,data.covers===true))
       if(req.url==='/client'){
         const token=secret()
         writeFileSync(clientFile+'.new',hash(token),{mode:0o600})

@@ -35,7 +35,7 @@ export function page(res,file,mode=''){
     // Keep the admin views under the same authentication and CSP as the page.
     const frames=source('../packages/protocol/preview.mjs').replace(/^export /gm,'')
     const sdk=source('../packages/preview-sdk/preview.mjs').replace(/^import .+preview\.mjs['"];?$/gm,'').replace(/^export /gm,'')
-    const preview=`const startViewer=(()=>{${frames}\n;${sdk}\n;return openPreview})()`
+    const preview=`const startViewer=(()=>{${frames}\n;${sdk}\n;return Object.assign(openPreview,{parseFrame,avcCodec})})()`
     html=html.replace('/*%%VIEW_STYLES%%*/',()=>[source('./metrics.css'),source('./usb-view.css'),source('./preview-view.css')].join('\n'))
       .replace('/*%%VIEW_SCRIPTS%%*/',()=>[source('./metrics.js'),source('./usb-view.js'),preview,source('./preview-view.js')].join('\n;\n'))
   }

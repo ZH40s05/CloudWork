@@ -10,7 +10,7 @@ void main() {
     addTearDown(
       t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
     );
-    t.view.physicalSize = const Size(414, 460);
+    t.view.physicalSize = const Size(390, 520);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);

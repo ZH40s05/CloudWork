@@ -38,6 +38,8 @@ test('管理员封面复用一小时，手动刷新绕过，撤权清空且不�
     const stopped=next(s);viewer.close();assert.equal((await stopped).preview.op,'stop')
   }
   await capture();advance(12345)
+  assert.equal((await api('list'))[0].preview.cover,undefined)
+  assert.deepEqual((await api('list',{covers:true}))[0].preview.cover,{age:12345,data:frame(1,true).toString('base64')})
   const cached=await api(tickets,request);assert.equal(cached.age,12345)
   const replay=await open(watch),frames=[]
   replay.on('message',(b,binary)=>{if(binary){frames.push(b);replay.close()}})

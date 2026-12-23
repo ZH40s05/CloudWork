@@ -42,7 +42,7 @@ test('管理首页页脚显示服务端版本',()=>{
   assert.doesNotThrow(()=>new Script(html.split('<script type="module">')[1].split('</script>')[0]))
   assert.ok(html.includes("actions.append(btn('观看与控制'"))
   assert.doesNotMatch(html,/\['watch','观看'\]|tab==='watch'/)
-  assert.match(html,/id="coverView"/);assert.match(html,/id="refreshCovers"/)
+  assert.match(html,/id="coverView"/);assert.doesNotMatch(html,/refreshCovers/)
   assert.ok(html.includes("localStorage.setItem('cw-layout',mode)")&&html.includes("btn('',()=>openDevice(id),'host-card')"))
   assert.doesNotMatch(html,/watchRequested|toggle\('wide',.*watch/)
   assert.doesNotMatch(html,/import .+preview\.mjs/)

@@ -1,5 +1,14 @@
 import {parseFrame} from "../protocol/preview.mjs"
 
+function avcCodec(bytes){
+  // Annex B has 00 00 01 or 00 00 00 01 before each NAL. Read profile, constraints and level from SPS.
+  for(let i=2;i+4<bytes.length;i++){
+    if(bytes[i]!==1||bytes[i-1]||bytes[i-2]||(bytes[i+1]&31)!==7)continue
+    return 'avc1.'+[bytes[i+2],bytes[i+3],bytes[i+4]].map(v=>v.toString(16).padStart(2,'0')).join('')
+  }
+  throw Error('SPS')
+}
+
 // A dedicated canvas belongs to this subscription until close(). No shared credentials or frame cache.
 export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url=>new WebSocket(url)}={}){
   let ws,ctx,decoder,codec,width,height,seq,ts,state,timer,retry
@@ -50,14 +59,6 @@ export function openPreview({canvas,url,ticket,onError,onState,connectSocket=url
     if(closed)return
     if(deferRequest)retry=setTimeout(requestKey,2000)
     else requestKey()
-  }
-  function avcCodec(bytes){
-    // Annex B has 00 00 01 or 00 00 00 01 before each NAL. Read profile, constraints and level from SPS.
-    for(let i=2;i+4<bytes.length;i++){
-      if(bytes[i]!==1||bytes[i-1]||bytes[i-2]||(bytes[i+1]&31)!==7)continue
-      return 'avc1.'+[bytes[i+2],bytes[i+3],bytes[i+4]].map(v=>v.toString(16).padStart(2,'0')).join('')
-    }
-    throw Error('SPS')
   }
   function configure(frame,profile){
     releaseDecoder()

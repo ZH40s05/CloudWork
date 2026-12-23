@@ -178,7 +178,46 @@ function renderPreview(d){
 }
 
 // Only visible cards enter the queue. The Hub can replay a recent cover without capture.
-const covers=new Map(),refreshCovers=el('#refreshCovers')
+const covers=new Map()
+// Decode the bounded first list in parallel before painting the cards. A slow codec must not block the UI.
+function prepareCovers(rows){
+  return Promise.all(rows.map(d=>{
+    const cached=d.preview?.cover
+    if(!cached)return
+    delete d.preview.cover
+    if(previewIssue(d))return
+    return new Promise(resolve=>{
+      let decoder,finished=false
+      function finish(){
+        if(finished)return
+        finished=true;clearTimeout(timer);try{decoder?.close()}catch{};resolve()
+      }
+      const timer=setTimeout(finish,160)
+      try{
+        const frame=startViewer.parseFrame(Uint8Array.from(atob(cached.data),c=>c.charCodeAt(0)))
+        decoder=new VideoDecoder({error:finish,output(image){
+          try{
+            if(finished)return
+            const canvas=node('canvas');drawCover(canvas,image,frame.width,frame.height)
+            d.bitmap={canvas,at:Date.now()-cached.age}
+          }finally{image.close();finish()}
+        }})
+        decoder.configure({codec:startViewer.avcCodec(frame.data),codedWidth:frame.width,codedHeight:frame.height,optimizeForLatency:true})
+        decoder.decode(new EncodedVideoChunk({type:'key',timestamp:0,data:frame.data}))
+        decoder.flush?.().catch(finish)
+      }catch{finish()}
+    })
+  }))
+}
+function drawCover(canvas,frame,width,height){
+  const scale=Math.min(1,540/Math.max(width,height))
+  canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale)
+  canvas.getContext('2d').drawImage(frame,0,0,canvas.width,canvas.height)
+}
+function showCover(item,at){
+  item.image.hidden=false;item.box.classList.add('ready');item.queued=false;item.due=at+3600000
+  item.caption.textContent=new Date(at).toLocaleTimeString('zh-CN',{hour12:false})
+}
 const intersections=new IntersectionObserver(entries=>{
   for(const {target,isIntersecting} of entries){
     const item=covers.get(target)
@@ -190,6 +229,7 @@ const intersections=new IntersectionObserver(entries=>{
 })
 function finishCover(item,message){
   clearTimeout(item.timer);item.close?.();item.close=null
+  item.box.classList.remove('loading')
   item.caption.textContent=message
 }
 function clearCovers(all=false){
@@ -205,10 +245,18 @@ function syncCovers(rows){
     const card=fleetRows.children[i],issue=previewIssue(d)
     let box=card.querySelector('.cover'),item=covers.get(box)
     if(!item){
-      box=node('span','cover');const image=node('canvas'),caption=node('span')
-      image.hidden=true;box.append(icon('device'),image,caption);card.lastChild.before(box)
+      box=node('span','cover');const image=d.bitmap?.canvas||node('canvas'),caption=node('span'),reload=icon('refresh')
+      reload.classList.add('reload');image.hidden=true;box.append(icon('device'),image,caption,reload);card.lastChild.before(box)
       item={id:d.id,box,image,caption,queued:true};covers.set(box,item);intersections.observe(box)
+      if(d.bitmap){showCover(item,d.bitmap.at);delete d.bitmap}
+      box.onclick=e=>{
+        if(item.issue)return
+        e.stopPropagation()
+        if(item.close||item.force)return
+        item.force=item.queued=true;pumpCovers()
+      }
     }
+    box.classList.toggle('available',!issue);box.title=issue||'点击更新此设备截图 · 每小时自动更新'
     if(issue){
       finishCover(item,issue);item.image.width=0;item.image.hidden=true;item.queued=false
       box.classList.remove('ready');box.title=''
@@ -220,11 +268,10 @@ function syncCovers(rows){
 }
 function pumpCovers(){
   const items=[...covers.values()]
-  refreshCovers.disabled=items.some(c=>c.close)||!items.some(c=>c.visible&&!c.issue&&!c.queued)
   if(document.hidden||fleet.hidden||items.some(c=>c.close))return
   const item=items.find(c=>c.visible&&c.queued&&!c.issue)
   if(!item)return
-  refreshCovers.disabled=true
+  item.box.classList.add('loading')
   item.queued=false;item.due=Date.now()+3600000
   if(item.image.hidden)item.caption.textContent='正在截图…'
   const mode=item.force?'refresh':'auto';item.force=false
@@ -232,17 +279,9 @@ function pumpCovers(){
   item.timer=setTimeout(()=>done('截图超时'),10000)
   item.close=subscribeScreen(item.id,scratch,(state,age)=>{
     if(state!=='playing')return
-    const {image,box}=item,scale=Math.min(1,540/Math.max(scratch.width,scratch.height))
-    image.width=Math.round(scratch.width*scale);image.height=Math.round(scratch.height*scale)
-    image.getContext('2d').drawImage(scratch,0,0,image.width,image.height)
-    image.hidden=false;box.classList.add('ready');box.title='设备截图 · 点击查看概览'
-    const at=Date.now()-age;item.due=at+3600000
-    done(new Date(at).toLocaleTimeString('zh-CN',{hour12:false}))
+    drawCover(item.image,scratch,scratch.width,scratch.height)
+    showCover(item,Date.now()-age);done(item.caption.textContent)
   },()=>done('截图失败，请刷新'),false,640,mode)
-}
-refreshCovers.onclick=()=>{
-  for(const c of covers.values())if(c.visible&&!c.issue&&!c.close)c.queued=c.force=true
-  pumpCovers()
 }
 function leaveCovers(){
   if(!fleetRows.classList.contains('covers'))return

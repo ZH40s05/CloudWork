@@ -60,10 +60,16 @@ export function previewRouter({live,now,json,management}){
   function trusted(p){
     return live.get(p.id)===p.peer&&open(p.peer.socket)&&p.peer.enabled&&p.peer.policy.ssh&&now()<p.until
   }
-  function describe(peer){
+  function describe(peer,budget){
     const p=peer?.preview
     const allowed=!!p?.allowed&&trusted(p)
-    return {supported:!!p,allowed,viewers:p?.watchers.size??0,control:p?.input?allowed&&full(p):undefined}
+    const info={supported:!!p,allowed,viewers:p?.watchers.size??0,control:p?.input?allowed&&full(p):undefined}
+    const cached=allowed&&budget&&covers.get(p)
+    if(cached&&budget.count>0&&cached.frame.length<=budget.bytes&&now()-cached.at<coverTTL){
+      info.cover={age:Math.max(0,now()-cached.at),data:cached.frame.toString('base64')}
+      budget.count--;budget.bytes-=cached.frame.length
+    }
+    return info
   }
   function full(p){return p.input&&p.peer.policy.cua&&p.peer.policy.foreground}
   function bind(peer,id,req,expiresAt,input){

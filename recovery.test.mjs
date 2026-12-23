@@ -86,7 +86,7 @@ test('原生窗口：Flutter 子窗口只转交边角与最大化按钮，其他
 
 test('原生窗口：按屏幕保存逻辑尺寸，最小化不覆盖位置，DPI 与任务栏限制使用工作区',()=>{
   ordered(panel,'380*scale','420*scale','work.Right-w','work.Bottom-h','saved.monitor','Screen.FromPoint(Cursor.Position)',
-    'ScaleFor(Handle)','440:saved.width','500:saved.height','Bounds=Fit(','?Bounds:RestoreBounds','rect.Width/scale','File.WriteAllText(PositionFile',
+    'ScaleFor(Handle)','390:saved.width','520:saved.height','Bounds=Fit(','?Bounds:RestoreBounds','rect.Width/scale','File.WriteAllText(PositionFile',
     'WindowState==FormWindowState.Minimized)WindowState=wasMaximized?', 'WM_GETMINMAXINFO','info.maxPosition','info.minTrack',
     'WM_DPICHANGED','Screen.FromRectangle(next).WorkingArea','WM_DISPLAYCHANGE')
 })
