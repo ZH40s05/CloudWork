@@ -1,0 +1,33 @@
+// Run with node demo/build.mjs. Publish only dist/pages/index.html and .nojekyll.
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
+const root=new URL('../',import.meta.url)
+const read=name=>readFileSync(new URL(name,root),'utf8')
+const server=name=>read('server/'+name)
+function replace(text,start,end,value){
+  const i=text.indexOf(start),j=text.indexOf(end,i+start.length)
+  if(i<0||j<0||i!==text.lastIndexOf(start))throw Error('Review demo boundary: '+start)
+  return text.slice(0,i)+value+'\n'+text.slice(j)
+}
+let html=replace(server('index.html'),'const remote=','function node(',read('demo/model.js'))
+html=replace(html,`el('#logout').onclick`, '// Dialog content','')
+html=replace(html,'<div  id="account"','</div></div></aside>','')
+let preview=replace(server('preview-view.js'),'function previewIssue(','// The canvas uses',read('demo/screen.js'))
+preview=replace(preview,'function prepareCovers(', 'function drawCover(', 'function prepareCovers(){}')
+preview=preview.replace('单击画面输入 · Esc 退出接管','模拟接管 · 点击画面或输入示例文字 · Esc 退出').replace('输入文字后按回车发送','仅演示，请勿输入敏感信息')
+const css=['metrics.css','usb-view.css','preview-view.css'].map(server).join('\n')
+const js=[server('metrics.js'),server('usb-view.js'),preview].join('\n;\n')
+const policy="default-src 'none'; connect-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+html=html.replace('<title>',`<meta http-equiv="Content-Security-Policy" content="${policy}"><link rel="icon" href="data:,"><title>演示 · `)
+  .replace('/*%%VIEW_STYLES%%*/',()=>css+'\n'+read('demo/demo.css'))
+  .replace('/*%%VIEW_SCRIPTS%%*/',()=>js)
+  .replaceAll('%%VERSION%%',JSON.parse(read('package.json')).version+' · 模拟环境')
+  .replace('<main><header>',`<main><div class="demo-bar"><strong>交互演示</strong><span>虚拟设备 · 不连接真实主机</span><button id="demo-reset">重置演示</button><a href="https://github.com/ZH40s05/CloudWork" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div><header>`)
+  .replace('接受临时协助请求','模拟协助 · 输入 123456').replace("autocomplete:'one-time-code',placeholder:'000000'","autocomplete:'off',placeholder:'123456'")
+  .replace('请核对协助码。新版客户端允许通过 SSH 执行命令；桌面和 USB 由对方控制。本次连接不绑定设备，结束后不会撤销已执行的操作。','请勿输入真实协助码。此操作只会添加一台虚拟电脑。')
+  .replaceAll('localStorage','demoPreferences')
+  .replace('const root=document',`const demoPreferences={getItem:k=>sessionStorage.getItem('cw-demo:'+k),setItem:(k,v)=>sessionStorage.setItem('cw-demo:'+k,v)};const root=document`)
+if(/%%|fetch\s*\(|WebSocket|X-CloudWork|location\.hash|\/password|startViewer|EventSource/.test(html))throw Error('Unexpected network code or template marker')
+const out=new URL('dist/pages/',root)
+mkdirSync(out,{recursive:true})
+writeFileSync(new URL('index.html',out),html)
+writeFileSync(new URL('.nojekyll',out),'')

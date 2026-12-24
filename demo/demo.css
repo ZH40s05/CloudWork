@@ -1,0 +1,6 @@
+.demo-bar{display:flex;align-items:center;gap:14px;background:#17376c;color:#e4eeff;padding:6px 28px;font-size:12px;position:sticky;top:0;z-index:4;height:40px}
+.demo-bar strong{color:white}.demo-bar button,.demo-bar a{color:white;font-size:12px;white-space:nowrap}
+.demo-bar button{margin-left:auto;padding:2px 9px;background:transparent;border-color:#ffffff60}.demo-bar button:hover{background:#ffffff20}
+main header{top:40px}.demo-bar a{text-decoration:none}.demo-bar a:hover{text-decoration:underline}
+dialog h2:before{content:'演示 · ';color:var(--blue)}
+@media(max-width:620px){.demo-bar{padding-inline:13px;gap:10px}.demo-bar span{display:none}.demo-bar strong:after{content:' · 虚拟设备'}}

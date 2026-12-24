@@ -2,9 +2,11 @@
 
 自托管的多电脑管理工具。通过网页查看 Windows 电脑的负载、观看桌面或远程协助；让 AI 客户端通过 MCP 选定电脑，执行 PowerShell 命令、运行项目任务或操作窗口。
 
-[下载正式版](https://github.com/ZH40s05/CloudWork/releases/latest) · [服务端部署](deploy/START.md) · [使用指南](docs/guide.md) · [开发与构建](docs/development.md) · [预览 SDK](packages/preview-sdk/README.md)
+**[在线体验管理面板 ↗](https://zh40s05.github.io/CloudWork/)** · [下载正式版](https://github.com/ZH40s05/CloudWork/releases/latest) · [服务端部署](deploy/START.md) · [使用指南](docs/guide.md) · [开发与构建](docs/development.md) · [预览 SDK](packages/preview-sdk/README.md)
 
-![设备总览：查看在线状态、资源占用、网络速率和权限](docs/screenshots/fleet.png)
+无需安装或登录。试试拖动设备卡片、查看性能曲线，或打开 Studio-01 的「观看与控制」。演示只使用浏览器中的虚拟设备，可随时重置。
+
+[![设备总览：查看在线状态、资源占用、网络速率和权限](docs/screenshots/fleet.png)](https://zh40s05.github.io/CloudWork/)
 
 ## 快速开始
 
