@@ -65,12 +65,13 @@ function Get-LabPackage([string]$path, [string]$digest) {
     Assert-LocalPath $path
     $file = Get-Item -LiteralPath $path
     if ($file.PSIsContainer) { throw 'Not a package file' }
-    if ($file.Name -notmatch '^CloudWork-Client-(\d+\.\d+\.\d+)-win-x64\.exe$') { throw 'Invalid installer name' }
+    if ($file.Name -notmatch '^CloudWork-Client-(\d+\.\d+\.\d+)(-[a-z0-9][a-z0-9-]{0,39})?-win-x64\.exe$') { throw 'Invalid installer name' }
     $version = [version]$Matches[1]
+    $display = $Matches[1] + $Matches[2]
     if ($version -lt [version]'0.3.5' -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $digest) {
         throw 'Old or unexpected package'
     }
-    return @{Path=$file.FullName; Version=$version; Hash=$digest}
+    return @{Path=$file.FullName; Version=$version; Display=$display; Hash=$digest}
 }
 
 function Invoke-Silent($path, $digest) {
@@ -89,7 +90,7 @@ function Install-PackageUnderTest($package) {
     }
     $manifest = Get-Content -LiteralPath "$app\package.json" -Raw | ConvertFrom-Json
     $registration = Get-ItemProperty $entry
-    if ($registration.DisplayVersion -ne $package.Version.ToString() -or $manifest.version -ne $registration.DisplayVersion -or
+    if ($registration.DisplayVersion -ne $package.Display -or $manifest.version -ne $package.Version.ToString() -or
         $registration.UninstallString -ne ('"' + $app + '\Uninstall.exe"') -or !(Test-Path -LiteralPath $shortcut -PathType Leaf)) {
         throw 'Invalid registration, installed version or shortcut'
     }

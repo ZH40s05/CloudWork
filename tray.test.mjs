@@ -75,8 +75,60 @@ test('主面板：短地址补全、安全协议和显式端口',()=>{
   assert.equal(serverAddress('work.lan:443'),'wss://work.lan/device')
   assert.equal(serverAddress('wss://work.lan/device'),'wss://work.lan/device')
   assert.equal(serverAddress('ws://127.0.0.1:8181/device'),'ws://127.0.0.1:8181/device')
-  for(const text of ['','ws://work.lan','http://example.org','a@server','work.lan/admin','host?token=x','host:99999'])
-    assert.throws(()=>serverAddress(text))
+  assert.equal(serverAddress('[::1]:443'),'wss://[::1]/device')
+  assert.equal(serverAddress('工作室.local'),'wss://'+new URL('wss://工作室.local').hostname+':7576/device')
+  for(const text of ['','ws://work.lan','http://example.org','a@server','work.lan/admin','host?token=x','host:99999',
+    'host:','host:0','work/../device','wss:///server','wss://server//device','-bad.local','a..b','%73erver',
+    'ws://127.1','127.0.0.01','0x7f000001','2130706433','bad_host','name\u0001','w\u200bork','host?','host#','a'.repeat(64)+'.com'])
+    assert.throws(()=>serverAddress(text),text)
+})
+
+test('配对拒绝只能在新授权时重试，旧令牌、身份错误、断开均不提示输入密码',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'cw-denied-'))
+  t.after(()=>{assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})})
+  const events=[],url='wss://new:7576/device'
+  let code='PAIR_FAILED'
+  const ctl=controller(root,m=>events.push(m),{start:async({ui})=>{
+    if(code==='PAIR_FAILED')ui.failed('接入被拒绝')
+    ui.closed(false,code);return {terminate(){}}
+  }})
+  t.after(()=>ctl.command({action:'quit'}))
+  const bind=async args=>{await ctl.command({action:'connect',url,password:'wrong',...args})
+    assert.equal(events.at(-2).state,'offline');assert.equal(events.at(-1).type,'error');return events.at(-1)}
+  assert.equal((await bind()).retryUrl,url)
+  assert.ok(!('retryUrl' in await bind({temporary:true})))
+  for(code of ['ECONNRESET','CW_IDENTITY_CHANGED','CERT_HAS_EXPIRED','CW_INCOMPATIBLE'])
+    assert.ok(!('retryUrl' in await bind()))
+  code='PAIR_FAILED'
+  mkdirSync(join(root,'device'));writeFileSync(join(root,'device/device.json'),JSON.stringify({url,token:'prior'}))
+  assert.ok(!('retryUrl' in await bind()))
+  code='UNABLE_TO_VERIFY_LEAF_SIGNATURE'
+  await ctl.command({action:'reconnect'})
+  assert.equal(events.at(-2).state,'offline');assert.match(events.at(-1).text,/证书/)
+  assert.ok(!('retryUrl' in events.at(-1)))
+  assert.ok(!JSON.stringify(events).includes('wrong'))
+})
+
+test('重连后旧通道的失败、改名和迟到事件不再改变当前会话',{timeout:3000},async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'cw-stale-'))
+  t.after(()=>{assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})})
+  const events=[],attempts=[],url='wss://studio:7576/device'
+  mkdirSync(join(root,'device'));writeFileSync(join(root,'device/device.json'),JSON.stringify({url,token:'prior'}))
+  const first=Promise.withResolvers(),second=Promise.withResolvers()
+  const ctl=controller(root,m=>events.push(m),{retryMs:1,start:async({ui})=>{
+    attempts.push(ui)
+    if(attempts.length===1){ui.closed(false,'ECONNRESET');return first.promise}
+    ui.paired(url,'当前');second.resolve();return {terminate(){}}
+  }})
+  t.after(()=>ctl.command({action:'quit'}))
+  const pending=ctl.command({action:'reconnect'})
+  await second.promise
+  attempts[0].failed('拒绝');attempts[0].renamed('过期');attempts[0].closed(false,'PAIR_FAILED')
+  first.reject(Error('旧连接晚到的启动失败'));await pending
+  ctl.status()
+  assert.equal(events.at(-1).serverName,'当前');assert.equal(events.at(-1).state,'online')
+  assert.equal(events.filter(m=>m.type==='error'||m.state==='retrying').length,1)
+  assert.ok(!attempts[0].current()&&attempts[1].current())
 })
 
 test('主面板：发现失败后仍能手动连接，并说明证书错误',async t=>{
@@ -205,6 +257,46 @@ test('设备长期身份：原位迁移、切服返回、拒绝冒用和同名�
   await once(fake,'message');fake.send(JSON.stringify({proof:'A'.repeat(86)}));await once(fake,'close')
   assert.equal(await joinServer(device,a),paired)
   assert.notEqual(await joinServer(join(root,'other'),a),paired)
+})
+
+test('同一身份快速重配：等旧连接退出，不挤占在线设备或越过撤销',{timeout:10000},async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'cw-rejoin-'))
+  const h=hub(join(root,'hub')),dir=join(root,'device')
+  t.after(()=>{
+    for(const peer of h.ws.clients)peer.terminate()
+    h.ws.close();h.edge.close();h.web.close()
+    assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})
+  })
+  for(const s of [h.web,h.edge]){s.listen(0,'127.0.0.1');await once(s,'listening')}
+  const manual='ws://127.0.0.1:'+h.edge.address().port+'/device'
+  const api=async(path,data={})=>{
+    const res=await fetch('http://127.0.0.1:'+h.web.address().port+'/'+path,{method:'POST',
+      headers:{'X-CloudWork':h.admin},body:JSON.stringify(data)})
+    assert.equal(res.status,200);return res.json()
+  }
+  const {password}=await api('keys',{action:'create',name:'重连',maxUses:3})
+  const uses=async()=>(await api('keys'))[0].uses
+  const forget=()=>controller(root,()=>{}).command({action:'forget'})
+  async function enter(onProof){
+    let server
+    h.ws.once('connection',ws=>{
+      server=ws
+      ws.on('message',bytes=>{if(JSON.parse(bytes).proof)onProof?.()})
+    })
+    const client=await startDevice({dir,manual,password,ui:{closed(){},paired(){},isActive:()=>true}})
+    const [hello]=await once(client,'message');assert.ok(JSON.parse(hello).challenge)
+    const [raw]=await once(client,'message'),{paired,pairError}=JSON.parse(raw)
+    return {server,paired,pairError}
+  }
+  const first=await enter();assert.ok(first.paired);await forget()
+  assert.ok((await enter()).pairError);assert.equal(first.server.readyState,WebSocket.OPEN)
+  assert.equal(await uses(),1)
+  // The old TCP close can arrive just after the next signed proof.
+  const second=await enter(()=>first.server.terminate())
+  assert.equal(second.paired,first.paired);assert.equal(await uses(),2);await forget()
+  let revoke
+  const last=await enter(()=>{revoke=api('revoke',{id:first.paired})})
+  await revoke;assert.ok(last.pairError);assert.deepEqual(await api('list'),[]);assert.equal(await uses(),2)
 })
 
 test('托盘：默认离线、连接即执行、暂停和恢复、断开和重连',{timeout:12000},async t=>{

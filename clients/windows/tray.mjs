@@ -6,7 +6,8 @@ import {copyFileSync} from 'node:fs'
 import {createInterface} from 'node:readline'
 import {join} from 'node:path'
 import {existsSync, readFileSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
-import {startDevice} from '../../packages/client-core/device.mjs'
+import {deviceAddress,inspectServer} from '../../packages/client-core/server-trust.mjs'
+import {startDevice,deviceEndpoint} from '../../packages/client-core/device.mjs'
 import {maintainUsb,prepareReceiver} from './usb-maintenance.mjs'
 import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
 import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
@@ -88,22 +89,23 @@ export function activityTracker(send,{paintMs=250,reader}={}){
 
 // Short addresses are a convenience only. Never turn a remote endpoint into plain WS.
 export function serverAddress(value){
-  const text=value?.trim()
+  const text=typeof value==='string'?value.trim():''
   if(!text)throw Error('请先选择服务器，或输入主机名或 IP 地址。')
-  try{
-    const url=new URL(text.includes('://')?text:'wss://'+text)
-    if(url.username||url.password||url.search||url.hash||!['/','/device'].includes(url.pathname))throw Error()
-    if(url.protocol!=='wss:'&&!(url.protocol==='ws:'&&url.hostname==='127.0.0.1'))throw Error()
-    if(!text.includes('://')&&!url.port&&!/:443(?:\/|$)/.test(text))url.port='7576'
-    url.pathname='/device'
-    return url.href
-  }catch{throw Error('地址格式不正确。可输入主机名、IP 或完整的 wss:// 地址。')}
+  try{return deviceAddress(text,true).href}
+  catch{throw Error('地址格式不正确。可输入主机名、IP 或完整的 wss:// 地址。')}
 }
 
+const certificateError=code=>/CERT|TLS|SSL|ISSUER|SELF_SIGNED|UNABLE_TO_VERIFY_LEAF_SIGNATURE|INVALID_CA|INVALID_PURPOSE|KEY_TOO_SMALL/.test(code||'')
+const badBinding='无法读取本机配对记录，请检查文件权限或从备份恢复。'
 function connectionHint(code,bound){
+  if(code==='CW_BINDING')return badBinding
   if(['ENOTFOUND','EAI_AGAIN'].includes(code))return '找不到主机。请检查名称，或改用 IP 地址。'
   if(['ECONNREFUSED','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH'].includes(code))return '无法访问服务器。请检查网络、端口和服务状态。'
-  if(/CERT|TLS|SSL|ISSUER|SELF_SIGNED/.test(code||''))return '无法验证证书。请核对服务器名称和受信任证书。'
+  if(code==='CW_IDENTITY_CHANGED')return '服务器身份已改变。连接已停止，请从可信管理端核对。'
+  if(code==='CW_INCOMPATIBLE'||code==='EPROTO')return '未识别到 CloudWork 设备服务，请检查端口或升级服务器。'
+  if(code==='CW_CERT_UNTRUSTED')return '服务器证书尚未核实，请重新检查地址并核对身份。'
+  if(code==='CERT_HAS_EXPIRED'||code==='CERT_NOT_YET_VALID')return '证书已过期或尚未生效，请检查系统时间并联系管理员。'
+  if(certificateError(code))return '无法验证证书。请核对服务器名称和受信任证书。'
   return bound?'未能连接已配对的服务器。请检查服务和设备授权。':'未能连接。请核对服务器地址和设备服务状态。'
 }
 
@@ -166,6 +168,13 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   const activity=activityTracker(send,{reader})
   let session, closing=false, maintaining=false, installing=false, download, generation=0
   let pauses=0,desktopChanges=0
+  const usbBusy=new Set()
+  const occupied=()=>maintaining||changing||usbBusy.size>0||session?.preview?.viewers>0
+  function trackLeases(socketKey,active){
+    if(usbBusy.has(socketKey)===active)return
+    if(active)usbBusy.add(socketKey);else usbBusy.delete(socketKey)
+    status()
+  }
   const settings=join(root,'update-settings.json')
   let silentUpdate=false
   try{silentUpdate=JSON.parse(readFileSync(settings,'utf8')).silentUpdate===true}catch{}
@@ -186,7 +195,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       const bytes=await downloadInstaller(release)
       let notified=false
       while(allowed()){
-        if(!maintaining&&(!session||!session.temporary&&session.state==='online')&&(idle??activity.idle)(job.manual?0:60000)){
+        if(!occupied()&&(!session||!session.temporary&&session.state==='online')&&(idle??activity.idle)(job.manual?0:60000)){
           installing=true
           await install(root,bytes)
           return true
@@ -231,10 +240,20 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     }catch{status();throw Error('无法保存权限，仍使用原设置')}
     prefs=next;manualOnly=manual
   }
-  const saved=()=>{
+  let bindingWarning=false
+  const binding=()=>{
     const file=join(root,'device','device.json')
-    return existsSync(file)?JSON.parse(readFileSync(file,'utf8')).url:''
+    try{
+      const active=JSON.parse(readFileSync(file,'utf8'))
+      if(serverAddress(active.url)!==active.url)throw Error()
+      return active
+    }catch(e){
+      if(e.code==='ENOENT')return null
+      // Never forward parser diagnostics: they can include credential fragments.
+      throw Object.assign(Error(badBinding),{code:'CW_BINDING'})
+    }
   }
+  const saved=()=>binding()?.url||''
   // Keep display metadata separate from the credential file.
   const labelFile=join(root,'server-label.json')
   let label={}
@@ -249,18 +268,94 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }
   // History is a short list of previous destinations, never credentials.
   const historyFile=join(root,'server-history.json')
-  let history=[]
+  const fullList='服务器列表已满，请先移除不再使用的地址。'
+  const busyCheck='正在检查其他服务器，请稍后再试。'
+  const badHistory='无法读取服务器列表，请检查本机配置和文件权限。'
+  let history=[],unreadable=false
   try{
     const rows=JSON.parse(readFileSync(historyFile,'utf8'))
-    history=rows.filter(r=>{try{return typeof r.name==='string'&&serverAddress(r.url)===r.url}catch{return false}}).slice(0,12)
-  }catch{}
-  function updateHistory(url,remember=false){
-    const rows=history.filter(r=>r.url!==url)
-    if(remember&&url)rows.unshift({url,name:label.url===url?label.name||'':''})
+    history=rows.filter(r=>{try{return typeof r.name==='string'&&serverAddress(r.url)===r.url}catch{return false}}).slice(0,64)
+  }catch(e){unreadable=e.code!=='ENOENT'}
+  function updateHistory(url,remember=false,name,serverPin){
+    if(unreadable)throw Error(badHistory)
+    const previous=history.find(r=>r.url===url)
+    // The active binding has its own pin. A full list still has room to swap
+    // a saved destination for the former binding without evicting other rows.
+    const active=saved()
+    const rows=history.filter(r=>r.url!==url&&r.url!==active)
+    if(remember&&url)rows.unshift({url,name:name??(label.url===url?label.name||'':previous?.name||''),
+      serverPin:serverPin??previous?.serverPin})
     if(!remember&&rows.length===history.length)return
-    const next=rows.slice(0,12)
-    writeFileSync(historyFile+'.tmp',JSON.stringify(next),{mode:0o600})
-    renameSync(historyFile+'.tmp',historyFile);history=next
+    if(rows.length>64)throw Error(fullList)
+    mkdirSync(root,{recursive:true,mode:0o700})
+    writeFileSync(historyFile+'.tmp',JSON.stringify(rows),{mode:0o600,flush:true})
+    renameSync(historyFile+'.tmp',historyFile);history=rows
+  }
+  // Only opaque, short-lived tickets cross the UI bridge. Never accept a key from the UI.
+  const tickets=new Map(),pendingChecks=new Set()
+  const pinFor=url=>{
+    const active=binding()
+    if(active?.url===url)return active.serverPin
+    if(unreadable)throw Error(badHistory)
+    return history.find(r=>r.url===url)?.serverPin
+  }
+  function invalidate(url){
+    for(const check of pendingChecks)if(check.url===url)check.stale=true
+    for(const [ticket,item] of tickets)if(item.url===url)tickets.delete(ticket)
+  }
+  function inspectOnce(url,fresh=false){
+    const pin=pinFor(url)
+    // A trust confirmation must observe a new handshake, not a concurrent row probe.
+    if(!fresh)for(const check of pendingChecks)if(!check.stale&&check.url===url&&check.pin===pin)return check
+    if(pendingChecks.size>=32)throw Error(busyCheck)
+    const target=deviceEndpoint(new URL(url),join(root,'device','server.pem'))
+    const check={url,pin,task:inspectServer(target,pin)}
+    pendingChecks.add(check)
+    return check
+  }
+  async function serverCommand({action,url:input,requestId,ticket}){
+    let url=''
+    function reply(result,type='probeResult'){
+      if(closing)return
+      const {name='',state,code,text}=result
+      let next
+      if(type==='probeResult'&&['ready','untrusted','offline'].includes(state)){
+        if(tickets.size>=128)tickets.delete(tickets.keys().next().value)
+        next=randomUUID();tickets.set(next,{url,state,name,text,hash:result.hash,expires:now()+120000})
+      }
+      send({type,url,requestId,state,name,code,text,ticket:next})
+    }
+    try{url=serverAddress(input)}catch{return reply({state:'invalid',text:'请输入有效的服务器名称或 IP 地址。'})}
+    const stale={state:'invalid',text:'验证已失效，请重新检查服务器。'}
+    let check
+    try{
+      if(action==='probe'){
+        check=inspectOnce(url)
+        const info=await check.task
+        if(check.stale)return reply(stale)
+        if(info.state==='untrusted'&&saved()===url)return reply({state:'changed',text:'已绑定服务器的证书不再可信，已阻止连接。请核实后移除并重新添加。'})
+        return reply(info)
+      }
+      const item=tickets.get(ticket)
+      tickets.delete(ticket)
+      if(!item||item.url!==url||now()>=item.expires)return reply(stale)
+      if(action==='trustServer'){
+        if(item.state!=='untrusted'||session?.address===url||saved()===url||pinFor(url)!==undefined)return reply(stale)
+        check=inspectOnce(url,true)
+        const fresh=await check.task
+        if(closing||check.stale||now()>=item.expires||session?.address===url||saved()===url||pinFor(url)!==undefined)return reply(stale)
+        if(fresh.state==='offline'||fresh.state==='expired'||fresh.state==='incompatible')return reply(fresh)
+        if(!item.hash||fresh.hash!==item.hash)return reply({state:'changed',text:'核对期间服务器身份已改变，未保存信任。'})
+        updateHistory(url,true,fresh.name,item.hash);invalidate(url)
+        status();return reply({state:'ready',name:fresh.name,text:'身份已核实',hash:item.hash})
+      }
+      if(!['ready','offline'].includes(item.state))return reply(stale)
+      if(url!==saved()){updateHistory(url,true,item.name||undefined);invalidate(url)}
+      status();reply({...item,name:history.find(r=>r.url===url)?.name??item.name},'serverSaved')
+    }catch(e){
+      const text=[fullList,busyCheck,badHistory].includes(e.message)?e.message:'无法完成检查或保存，请检查本机配置和文件权限。'
+      return reply({state:'invalid',text})
+    }finally{pendingChecks.delete(check)}
   }
   function previewReady(s){
     const p=s?.policy??prefs
@@ -268,28 +363,37 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       s.address.startsWith('wss://')&&(!s.temporary||s.expiresAt>now()))
   }
   const status=()=>{
-    const temporary=session?.temporary===true,url=temporary?session.address:saved()
+    const temporary=session?.temporary===true
+    let url='',damaged=false
+    try{url=temporary?session.address:saved()}catch{damaged=true}
     const p=session?.policy??prefs
-    send({type:'status',version:clientVersion,silentUpdate,state:session?.state||'offline',host:url,temporary,
+    send({type:'status',version:clientVersion,silentUpdate,upgradeBusy:occupied(),state:session?.state||'offline',host:url,temporary,
       preview:previewReady(session)?{...session.preview}:undefined,
+      cleanupNotice:session?.cleanupIssues>0,
       policyV:2,mode:modeOf(p),usbExportReady:session?.usbExportReady??null,usbReady:session?.usbReady??null,
-      history:temporary?[]:history.filter(r=>r.url!==url),serverName:temporary?session.name||'':url&&label.url===url?label.name||'':'',
+      history:temporary?[]:history.filter(r=>r.url!==url).map(({name,url})=>({name,url})),serverName:temporary?session.name||'':url&&label.url===url?label.name||'':'',
+      usbCleanupIssues:session?.cleanupIssues??0,
       bound:!temporary&&!!url,...p,pauseRequested:session?.paused===true,
       pin:session?.state==='waiting'?session.pin:undefined,expiresAt:session?.expiresAt||0})
+    if(damaged&&!bindingWarning)send({type:'error',text:badBinding})
+    bindingWarning=damaged
   }
   function disconnect(){
     activity.reset()
-    const old=session;session=null;clearTimeout(old?.timer);old?.socket?.terminate();status()
+    const old=session;session=null;clearTimeout(old?.timer)
+    if(!old?.temporary||!old.socket?.endAssistance?.())old?.socket?.terminate()
+    status()
   }
-  async function connect({url,restore=false,paused=false,password,temporary=false,mode='full',usb=false,usbReceive=false}){
+  async function connect({url,replaceUrl,restore=false,paused=false,password,temporary=false,mode='full',usb=false,usbReceive=false}){
     if(maintaining||installing)throw Error('组件维护期间不能连接')
     if(session) throw Error('请先断开当前设备')
     const manual=serverAddress(url)
-    if(!temporary&&saved()&&saved()!==manual)throw Error('请先解除旧配对，再更换服务器。')
-    if(!temporary&&manualOnly){
-      if(restore)return status()
-      savePrefs(prefs,false)
-    }
+    if(replaceUrl!==undefined&&(!replaceUrl||temporary||restore||replaceUrl!==saved()||manual===replaceUrl||!password))throw Error('配对状态已改变')
+    if(!replaceUrl&&!temporary&&saved()&&saved()!==manual)throw Error('请先解除旧配对，再更换服务器。')
+    if(!temporary&&manualOnly&&restore)return status()
+    if(replaceUrl&&history.length>=64&&!history.some(r=>r.url===replaceUrl||r.url===manual))throw Error(fullList)
+    const enrolling=!temporary&&!restore&&(!!replaceUrl||!saved())
+    const oldPin=replaceUrl?pinFor(replaceUrl):undefined
     const s={state:'connecting',address:manual,paused,temporary}
     if(temporary)s.policy={...defaults,...desktop(mode),usb:usb===true,usbReceive:usbReceive===true}
     session=s
@@ -300,18 +404,21 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       if(session!==s)return
       s.preview=null
       activity.reset()
-      if(temporary||!restore||s.error){
+      const terminal=['PAIR_FAILED','CW_IDENTITY_CHANGED','CW_INCOMPATIBLE','CW_BINDING','EPROTO'].includes(code)||certificateError(code)
+      if(temporary||!restore||s.error||terminal){
+        const retry=enrolling&&!restore&&!_paired&&code==='PAIR_FAILED'&&!!s.error
         disconnect()
-        send({type:'error',text:s.error||(temporary&&(_paired||s.pin)?'临时协助已结束或过期。':connectionHint(code,!temporary&&!!saved()))});return
+        const text=s.error||(temporary&&(_paired||s.pin)?'临时协助已结束或过期。':connectionHint(code,!temporary&&(!enrolling||restore)))
+        send({type:'error',text,...(retry?{retryUrl:manual}:{})});return
       }
       s.usbExportReady=s.usbReady=null
       s.state='retrying';status()
       s.timer=setTimeout(attempt,delay);delay=Math.min(30000,delay*2)
     }
-    const ui={
-      current:()=>session===s,policy,paused:()=>s.paused,
+    const handlers=current=>({
+      current,policy,paused:()=>s.paused,
       restrict(limit){
-        if(temporary||session!==s)return
+        if(temporary||!current())return
         const next={...prefs}
         for(const key of Object.keys(defaults))if(limit[key]===false)next[key]=false
         if(limit.usb===false)next.usbReceive=false
@@ -320,43 +427,58 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       },
       usbStatus(descriptor){
         if(session!==s)return
+        const cleanupIssues=Number.isSafeInteger(descriptor.cleanupIssues)?descriptor.cleanupIssues:0
+        if(cleanupIssues!==s.cleanupIssues){s.cleanupIssues=cleanupIssues;status()}
         const exportReady=policy().usb?!!descriptor.canExport:null
         const receiveReady=policy().usbReceive?!!descriptor.canImport:null
         if(exportReady===s.usbExportReady&&receiveReady===s.usbReady)return
         s.usbExportReady=exportReady;s.usbReady=receiveReady
         if(!changing)status()
       },
-      failed(text){s.error=text.slice(0,256)},
-      waiting(pin,expiresAt){if(session===s){Object.assign(s,{state:'waiting',pin,expiresAt});status()}},
-      renamed(name){if(session===s){if(temporary)s.name=name;else cacheLabel(s.address,name);status()}},
+      failed(text){if(current())s.error=text.slice(0,256)||'服务器拒绝了接入。'},
+      waiting(pin,expiresAt){if(current()){Object.assign(s,{state:'waiting',pin,expiresAt});status()}},
+      renamed(name){if(current()){if(temporary)s.name=name;else cacheLabel(s.address,name);status()}},
       paired(address,name='',expiresAt=0){
-        if(session!==s)return
+        if(!current())return
         if(temporary){delete s.pin;s.expiresAt=expiresAt;s.name=name}
-        else {cacheLabel(address,name);restore=true}
+        else {
+          if(!restore)invalidate(address)
+          if(manualOnly)try{savePrefs(prefs,false)}catch(e){send({type:'error',text:e.message})}
+          if(replaceUrl){
+            invalidate(replaceUrl)
+            try{updateHistory(replaceUrl,true,undefined,oldPin)}catch{send({type:'error',text:'已切换，但旧地址未能保存。'})}
+            replaceUrl=undefined
+            try{rmSync(join(root,'ssh-server.json'),{force:true})}catch{}
+          }
+          cacheLabel(address,name);restore=true
+        }
         delay=retryMs
         s.address=address;s.state=s.paused?'paused':'online';status()
       },
-      closed:lost,begin:activity.begin,
+      ended(){if(current())disconnect()},
+      closed(...args){if(current())lost(...args)},begin:activity.begin,
       setPermission(key,value){
-        if(session!==s||s.socket?.readyState!==1)throw Error('连接已结束')
+        if(!current()||s.socket?.readyState!==1)throw Error('连接已结束')
         return changePermission(key,value,true)
       },
       foregroundAllowed(){const p=policy();return p.master && p.cua && p.foreground},
       revision(lane){return lane==='cua'?pauses+desktopChanges:pauses},
       isActive(lane){
         const p=policy()
-        if(installing||session!==s||s.state!=='online'||!p.master)return false
+        if(installing||!current()||s.state!=='online'||!p.master)return false
         if(temporary&&lane==='tasks')return false
         if(lane==='usb')return p.usb||p.usbReceive
         return lane===undefined||lane==='tasks'||p[lane]===true
       }
-    }
+    })
     async function attempt(){
       if(session!==s)return
+      let options
       // The endpoint reads the privileged helper's pipe from the environment when it starts.
       if(win32&&process.env.CW_USB_HELPER===undefined)process.env.CW_USB_HELPER=USB_HELPER_PIPE
       try{
         const p=policy()
+        const key={}
         const preview=s.preview={supported:false,viewers:0}
         const current=()=>session===s&&s.preview===preview
         const previewAllowed=()=>current()&&previewReady(s)
@@ -366,12 +488,15 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
           preview.viewers=!error&&previewAllowed()&&Number.isSafeInteger(viewers)&&viewers>0?Math.min(viewers,9999):0
           status()
         }
-        const options={dir:join(root,'device'),manual,restore,temporary,password:!temporary&&!restore&&!saved()?password:undefined,
-          cua:p.cua,usbEnabled:p.usb,usbReceiveEnabled:p.usbReceive,ui:{...ui,previewAllowed,previewStatus}}
+        options={dir:join(root,'device'),manual,restore,temporary,replaceUrl,serverPin:pinFor(manual),
+          checkService:!restore&&history.some(r=>r.url===manual),
+          password:enrolling&&!restore?password:undefined,
+          cua:p.cua,usbEnabled:p.usb,usbReceiveEnabled:p.usbReceive,ui:{...handlers(current),previewAllowed,previewStatus,usbBusy:active=>trackLeases(key,active)}}
         password=undefined
-        s.socket=await start(options)
-        if(session!==s)s.socket.terminate()
-      }catch(e){lost(false,e.code)}
+        const socket=await start(options)
+        if(current())s.socket=socket
+        else socket.terminate()
+      }catch(e){if(!options||options.ui.current())lost(false,e.code)}
     }
     return attempt()
   }
@@ -394,7 +519,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       method=key==='usb'?'setUsb':'setUsbReceive'
     }else throw Error('无效的权限设置')
     const save=state=>{if(s?.temporary)s.policy=state;else savePrefs(state)}
-    changing=true
+    changing=true;send({type:'upgradeBusy',value:true})
     try{
       // Do not grant a desktop mode before the driver has started. Pause and disconnect
       // must keep working while it loads, without reporting an unconfirmed escalation.
@@ -455,15 +580,16 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         savePrefs({...prefs,master:true,ssh:true})
         session?.socket?.refreshUsb?.();session?.socket?.reportPolicy?.();status();break
       }
+      case 'probe':case 'trustServer':case 'saveServer':return serverCommand(m)
       case 'removeHistory':
-        if(typeof m.url!=='string'||m.url===saved())throw Error('请选择历史记录')
-        updateHistory(m.url);status();break
+        if(typeof m.url!=='string'||m.url===saved()||m.url===session?.address)throw Error('请选择历史记录')
+        invalidate(m.url);updateHistory(m.url);status();break
       case 'switch':
       case 'forget':{
         if(session?.temporary)throw Error('请先结束临时协助')
         const url=saved()
         if(!url || (m.url && m.url!==url))throw Error('配对状态已改变')
-        updateHistory(url,m.action==='switch')
+        invalidate(url);updateHistory(url,m.action==='switch',undefined,pinFor(url))
         if(session)disconnect()
         rmSync(join(root,'ssh-server.json'),{force:true})
         rmSync(join(root,'device','device.json'),{force:true})
@@ -481,7 +607,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         catch{send({type:'servers',urls:[],failed:true})}
         break
       }
-      case 'connect':return connect({url:m.url,password:typeof m.password==='string'?m.password:undefined,
+      case 'connect':return connect({url:m.url,replaceUrl:m.replaceUrl,password:typeof m.password==='string'?m.password:undefined,
         temporary:m.temporary===true,mode:m.mode,usb:m.usb,usbReceive:m.usbReceive})
       case 'reconnect':{
         const url=saved()
@@ -525,6 +651,22 @@ export function recoverTray(root,state,now,launch){
   }catch{return false}
 }
 
+// Dispatch in receive order, but never hold the pipe behind TLS, a driver startup
+// or a local UAC dialog. Session ownership and the permission lock live in controller.
+export async function servePanel(input,ctl,send){
+  const fail=e=>send({type:'error',text:e.message})
+  for await(const line of input){
+    try{
+      const msg=JSON.parse(line)
+      if(['update','discover','usbComponent','probe','trustServer','permissions','connect','reconnect'].includes(msg.action)){
+        void ctl.command(msg).catch(fail)
+        continue
+      }
+      await ctl.command(msg);if(msg.action==='quit')break
+    }catch(e){fail(e)}
+  }
+}
+
 if(import.meta.main){
   process.env.CW_DRIVER=join(import.meta.dirname,'..','..','driver','cua-driver.exe')
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
@@ -548,15 +690,5 @@ if(import.meta.main){
   const automatic=()=>void ctl.checkUpdates(true)
   setTimeout(automatic,12000).unref()
   setInterval(automatic,3600000).unref()
-  for await(const line of input){
-    try{
-      const msg=JSON.parse(line)
-      if(['update','discover','usbComponent'].includes(msg.action)){
-        void ctl.command(msg).catch(e=>send({type:'error',text:e.message}))
-        continue
-      }
-      await ctl.command(msg);if(msg.action==='quit')break
-    }
-    catch(e){send({type:'error',text:e.message})}
-  }
+  await servePanel(input,ctl,send)
 }

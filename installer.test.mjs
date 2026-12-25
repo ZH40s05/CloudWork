@@ -10,10 +10,39 @@ const script=fileURLToPath(new URL('./clients/windows/setup.nsi',import.meta.url
 const source=readFileSync(script,'utf8')
 const uninstall=source.slice(source.indexOf('Section "Uninstall"'))
 
-test('安装与卸载共用独占锁和随包预检，不调用 USB 助手或执行旧目录程序',()=>{
+test('会话 0 必须在获取本地锁和接触现有安装前退出',()=>{
+  const check=source.indexOf('ProcessIdToSessionId')
+  assert.ok(check>0&&check<source.indexOf('CreateMutexW'))
+  assert.match(source.slice(check,source.indexOf('CreateMutexW')),/StrCmp \$1 0 noninteractive session_ok[\s\S]+SetErrorLevel 3[\s\S]+Abort/)
+})
+
+test('证书和备份准备早于退出，目录切换失败只恢复原连接意愿',()=>{
+  const install=source.split('!insertmacro LockProgram install')[1].split('SectionEnd')[0]
+  const stop=install.indexOf('!insertmacro PrepareExisting')
+  for(const step of ['!insertmacro CheckExisting','CopyFileW','GetTempFileName','Delete "$0"']){
+    assert.ok(install.indexOf(step)>=0&&install.indexOf(step)<stop,step)
+  }
+  assert.ok(stop<install.indexOf('Rename "$INSTDIR"'))
+  const restore=install.split('  resume_old:')[1].split('  incomplete:')[0]
+  assert.match(restore,/StrCmp \$RestartTray 10 verify_old\s+StrCmp \$RestartTray 11 verify_old incomplete[\s\S]*!insertmacro CheckExisting[\s\S]*--verify-previous \$RestartTray[\s\S]*IfErrors incomplete[\s\S]*StrCmp \$0 0 0 incomplete[\s\S]*CloseHandle/)
+  assert.ok(restore.indexOf('CloseHandle')>=0&&restore.indexOf('CloseHandle')<restore.indexOf('Exec '))
+  assert.match(restore,/StrCmp \$RestartTray 11[\s\S]*--connect-cua[\s\S]*StrCmp \$RestartTray 10[\s\S]*--tray/)
+  assert.doesNotMatch(install,/CopyFiles/)
+})
+
+test('文件占用时 20/21 仅允许安装器尝试恢复，不发布目录、不复活卸载中的托盘',()=>{
+  const preflight=source.split('!macro PrepareExisting operation')[1].split('!macroend')[0]
+  assert.match(preflight,/!if "\$\{operation\}" == "install"[\s\S]+StrCmp \$RestartTray 20 stopped_busy\s+StrCmp \$RestartTray 21 stopped_busy busy[\s\S]+IntOp \$RestartTray \$RestartTray - 10\s+Goto resume_old\s+!else\s+Goto busy/)
+  assert.doesNotMatch(preflight,/Rename|--connect-cua|--tray/)
+  assert.match(uninstall,/!insertmacro PrepareExisting uninstall/)
+  assert.doesNotMatch(uninstall,/--verify-previous|resume_old|Exec /)
+})
+
+test('安装与卸载共用独占锁和随包预检，仅随包程序负责验证',()=>{
   assert.doesNotMatch(source,/nsExec|ExecShell|--(?:un)?install|usbip-setup|CloudWorkUsbHelper/i)
   assert.deepEqual(source.match(/^\s*ExecWait .+$/gm)?.map(s=>s.trim()),[
-    `ExecWait '"$PLUGINSDIR\\PrepareUpgrade.exe" --prepare-upgrade' $RestartTray`])
+    `ExecWait '"$PLUGINSDIR\\PrepareUpgrade.exe" --prepare-upgrade' $RestartTray`,
+    `ExecWait '"$PLUGINSDIR\\PrepareUpgrade.exe" --verify-previous $RestartTray' $0`])
   assert.ok(source.includes('File /r "${STAGE}/*"'))
   assert.ok(source.includes('Local\\CloudWork.Extract'))
   assert.ok(source.includes('Local\\CloudWork.Guard'))

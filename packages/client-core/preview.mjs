@@ -53,7 +53,7 @@ function validInput(line){
 }
 
 // A trusted online desktop is available on demand. Only a subscriber starts capture.
-export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false,launch=spawn,connect=(url,opts)=>new WebSocket(url,opts)}){
+export function createPreview({socket,endpoint,ca,transport,ui,trusted,cuaActive=()=>false,launch=spawn,connect=(url,opts)=>new WebSocket(url,opts)}){
   const url=new URL('/preview-source',endpoint)
   const inputTimes=[]
   let supported=false,allowed=false,current,loss,startTimes=[]
@@ -87,14 +87,28 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
     if(startTimes.length>=6)return fail()
     startTimes.push(now)
     stop()
-    const ws=connect(url,{ca,rejectUnauthorized:true,followRedirects:false,perMessageDeflate:false,handshakeTimeout:8000,maxPayload:1024})
+    const ws=connect(url,{ca,...transport,rejectUnauthorized:true,followRedirects:false,perMessageDeflate:false,handshakeTimeout:8000,maxPayload:1024})
     let child,ready=false,sending=false,needKey=true,previous,keyTimer,sendTimeout
     let lastKey=-Infinity,lastSlow=-Infinity,windowAt=-Infinity,frames=0,bytes=0
-    const stream=current={close,key,viewers}
+    // A one-shot source may only publish a single key frame. Never accept input
+    // while the sole consumer is a screenshot, even before the stop arrives.
+    let snapshotSent=false,snapshotLimit
+    function audience(n){
+      stream.viewers=n
+      clearTimeout(snapshotLimit)
+      if(n===0){
+        snapshotSent=false;needKey=true
+        snapshotLimit=setTimeout(failed,10000).unref()
+      }else if(snapshotSent){
+        snapshotSent=false;needKey=true;key()
+      }
+      if(ready)status(n)
+    }
+    const stream=current={close,key,viewers,audience}
     const live=()=>current===stream&&allowed&&active()
     let deadline=setTimeout(failed,10000).unref()
     function close(){
-      clearTimeout(deadline);clearTimeout(keyTimer);clearTimeout(sendTimeout)
+      clearTimeout(deadline);clearTimeout(keyTimer);clearTimeout(sendTimeout);clearTimeout(snapshotLimit)
       ws.terminate()
       if(!child)return
       child.stdout.destroy()
@@ -115,7 +129,7 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
       child.stdin.write(name+'\n')
     }
     function input(message){
-      if(Object.keys(message).length!==2||!validInput(message.line))return
+      if(!stream.viewers||Object.keys(message).length!==2||!validInput(message.line))return
       // UP often arrives in the same socket read as DOWN. A single pending pipe
       // write or an outgoing video frame is not evidence of a stale touch.
       const release=/^touch [23] /.test(message.line)
@@ -143,7 +157,7 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
       lastSlow=performance.now();command('slow')
     }
     function publish(frame,meta){
-      if(!live())return
+      if(!live()||snapshotSent)return
       const time=performance.now()
       if(time-windowAt>=1000){frames=bytes=0;windowAt=time}
       // Native target is 8 fps. Bound bursts separately from pipe framing.
@@ -155,6 +169,7 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
       if(sending||ws.bufferedAmount>65536){needKey=true;slow();key();return}
       if(needKey&&!meta.key){key();return}
       if(meta.key){clearTimeout(deadline);clearTimeout(keyTimer);keyTimer=null;needKey=false}
+      if(!stream.viewers)snapshotSent=true
       sending=true;sendTimeout=setTimeout(failed,5000).unref()
       const started=performance.now()
       ws.send(frame,{binary:true,compress:false},error=>{
@@ -184,7 +199,7 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
         }
         if(message.ready!==true)throw Error()
         ready=true;clearTimeout(deadline);deadline=setTimeout(failed,10000).unref()
-        status(stream.viewers)
+        audience(stream.viewers)
         if(!live())return
         child=launch(join(dirname(process.execPath),'CloudWorkPreview.exe'),[],
           {windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']})
@@ -211,8 +226,9 @@ export function createPreview({socket,endpoint,ca,ui,trusted,cuaActive=()=>false
       const {op,ticket,viewers}=message
       if(op==='stop'){stop();status();return}
       if(op==='key'){current?.key();return}
-      if(!Number.isInteger(viewers)||viewers<1||viewers>4)return fail()
-      if(op==='viewers'){if(current){current.viewers=viewers;status(viewers)}return}
+      const single=message.snapshot===true&&viewers===0
+      if(!single&&(!Number.isInteger(viewers)||viewers<1||viewers>4||message.snapshot!==undefined))return fail()
+      if(op==='viewers'){current?.audience(viewers);return}
       if(op!=='start'||typeof ticket!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(ticket))return fail()
       begin(ticket,viewers)
     }catch{fail()}

@@ -60,7 +60,7 @@ test('失败、超时、缺字段、错误文本和截断记录不会被误认�
 test('导入前重新核验主控，主控消失不发送 ready 或 attach',async t=>{
   const {manager,listen,responses,calls,sent,changes}=fixture(t)
   responses.push(empty,absent);await listen()
-  await manager.receive(request)
+  await manager.receive(request);await new Promise(resolve=>setTimeout(resolve,0))
   assert.deepEqual(calls,[['port'],['port']]);assert.deepEqual(changes,[true,false])
   assert.deepEqual(sent.map(s=>s.op),['error']);assert.match(sent[0].error,/主控/)
 })

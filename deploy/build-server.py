@@ -1,6 +1,7 @@
 """Build the Linux x64 server with its verified Node runtime."""
-import hashlib, json, shutil, subprocess, sys, tarfile, tempfile
+import hashlib, json, shutil, sys, tarfile, tempfile
 from pathlib import Path
+from runtime_deps import install_runtime
 from windows_usb import stage_usbip
 
 root = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)/'cloudwork-server'
     base.mkdir()
     for name in ['package.json','package-lock.json','server/hub.mjs','server/enrollment.mjs','server/permissions.mjs','server/usb.mjs','server/ssh.mjs','packages/protocol/ssh.mjs','packages/protocol/usb.mjs','packages/protocol/usb-endpoint.mjs','server/advertise.mjs','server/sessions.mjs','server/cua-0.59.3.json',
-                 'server/monitor.mjs','server/metrics.js','server/metrics.css','server/usb-view.js','server/usb-view.css',
+                 'server/identity.mjs','server/monitor.mjs','server/metrics.js','server/metrics.css','server/usb-view.js','server/usb-view.css',
                  'server/preview.mjs','server/preview-view.js','server/preview-view.css','packages/protocol/preview.mjs',
                  'packages/preview-sdk/preview.mjs','packages/preview-sdk/README.md',
                  'server/names.mjs','server/login.html','server/admin.mjs','server/index.html','packages/protocol/policy.mjs','packages/protocol/discovery.mjs','packages/update.mjs']:
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as temp:
         payload = base/'windows-usb'
         payload.mkdir()
         stage_usbip(root, payload)
-    subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-bin-links','--no-audit','--no-fund'],cwd=base,check=True)
+    install_runtime(base)
     (base/'package-lock.json').unlink()
     (base/'package.json').write_text(json.dumps(dict(name='cloudwork-server',version=version,type='module')))
     with tarfile.open(runtime) as bundle:

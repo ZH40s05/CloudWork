@@ -138,7 +138,7 @@ test('USB helper install stages only built-in assets without touching the host',
 test('USB helper keeps list/port commands, rejects obsolete setup and never preloads modules',{skip:!linux},async t=>{
   const {path,sys}=await startHelper(t,{vhci:false})
   assert.deepEqual(await ask(path,['list','--local']),{...empty,out:'- busid 1-2 (1234:5678)\n- busid 1-3 (1234:5678)\n'})
-  assert.deepEqual(JSON.parse((await ask(path,['cloudwork-status'])).out),{helper:true,builtin:true,modules:{vhci:false,usbipHost:true}})
+  assert.deepEqual(JSON.parse((await ask(path,['cloudwork-status'])).out),{helper:true,builtin:true,cleanupV:2,modules:{vhci:false,usbipHost:true}})
   assert.deepEqual(await ask(path,['port']),empty)
   assert.deepEqual(await ask(path,['detach','--port','0']),empty)
   assert.equal(existsSync(join(sys,'load-log')),false)
@@ -158,12 +158,21 @@ test('USB helper attaches using the remote descriptor, tracks the exact link, an
   tcp.listen(0,'127.0.0.1');await once(tcp,'listening')
   t.after(()=>{for(const socket of sockets)socket.destroy();return new Promise(resolve=>tcp.close(resolve))})
   const port=tcp.address().port,args=['--tcp-port',String(port),'attach','-r','127.0.0.1','-b','9-10']
+  const free=readFileSync(join(controller,'status'),'utf8')
   assert.deepEqual(await ask(path,args),{...empty,out:'1'})
   assert.equal(readFileSync(join(sys,'load-log'),'utf8'),'vhci-hcd\n')
   assert.match(readFileSync(join(controller,'attach'),'utf8'),/^1 \d+ 196615 5$/)
   assert.match((await ask(path,['port'])).out,new RegExp('Port 01:.*\n.*-> usbip://127.0.0.1:'+port+'/9-10'))
   assert.deepEqual(await ask(path,['detach','--port','0']),empty);assert.equal(readFileSync(join(controller,'detach'),'utf8'),'')
   assert.deepEqual(await ask(path,['detach','--port','1']),empty);assert.equal(readFileSync(join(controller,'detach'),'utf8'),'1')
+  // The simulated sysfs has no kernel to transition the detached slot back to free.
+  writeFileSync(join(controller,'status'),free)
+  const owner='123e4567-e89b-12d3-a456-426614174000'
+  assert.deepEqual(await ask(path,[...args,owner]),{...empty,out:'1'})
+  assert.notEqual((await ask(path,['detach','--port','1'])).code,0)
+  assert.notEqual((await ask(path,['release-import',owner,String(port),'9-11'])).code,0)
+  assert.match((await ask(path,['port'])).out,/9-10/)
+  for(let i=0;i<2;i++)assert.deepEqual(await ask(path,['release-import',owner,String(port),'9-10']),empty)
   showBusid='9-11';assert.notEqual((await ask(path,args)).code,0)
   assert.deepEqual(await ask(path,['port']),empty)
 })
@@ -240,7 +249,7 @@ test('Linux endpoints use built-in helper for discovery, list, status, and sourc
   assert.equal(bare.descriptor.enabled,false);assert.equal(bare.descriptor.canExport,false);assert.equal(bare.descriptor.canImport,false)
   assert.deepEqual(await bare.list(),[])
   await source.receive({op:'status',key:'status'})
-  assert.deepEqual(sourceMessages.at(-1),{op:'statusResult',key:'status',status:{helper:true,builtin:true,modules:{vhci:true,usbipHost:true}}})
+  assert.deepEqual(sourceMessages.at(-1),{op:'statusResult',key:'status',status:{helper:true,builtin:true,cleanupV:2,modules:{vhci:true,usbipHost:true}}})
   await source.receive({op:'setup',key:'setup'})
   assert.equal(sourceMessages.at(-1).op,'error')
   assert.deepEqual((await source.list()).map(x=>x.busid),['1-2','1-3'])
@@ -266,8 +275,13 @@ test('Linux export tolerates split JSON with coalesced binary and waits for help
     helperSocket=socket
     socket.once('data',data=>{
       command=JSON.parse(data)
+      if(command.argv[0]==='cloudwork-status')return socket.end(JSON.stringify({code:0,out:JSON.stringify({cleanupV:2})})+'\n')
+      if(command.argv[0]==='cleanup-result'){
+        assert.deepEqual(command.argv,['cleanup-result','1-2',leaseId])
+        return socket.end(JSON.stringify({code:0,out:JSON.stringify({busid:'1-2',leaseId,cleaned:true,state:'not_owned'})})+'\n')
+      }
       socket.write('{"co')
-      setTimeout(()=>socket.write(Buffer.concat([Buffer.from('de":0,"out":"","err":""}\n'),raw])),10)
+      setTimeout(()=>socket.write(Buffer.concat([Buffer.from('de":0,"out":"lease:'+leaseId+'","err":""}\n'),raw])),10)
     })
     socket.once('end',()=>setTimeout(()=>{closed=true;socket.end()},30))
   })
@@ -277,7 +291,7 @@ test('Linux export tolerates split JSON with coalesced binary and waits for help
   const manager=usbManager({enabled:true,helper:path,send:message=>{if(message.binary)bytes.resolve(unframe(message.binary));else sent.push(message.usb)}})
   const leaseId='123e4567-e89b-12d3-a456-426614174200'
   await manager.receive({op:'export',leaseId,busid:'1-2',bind:false,key:'source'})
-  assert.equal(sent[0].op,'ready');assert.deepEqual(command,{argv:['export','1-2','shared']})
+  assert.equal(sent[0].op,'ready');assert.deepEqual(command,{argv:['export','1-2','shared',leaseId]})
   assert.deepEqual((await bytes.promise).payload,raw)
   await manager.receive({op:'release',leaseId,key:'release'})
   assert.equal(sent.at(-1).op,'released');assert.equal(closed,true)

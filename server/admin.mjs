@@ -11,11 +11,12 @@ const digest=value=>createHash('sha256').update(value).digest('hex')
 const ttl=30*24*3600
 const cookieName='__Host-CloudWorkAdmin'
 
-export function adminSettings(env,tls,ports){
+export function adminSettings(env,tls,ports,automatic=false){
   const bind=env.CW_ADMIN_BIND
   if(!bind)return null
   const port=Number(env.CW_ADMIN_PORT??7577),dns=env.CW_ADMIN_DNS?.toLowerCase().replace(/\.$/,'')
-  if(!tailIP(bind)||!tls)throw Error('远程管理必须使用 Tailnet IPv4 和 TLS')
+  // An automatically issued device identity is never a browser trust anchor.
+  if(!tailIP(bind)||(!tls&&!(automatic&&env.CW_ADMIN_CERT)))throw Error('远程管理必须使用 Tailnet IPv4 和显式配置的 TLS 证书')
   if(!Number.isInteger(port)||port<1||port>65535||ports.includes(port))throw Error('管理 HTTPS 端口无效或冲突')
   const {CW_ADMIN_CERT:file,CW_ADMIN_KEY:key}=env
   if(Boolean(file)!==Boolean(key))throw Error('CW_ADMIN_CERT 和 CW_ADMIN_KEY 必须同时设置')

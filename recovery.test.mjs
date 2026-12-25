@@ -16,8 +16,12 @@ const guard=tray.slice(tray.indexOf('static int GuardUpdate('),tray.indexOf('Reg
 
 test('升级：暂停或待断开不接管；重连需在线回执和登录自启同时成立',()=>{
   ordered(tray,'void UpgradeExit()','paused || cancelRequested','if(mode=="online")','online.Set()','ExitThread();')
-  ordered(tray,'static int PrepareUpgrade()', 'p.SessionId!=session','p.MainModule.FileName,target',
-    'online.Reset();quit.Set()', 'p.WaitForExit(6000)', 'mode=10;', 'online.WaitOne(0) && String.Equals(run,', 'mode=11;', 'RuntimeFree()?mode:1')
+  ordered(tray,'online.Set()','accepted.Set()','ExitThread();','static bool ReconnectEnabled(','String.Equals(run,',
+    'static int PrepareUpgrade(bool installer)', 'p.SessionId!=session','p.MainModule.FileName,target',
+    'original=Fingerprint(target)','CloudWorkProbe.exe','FileShare.None','accepted.Reset();online.Reset();quit.Set()',
+    'p.WaitForExit(6000)','bool wasOnline=online.WaitOne(0)','if(!wasOnline && !accepted.WaitOne(0))continue',
+    'mode=wasOnline && ReconnectEnabled(target)?11:10;','if(mode!=0 && installer)','writer.WriteLine(original)',
+    'if(RuntimeFree())return mode;','return mode==10 || mode==11?mode+10:1;')
   assert.doesNotMatch(tray,/\b(?:p|worker|child)\.Kill\(/)
   ordered(tray,'static bool RuntimeFree()', 'CloudWorkProbe.exe','CloudWorkCapture.exe','cua-driver-uia.exe','FileShare.None')
 })
@@ -25,7 +29,7 @@ test('升级：暂停或待断开不接管；重连需在线回执和登录自�
 test('升级：先互斥与校验，只有安装器子进程继承安装标记',()=>{
   ordered(guard,'new Mutex(true,GuardName,out first)','Locked(ExtractName)','return InstallUpdate(digest)',
     'Guid.TryParseExact','staging.Parent.FullName,updates','!Plain(path)','Fingerprint(Application.ExecutablePath)',
-    'Fingerprint(exe)!=original','File.OpenRead(setup)','hash.ComputeHash(input)','PrepareUpgrade()',
+    'Fingerprint(exe)!=original','File.OpenRead(setup)','hash.ComputeHash(input)','PrepareUpgrade(false)',
     'Directory.Move(root,backup)','install.EnvironmentVariables["CW_GUARDED_SETUP"]=','Process.Start(install)')
   assert.equal(tray.match(/CW_GUARDED_SETUP/g)?.length,1)
 })
@@ -34,14 +38,26 @@ test('回滚：只恢复本次移走且摘要匹配的原程序，不清理用�
   ordered(guard,'backups=Path.Combine(data,"backups")','backup=Path.Combine(backups,staging.Name)',
     'bool moved=false', 'Directory.Move(root,backup);moved=true', 'if(moved)',
     'Fingerprint(saved)!=original','!RuntimeFree()','Directory.Move(root,backup+"-failed")',
-    'Directory.Move(backup,root)', 'Fingerprint(exe)!=original','Process.Start(restart)')
+    'Directory.Move(backup,root)', '!OriginalTray(exe,original)','Process.Start(restart)')
   assert.doesNotMatch(guard,/Directory\.Delete|File\.Delete\((?!setup\))|"verified"/)
+})
+
+test('预检已退出但运行时仍被占用：守卫不得移动目录，安装器只能只读复核原托盘',()=>{
+  ordered(guard,'int mode=PrepareUpgrade(false)','bool blocked=mode==20 || mode==21','if(blocked)mode-=10',
+    'if(mode!=10 && mode!=11)return 1','bool moved=false','if(blocked)throw new IOException()','Directory.Move(root,backup)',
+    'if(Locked(ExtractName) || Locked(@"Local\\CloudWork.Tray"))return 1','if(moved)','!OriginalTray(exe,original)',
+    'mode==11 && !ReconnectEnabled(exe)','Process.Start(restart)')
+  const verify=tray.slice(tray.indexOf('static bool OriginalTray('),tray.indexOf('static int PrepareUpgrade('))
+  ordered(verify,'Plain(Path.GetDirectoryName(InstallRoot))','Plain(InstallRoot)','Plain(target)','!Locked(@"Local\\CloudWork.Tray")',
+    'Fingerprint(target)==original','static int VerifyPrevious(','!Locked(ExtractName) || Locked(GuardName)',
+    'proof[0]!=mode','!OriginalTray(target,proof[1])','!ReconnectEnabled(target)')
+  assert.doesNotMatch(verify,/Process\.Start|File\.Write|SetValue/)
 })
 
 test('回滚：未就绪仅通知本次候选子进程，确认信号不传给工作进程',()=>{
   ordered(guard,'Process.Start(start)','ready.WaitOne(45000)','child.WaitForExit(3000)','child.HasExited',
     'Upgrade."+child.Id','child.WaitForExit(6000)','if(moved)')
-  assert.equal(guard.match(/PrepareUpgrade\(\)/g)?.length,1)
+  assert.equal(guard.match(/PrepareUpgrade\(false\)/g)?.length,1)
   ordered(tray,'Environment.SetEnvironmentVariable("CW_UPDATE_READY",null)','StartWorker();',
     'case "status":','mode=(string)m["state"]','EventWaitHandle.OpenExisting(updateId)')
 })

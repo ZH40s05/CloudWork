@@ -16,7 +16,7 @@ function renderUsb(box,id=null){
   // Keep host-supplied labels from visually reordering the IDs in the confirmation.
   const clean=text=>text.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,' ')
   const name=h=>h.id==='server'?'服务器本机':clean(h.name||'未命名主机')+(h.temporary?' · 临时协助':'')+' · '+h.id.slice(0,8)
-  const label=key=>host(key)?name(host(key)):key
+  const label=key=>host(key)?name(host(key)):key||'未知端点'
   const usable=h=>h.online&&!h.paused&&h.usb?.enabled&&h.usb.lifecycle===1
   const receives=h=>usable(h)&&h.usb.canImport===true
   const devices=h=>Array.isArray(h?.usb?.devices)?h.usb.devices:[]
@@ -56,7 +56,7 @@ function renderUsb(box,id=null){
       if(!current())return
       // The dialog can close without waiting for another inventory round-trip.
       void load()
-      if(failure)message(failure.message+' 请先核实两端状态，不要重复提交。')
+      if(failure)message(failure.message+' 请先核实两端状态；可稍后刷新清单，再决定是否重试清理。')
       else message(success,true)
     },true)
   }
@@ -84,7 +84,7 @@ function renderUsb(box,id=null){
         throw Error('主机或设备状态发生变化，未提交流转。')
       const result=await api('usb-move',{source:h.id,target,busid:d.busid,bind:d.shared!==true&&bind==='on'})
       if(result.state!=='attached')throw Error('未确认目标主机已接收。')
-    },'目标主机已接收 USB 设备。')
+    },'目标主机已完成 USB 挂接；仍需确认设备枚举和功能可用。')
   }
   function release(l){
     confirm('确认释放 USB 设备',[node('strong','uv-name',label(l.source)+' → '+label(l.target)),
@@ -93,7 +93,7 @@ function renderUsb(box,id=null){
       '确认释放',async()=>{
         const result=await api('usb-release',{leaseId:l.leaseId})
         if(result.released!==true)throw Error('设备清理未确认。')
-      },'USB 租约已释放。')
+      },'USB 租约已释放，相关端点已返回清理结果，设备功能仍需本机验证。')
   }
   function line(title,meta,action){
     const row=node('div','uv-row'),text=node('div','uv-name')
@@ -103,11 +103,12 @@ function renderUsb(box,id=null){
   }
   function render(){
     const all=[...leases().values()],active=all.filter(l=>id===null||l.source===id||l.target===id)
-    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'已导出',attached:'已连接',releasing:'释放中'}
+    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'已导出',attached:'已挂接，未验证功能',releasing:'释放中',cleanup_failed:'清理未确认 · 请检查两端'}
     for(const l of active){
       const d=devices(host(l.source)).find(x=>x?.busid===l.busid)
-      const button=btn('释放',()=>release(l),'danger');button.disabled=l.state==='releasing'
+      const button=btn(l.state==='cleanup_failed'?'重试清理':'释放',()=>release(l),'danger');button.disabled=l.state==='releasing'
       live.append(line(label(l.source)+' → '+label(l.target),desc(d)+' · '+l.busid+' · '+(states[l.state]||'状态未知'),button))
+      if(l.cleanupError)live.append(node('p','danger',String(l.cleanupError).slice(0,600)))
     }
     if(!active.length)live.append(node('p','','当前没有流转中的设备。'))
     content.append(node('h3','','流转租约 · '+active.length),live)

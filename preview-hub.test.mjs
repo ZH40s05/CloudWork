@@ -25,6 +25,32 @@ test('多观看者按最大长边编码，离开后回落，非法尺寸不能�
   const small=next(up);large.close();assert.deepEqual(await small,{op:'size',edge:640})
   const closed=once(v,'close');v.send(JSON.stringify({op:'size',edge:1}));await closed
 })
+test('截图只收一帧，实时订阅在截图期间加入和退出时人数准确',{timeout:9000},async t=>{
+  const {api,device,open,watch,source,attach}=await setup(t),{s,id}=await device({previewSnapshotV:1})
+  await push(s,{previewAllowed:true})
+  const cover=async()=>attach(watch,(await api(tickets,{id,cover:'refresh',edge:640})).ticket)
+  const started=next(s),still=await cover(),{preview}=await started
+  assert.equal(preview.snapshot,true);assert.equal(preview.viewers,0)
+  const up=await open(source),ready=next(up);up.send(JSON.stringify({ticket:preview.ticket}));await ready
+  assert.equal((await api('list'))[0].preview.viewers,0)
+  const joined=next(s),watcher=await attach(watch,(await api(tickets,{id,edge:640})).ticket)
+  assert.deepEqual((await joined).preview,{op:'viewers',viewers:1})
+  assert.equal((await api('list'))[0].preview.viewers,1)
+  const seen=[];still.on('message',(_,binary)=>{if(binary)seen.push(1)})
+  const got=next(still),motion=next(watcher);up.send(frame(1,true))
+  assert.deepEqual(await got,frame(1,true));await motion
+  const more=next(watcher);up.send(frame(2,false));assert.deepEqual(await more,frame(2,false))
+  const again=await cover()
+  assert.equal((await api('list'))[0].preview.viewers,1)
+  const events=[];s.on('message',raw=>events.push(JSON.parse(raw).preview))
+  const changed=once(s,'message');watcher.close();await changed
+  assert.deepEqual(events.at(-1),{op:'viewers',viewers:0,snapshot:true})
+  const done=next(again),stopped=next(s);up.send(frame(3,true))
+  assert.deepEqual(await done,frame(3,true));assert.equal((await stopped).preview.op,'stop')
+  assert.deepEqual(seen,[1]);assert.equal((await api('list'))[0].preview.viewers,0)
+  still.close();again.close()
+})
+
 test('管理员封面复用一小时，手动刷新绕过，撤权清空且不向插件或实时流重放',{timeout:8000},async t=>{
   const {api,device,open,watch,source,attach,advance}=await setup(t),{s,id}=await device()
   await push(s,{previewAllowed:true})
@@ -34,8 +60,8 @@ test('管理员封面复用一小时，手动刷新绕过，撤权清空且不�
     const started=next(s),viewer=await attach(watch,(await api(tickets,request)).ticket)
     const up=await open(source),ready=next(up);up.send(JSON.stringify({ticket:(await started).preview.ticket}))
     assert.equal((await ready).edge,640)
-    const got=next(viewer);up.send(frame(1,true));assert.deepEqual(await got,frame(1,true))
-    const stopped=next(s);viewer.close();assert.equal((await stopped).preview.op,'stop')
+    const got=next(viewer),stopped=next(s);up.send(frame(1,true));assert.deepEqual(await got,frame(1,true))
+    assert.equal((await stopped).preview.op,'stop');viewer.close()
   }
   await capture();advance(12345)
   assert.equal((await api('list'))[0].preview.cover,undefined)

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart' show Icons, TextField;
+import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
@@ -51,32 +51,22 @@ void main() {
     await t.drag(find.text('CloudWork'), const Offset(50, 10));
     expect(sent.last['action'], 'drag');
     final autoUpdate = find.text('自动静默更新');
-    Future<void> openMenu({required bool checked}) async {
-      await t.tap(find.byTooltip('更多'));
-      await t.pumpAndSettle();
-      final left = t.getTopLeft(find.text('检查更新')).dx;
-      expect(t.getTopLeft(autoUpdate).dx, left);
-      expect(t.getTopLeft(find.text('桌面自检')).dx, left);
-      final mark = find.byIcon(Icons.check_rounded);
-      expect(mark, checked ? findsOneWidget : findsNothing);
-      if (checked) {
-        expect(t.getCenter(mark).dx, greaterThan(t.getTopRight(autoUpdate).dx));
-      }
-    }
-
-    await openMenu(checked: false);
+    expect(sent.map((m) => m['action']), contains('discover'));
+    expect(autoUpdate, findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('后台控制'), findsNothing);
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
     final offPosition = t.getTopLeft(autoUpdate);
     await t.tap(autoUpdate);
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'silentUpdate', 'value': true});
     await emit({...status, 'silentUpdate': true});
-    await openMenu(checked: true);
     expect(t.getTopLeft(autoUpdate), offPosition);
-    await t.tap(find.byIcon(Icons.check_rounded));
+    await t.tap(autoUpdate);
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'silentUpdate', 'value': false});
     await emit(status);
-    await openMenu(checked: false);
     final beforeEscape = sent.length;
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
@@ -85,21 +75,52 @@ void main() {
     await t.tap(find.byTooltip('最小化'));
     await t.pump();
     expect(sent.last['action'], 'minimize');
-    await t.tap(find.text('查找服务器'));
-    await t.pump();
-    expect(sent.last['action'], 'discover');
     const url = 'wss://demo.lan:7576/device';
     await emit({
       'type': 'servers',
       'urls': [url],
       'names': {url: '书房'},
     });
-    await t.drag(find.text('服务器'), const Offset(50, 10));
-    expect(sent.last['action'], 'drag');
+    expect(sent.last['action'], 'probe');
+    final rowId = sent.last['requestId'];
+    await emit({
+      'type': 'probeResult',
+      'requestId': rowId,
+      'url': url,
+      'state': 'ready',
+    });
+    expect(find.text('可用'), findsOneWidget);
     expect(find.byTooltip('收起到托盘'), findsOneWidget);
     expect(find.textContaining('demo.lan:7576'), findsOneWidget);
     await t.tap(find.text('书房'));
     await t.pumpAndSettle();
+    expect(sent.last['action'], 'probe');
+    expect(sent.last['requestId'], isNot(rowId));
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'state': 'ready',
+      'ticket': 'ticket',
+    });
+    expect(find.byType(TextField), findsNothing);
+    await t.tap(find.text('保存到首页'));
+    expect(sent.last['action'], 'saveServer');
+    await emit({
+      'type': 'serverSaved',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'name': '书房',
+      'state': 'ready',
+    });
+    expect(find.byType(TextField), findsNothing);
+    await t.tap(find.text('书房'));
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'state': 'ready',
+    });
     expect(find.text('邀请码'), findsNothing);
     expect(find.textContaining('共享资源和网络状态').hitTestable(), findsOneWidget);
     expect(find.text('接收远端 USB 设备').hitTestable(), findsOneWidget);
@@ -109,7 +130,8 @@ void main() {
     final field = find.byType(TextField);
     expect(t.widget<TextField>(field).obscureText, isTrue);
     await t.enterText(field, 'test-password');
-    await emit({'type': 'hidden'});
+    await emit({'type': 'visibility', 'visible': false});
+    await emit({'type': 'visibility', 'visible': true});
     expect(t.widget<TextField>(field).controller!.text, isEmpty);
     await t.enterText(field, 'test-password');
     await t.tap(find.text('临时协助'));
@@ -149,21 +171,23 @@ void main() {
       'key': 'mode',
       'value': 'full',
     });
-    await emit({...status, 'foreground': true});
+    final online = {...status, 'state': 'online', 'bound': true, 'host': url};
+    await emit({...online, 'foreground': true});
     await t.tap(find.text('仅终端'));
     expect(sent.last, {
       'action': 'permissions',
       'key': 'mode',
       'value': 'terminal',
     });
-    await emit({...status, 'cua': false, 'foreground': true});
-    expect(find.textContaining('仅执行终端'), findsOneWidget);
+    await emit({...online, 'cua': false, 'foreground': true});
+    expect(find.textContaining('可执行终端命令并查看主屏'), findsOneWidget);
     await t.tap(find.text('后台控制'));
     expect(sent.last, {
       'action': 'permissions',
       'key': 'mode',
       'value': 'background',
     });
+    await emit(online);
     await t.tap(find.byTooltip('收起到托盘'));
     await t.pump();
     expect(sent.last['action'], 'hide');
@@ -181,8 +205,8 @@ void main() {
     await t.tap(find.text('demo.lan'));
     await t.pump();
     await emit({'type': 'servers', 'urls': []});
-    expect(find.text('配对历史'), findsOneWidget);
-    await t.tap(find.text('删除'));
+    expect(find.text('已保存'), findsOneWidget);
+    await t.tap(find.byTooltip('删除'));
     await t.pumpAndSettle();
     await t.tap(find.text('删除').last);
     await t.pumpAndSettle();
@@ -191,14 +215,14 @@ void main() {
       'url': 'wss://old.lan:7576/device',
     });
     await emit({...status, 'state': 'online', 'bound': true, 'host': url});
-    await t.tap(find.text('移除'));
+    await t.tap(find.byTooltip('移除'));
     await t.pumpAndSettle();
     await t.tap(find.text('移除').last);
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'removePair', 'url': url});
     await emit(status);
     await emit({'type': 'forgot'});
-    expect(find.text('选择服务器'), findsOneWidget);
+    expect(find.text('服务器'), findsOneWidget);
   });
 
   testWidgets('USB：共享与接收均可独立开关，切换不触发安装', (t) async {
@@ -316,18 +340,25 @@ void main() {
       'bound': true,
       'host': old,
       'version': '1.2.3',
+      'history': [
+        {'url': url, 'name': ''},
+      ],
     };
     await t.pumpWidget(const CloudWork());
     await emit(base);
-    await t.tap(find.text('临时协助'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('old.lan'));
-    await t.pump();
     await emit({
       'type': 'servers',
       'urls': [url],
     });
     await t.tap(find.text('new.lan'));
+    await t.pumpAndSettle();
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'state': 'ready',
+    });
+    await t.tap(find.text('临时协助'));
     await t.pumpAndSettle();
     expect(sent.where((m) => m['action'] == 'switch'), isEmpty);
     final count = sent.length;
@@ -384,6 +415,15 @@ void main() {
     expect(sent.last, {'action': 'disconnect'});
     await emit(base);
     expect(find.text('old.lan'), findsOneWidget);
+    await t.tap(find.text('old.lan'));
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': old,
+      'state': 'incompatible',
+    });
+    await t.tap(find.text('前往授权'));
+    await t.pumpAndSettle();
     await t.tap(find.text('连接'));
     expect(sent.last, {'action': 'connect', 'url': old});
   });
@@ -417,10 +457,7 @@ void main() {
           'temporary': guest,
           'cua': false,
           'ssh': ssh,
-          'preview': {
-            'supported': supported,
-            'viewers': viewers,
-          },
+          'preview': {'supported': supported, 'viewers': viewers},
         }),
         (_) {},
       );
@@ -440,6 +477,22 @@ void main() {
     expect(sent.where((m) => m['action'] == 'preview'), isEmpty);
     await emit(state: 'paused', guest: true);
     expect(find.textContaining('观看'), findsNothing);
+    await bus.handlePlatformMessage(
+      bridge.name,
+      bridge.codec.encodeMessage({
+        'type': 'status',
+        'state': 'online',
+        'bound': true,
+        'host': url,
+        'cua': false,
+        'ssh': true,
+        'usbCleanupIssues': 1,
+        'preview': {'supported': true, 'viewers': 0},
+      }),
+      (_) {},
+    );
+    await t.pumpAndSettle();
+    expect(find.textContaining('USB 清理未确认'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
   testWidgets('暗色桌面布局、忽略脉冲、隐藏停帧和恢复', (t) async {
@@ -554,19 +607,364 @@ void main() {
       'maximize',
     ]);
     await t.tap(find.text('一台主机'));
-    await t
-        .pump(); // Discovery keeps the progress bar running until servers arrive.
+    await t.pump();
     await emit({
       'type': 'servers',
       'urls': [for (int i = 0; i < 20; i++) 'wss://test-$i.lan:7576/device'],
     });
     await resize(const Size(380, 420));
-    expect(find.text('添加').hitTestable(), findsOneWidget);
+    expect(find.text('手动添加').hitTestable(), findsOneWidget);
+    await t.tap(find.text('手动添加'));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'manual.lan');
     await t.tap(find.byTooltip('最大化'));
     expect(sent.last, {'action': 'maximize'});
     await resize(const Size(900, 640));
     expect(find.text('manual.lan'), findsOneWidget);
     expect(sent.map((e) => e['action']), isNot(contains('disconnect')));
+  });
+
+  testWidgets('窄窗口首屏、回车纠错、取消与超时保持输入，验证中不发送任何凭据', (t) async {
+    t.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(
+      t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+    );
+    t.view.physicalSize = const Size(378, 418);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    await t.pumpWidget(const CloudWork());
+    await emit({'type': 'status', 'state': 'offline'});
+    await emit({'type': 'servers', 'urls': []});
+    expect(find.text('手动添加').hitTestable(), findsOneWidget);
+    await t.tap(find.text('手动添加'));
+    await t.pumpAndSettle();
+    final field = find.byType(TextField);
+    await t.enterText(field, 'user@host');
+    await t.testTextInput.receiveAction(TextInputAction.next);
+    await t.pumpAndSettle();
+    expect(find.textContaining('不要包含账号'), findsOneWidget);
+    expect(sent.where((m) => m['action'] == 'probe'), isEmpty);
+    await t.tap(find.byTooltip('清空地址'));
+    await t.pumpAndSettle();
+    await t.enterText(field, 'lab.internal');
+    await t.testTextInput.receiveAction(TextInputAction.next);
+    await t.pumpAndSettle();
+    final id = sent.last['requestId'];
+    expect(sent.last['url'], 'lab.internal');
+    await t.tap(find.text('取消检查'));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, 'lab.internal');
+    await t.tap(find.text('检查服务器'));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 13));
+    await t.pumpAndSettle();
+    await emit({
+      'type': 'probeResult',
+      'state': 'ready',
+      'url': 'wss://lab.internal:7576/device',
+      'requestId': id,
+    });
+    expect(find.text('未收到响应'), findsOneWidget);
+    await t.tap(find.text('修改地址'));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, 'lab.internal');
+    expect(
+      sent.where(
+        (m) => m.containsKey('password') || m['action'] == 'saveServer',
+      ),
+      isEmpty,
+    );
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('接入密码被明确拒绝后在原授权页重试，不自动重发或保留旧密码', (t) async {
+    t.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(
+      t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+    );
+    t.view.physicalSize = const Size(378, 418);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    const url = 'wss://lab.internal:7576/device';
+    const base = {
+      'type': 'status',
+      'state': 'offline',
+      'history': [
+        {'url': url, 'name': '实验室'},
+      ],
+    };
+    await t.pumpWidget(const CloudWork());
+    await emit(base);
+    await emit({'type': 'servers', 'urls': []});
+    await t.tap(find.text('实验室'));
+    await t.pumpAndSettle();
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'state': 'ready',
+    });
+    await t.enterText(find.byType(TextField), 'invalid');
+    await t.tap(find.text('连接并绑定'));
+    await t.pump();
+    await emit({...base, 'state': 'connecting'});
+    await emit(base);
+    await emit({'type': 'error', 'retryUrl': url, 'text': '密码错误或已过期'});
+    expect(find.text('密码错误或已过期'), findsOneWidget);
+    expect(
+      t.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    expect(sent.where((m) => m['action'] == 'connect'), hasLength(1));
+    await t.enterText(find.byType(TextField), 'new');
+    await t.pumpAndSettle();
+    expect(find.text('密码错误或已过期'), findsNothing);
+    await t.tap(find.text('连接并绑定'));
+    await t.pump();
+    expect(sent.last, {'action': 'connect', 'url': url, 'password': 'new'});
+    await emit({...base, 'state': 'connecting'});
+    await emit({'type': 'hidden'});
+    await emit(base);
+    await emit({'type': 'error', 'retryUrl': url, 'text': '已经取消'});
+    expect(find.byType(TextField), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('手动检查不索要密码，乱序结果无效，离线仅保存地址，身份变化不能确认', (t) async {
+    t.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(
+      t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+    );
+    t.view.physicalSize = const Size(414, 460);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    const url = 'wss://demo.lan:7576/device';
+    await t.pumpWidget(const CloudWork());
+    await emit({'type': 'status', 'state': 'offline'});
+    await emit({'type': 'servers', 'urls': []});
+    await t.tap(find.text('手动添加'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'demo.lan');
+    await t.tap(find.text('检查服务器'));
+    await t.pumpAndSettle();
+    final id = sent.last['requestId'] as int;
+    expect(sent.last, {'action': 'probe', 'url': 'demo.lan', 'requestId': id});
+    await emit({
+      'type': 'probeResult',
+      'requestId': id,
+      'url': url,
+      'state': 'offline',
+      'ticket': 'offline-ticket',
+    });
+    expect(find.byType(TextField), findsNothing);
+    await t.tap(find.text('仅保存地址'));
+    expect(sent.last, {
+      'action': 'saveServer',
+      'url': url,
+      'requestId': id + 1,
+      'ticket': 'offline-ticket',
+    });
+    await emit({
+      'type': 'serverSaved',
+      'requestId': id + 1,
+      'url': url,
+      'state': 'offline',
+      'name': '',
+    });
+    expect(find.text('离线'), findsOneWidget);
+    await t.tap(find.text('demo.lan'));
+    final stale = sent.last['requestId'];
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('demo.lan'));
+    await emit({
+      'type': 'probeResult',
+      'requestId': sent.last['requestId'],
+      'url': url,
+      'state': 'changed',
+      'ticket': 'never-use',
+      'code': '1234',
+    });
+    await emit({
+      'type': 'probeResult',
+      'requestId': stale,
+      'url': url,
+      'state': 'ready',
+    });
+    expect(find.text('服务器身份已变化'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('一致并信任'), findsNothing);
+    expect(sent.where((m) => m['action'] == 'connect'), isEmpty);
+  });
+
+  testWidgets('核对可取消，在线不擅自断开，切换仅在最终确认后提交新旧地址', (t) async {
+    t.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(
+      t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+    );
+    t.view.physicalSize = const Size(414, 460);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    const old = 'wss://old.lan:7576/device';
+    const url = 'wss://new.lan:7576/device';
+    const base = {
+      'type': 'status',
+      'state': 'offline',
+      'bound': true,
+      'host': old,
+      'version': '1.2.3',
+    };
+    await t.pumpWidget(const CloudWork());
+    await emit(base);
+    await emit({...base, 'state': 'online'});
+    await t.tap(find.text('old.lan'));
+    await t.pumpAndSettle();
+    await emit({
+      'type': 'servers',
+      'urls': [url],
+    });
+    final listId = sent.last['requestId'];
+    const identity = {
+      'type': 'probeResult',
+      'state': 'untrusted',
+      'url': url,
+      'ticket': 'challenge',
+      'code': '12AF 5678 9012 3456 78BC DEF0',
+    };
+    await t.tap(find.text('new.lan'));
+    await emit({...identity, 'requestId': sent.last['requestId']});
+    await emit({
+      'type': 'probeResult',
+      'requestId': listId,
+      'url': url,
+      'state': 'ready',
+    });
+    expect(find.text('12AF 5678 9012 3456 78BC DEF0'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await t.tap(find.text('取消，不信任'));
+    await t.pumpAndSettle();
+    expect(sent.where((m) => m['action'] == 'trustServer'), isEmpty);
+    await t.tap(find.text('new.lan'));
+    final id = sent.last['requestId'] as int;
+    await emit({...identity, 'requestId': id});
+    await t.tap(find.text('已逐组核对，一致并信任'));
+    expect(sent.last, {
+      'action': 'trustServer',
+      'url': url,
+      'requestId': id + 1,
+      'ticket': 'challenge',
+    });
+    await emit({
+      'type': 'probeResult',
+      'requestId': id + 1,
+      'url': url,
+      'state': 'ready',
+    });
+    expect(sent.where((m) => m['action'] == 'disconnect'), isEmpty);
+    await t.tap(find.text('断开当前连接'));
+    expect(sent.last, {'action': 'disconnect'});
+    const offline = {
+      ...base,
+      'history': [
+        {'url': url, 'name': ''},
+      ],
+    };
+    await emit(offline);
+    await t.tap(find.text('前往授权'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'new-password');
+    await emit(offline);
+    await t.tap(find.text('切换并绑定'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(sent.where((m) => m['action'] == 'connect'), isEmpty);
+    await t.tap(find.text('切换并绑定'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('确认切换'));
+    await t.pumpAndSettle();
+    expect(sent.last, {
+      'action': 'connect',
+      'url': url,
+      'replaceUrl': old,
+      'password': 'new-password',
+    });
+    expect(
+      sent.where((m) => ['switch', 'removePair'].contains(m['action'])),
+      isEmpty,
+    );
+    await emit({...offline, 'state': 'connecting'});
+    expect(find.text('new.lan'), findsOneWidget);
+    await emit({...offline, 'state': 'online', 'host': url});
+    expect(find.text('已连接'), findsOneWidget);
   });
 }

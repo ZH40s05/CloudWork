@@ -10,7 +10,7 @@ function avcCodec(bytes){
 }
 
 // A dedicated canvas belongs to this subscription until close(). No shared credentials or frame cache.
-export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurface=false,retainFrame=false,connectSocket=url=>new WebSocket(url)}={}){
+export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurface=false,singleFrame=false,retainFrame=false,connectSocket=url=>new WebSocket(url)}={}){
   let ws,ctx,decoder,codec,width,height,seq,ts,state,timer,retry
   let switching=false,ready=false,closed=false,pts=0,lag=0,outstanding=0,lastArrival=0,lastRequest=-Infinity
   function notify(callback,value){try{callback?.(value)}catch{ /* Consumer callbacks cannot interrupt cleanup. */ }}
@@ -133,6 +133,7 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
     current.configure({codec,codedWidth:width,codedHeight:height,optimizeForLatency:true})
   }
   function receive(frame){
+    if(singleFrame&&seq!==undefined)return
     const now=performance.now()
     // Sequence and capture clock wrap independently at 2^32. Compare elapsed time, never wall clocks.
     const delta=ts===undefined?0:(frame.timestamp-ts)>>>0
@@ -151,7 +152,12 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
     pts+=ts===undefined?1:Math.max(1,delta)*1000
     seq=frame.seq;ts=frame.timestamp;lastArrival=now
     outstanding++
-    decoder.decode(new EncodedVideoChunk({type:frame.key?'key':'delta',timestamp:pts,data:frame.data}))
+    const current=decoder
+    current.decode(new EncodedVideoChunk({type:frame.key?'key':'delta',timestamp:pts,data:frame.data}))
+    if(singleFrame&&!closed){
+      clearTimeout(retry)
+      current.flush?.().catch(()=>{if(decoder===current)finish('无法解码截图。')})
+    }
   }
   function connect(){
     if(closed)return

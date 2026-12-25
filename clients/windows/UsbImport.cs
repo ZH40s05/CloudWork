@@ -40,10 +40,22 @@ public static class UsbImport
                 if (!before.Any(d => d.Slot == old)) Owned.Remove(old);
             int slot = controller.Attach(tcpPort, busid);
             if (slot < 1) throw new InvalidOperationException("usbip-win2 返回了无效 VHCI slot");
-            Device current = controller.List().FirstOrDefault(d => d.Slot == slot);
-            if (!Same(current, Host, service, busid)) throw new InvalidOperationException("无法确认新建 slot 的精确端点归属");
             if (Owned.ContainsKey(slot)) throw new InvalidOperationException("slot 已由本 helper 持有");
-            Owned.Add(slot, Copy(current));
+            // The native attach already happened. Track only the exact requested
+            // endpoint; Detach verifies it again before touching the slot.
+            Owned.Add(slot, new Device { Slot = slot, Host = Host, Service = service, BusId = busid });
+            try {
+                Device current = controller.List().FirstOrDefault(d => d.Slot == slot);
+                if (!Same(current, Host, service, busid)) throw new InvalidOperationException("无法确认新建 slot 的精确端点归属");
+            } catch (Exception verificationError) {
+                // Native cleanup is necessary even when verification fails.
+                // Preserve the verification exception without hiding cleanup failure.
+                try { Detach(slot); } catch (Exception cleanupError) {
+                    throw new InvalidOperationException("Attach 验证失败：" + verificationError.Message +
+                        "；精确端点清理失败：" + cleanupError.Message, new AggregateException(verificationError, cleanupError));
+                }
+                throw;
+            }
             return slot.ToString(CultureInfo.InvariantCulture);
         }
     }
@@ -76,7 +88,6 @@ public static class UsbImport
     {
         return d != null && d.Slot > 0 && String.Equals(d.Host, host, StringComparison.Ordinal) && String.Equals(d.Service, service, StringComparison.Ordinal) && String.Equals(d.BusId, busid, StringComparison.Ordinal);
     }
-    static Device Copy(Device d) { return new Device { Slot = d.Slot, BusId = d.BusId, Service = d.Service, Host = d.Host }; }
     static void ValidateBusId(string s)
     {
         Match m = Regex.Match(s ?? String.Empty, "^[0-9]+-[0-9]+([.][0-9]+)*$", RegexOptions.CultureInvariant);

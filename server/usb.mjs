@@ -1,13 +1,35 @@
+import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {usbTools,newLease,unframe,validateUsb} from '../packages/protocol/usb.mjs'
-export function createUsbRouter({live,list,local}={}){
-  const leases=new Map(), participants=new Map()
+export function createUsbRouter({live,list,local,journal}={}){
+  const leases=new Map(),participants=new Map(),pending=new Map(),closing=new Map()
   const endpoint=id=>{const p=id==='server'?local:live.get(id);return p?.usbEnabled&&!p.usbPaused?p:undefined}
+  // Write the intended participants before dispatch. After restart never resume a relay.
+  function persist(){
+    if(!journal)return
+    const rows=Array.from(leases.values(),({leaseId,source,target,busid,createdAt})=>
+      ({leaseId,source,target,busid,createdAt,waiting:[...pending.get(leaseId)]}))
+    writeFileSync(journal+'.new',JSON.stringify(rows),{mode:0o600,flush:true})
+    renameSync(journal+'.new',journal)
+  }
+  if(journal&&existsSync(journal)){
+    for(const {waiting,...row} of JSON.parse(readFileSync(journal,'utf8'))){
+      if(!validateUsb('usb_release',{leaseId:row.leaseId})||!Array.isArray(waiting)||!waiting.length||
+         !waiting.every(id=>id&&(id===row.source||id===row.target)))throw Error('USB/IP 恢复记录无效')
+      leases.set(row.leaseId,{...row,state:'cleanup_failed',cleanupError:'服务已重启，未确认原生资源归还，请核对两端。'})
+      pending.set(row.leaseId,new Set(waiting))
+    }
+  }
+  function finish(id){
+    leases.delete(id);pending.delete(id);participants.delete(id)
+  }
   async function inventory(){
     const rows=[{id:'server',name:'CloudWork 服务器本机',online:true,capabilities:endpoint('server')?['usb']:[]},...list()]
+    const visible=new Set(rows.map(row=>row.id))
     return Promise.all(rows.map(async d=>{
       const p=endpoint(d.id);let devices=[]
       if(p?.usb.canExport)try{const response=await p.usbCall({op:'list'},'listResult');devices=Array.isArray(response?.devices)?response.devices:[]}catch(e){devices=[{error:e.message}]}
-      return {...d,usb:p?{...p.usb,devices}:null,leases:[...leases.values()].filter(x=>x.source===d.id||x.target===d.id).map(x=>({...x}))}
+      return {...d,usb:p?{...p.usb,devices}:null,leases:[...leases.values()].filter(x=>x.source===d.id||x.target===d.id||
+        (d.id==='server'&&!visible.has(x.source)&&!visible.has(x.target))).map(x=>({...x}))}
     }))
   }
   async function move(args){
@@ -16,32 +38,62 @@ export function createUsbRouter({live,list,local}={}){
     if(!source?.usb?.canExport||!target?.usb?.canImport)throw Error('USB/IP 源端不支持导出或目标端不支持导入，或端点未授权、已暂停或离线')
     if(source.usb.lifecycle!==1||target.usb.lifecycle!==1)throw Error('请先升级两端 CloudWork USB/IP 实现')
     if([...leases.values()].some(x=>x.source===args.source&&x.busid===args.busid))throw Error('设备已有 USB/IP 租约')
+    if([...leases.values()].some(x=>x.state==='cleanup_failed'&&x.busid===args.busid&&
+      [x.source,x.target].some(id=>id===args.source||id===args.target)))throw Error('该端点有待核实的 USB/IP 清理记录，请先完成恢复')
     const lease=newLease(args),id=lease.leaseId,ends={source,target,opened:new Set()}
     leases.set(id,lease);participants.set(id,ends)
+    pending.set(id,new Set([args.source]))
+    try{persist()}catch(e){finish(id);throw e}
     const check=()=>{if(ends.closing||endpoint(args.source)!==source||endpoint(args.target)!==target||!source.usb?.canExport||!target.usb?.canImport)throw Error('USB/IP 租约已取消或端点不可用')}
     try{
       ends.opened.add(source);await source.usbCall({op:'export',leaseId:id,busid:args.busid,bind:args.bind!==false},'ready')
       check();lease.state='exported'
+      pending.get(id).add(args.target)
+      try{persist()}catch(e){pending.get(id).delete(args.target);throw e}
       ends.opened.add(target);await target.usbCall({op:'import',leaseId:id,busid:args.busid},'attached')
       check();lease.state='attached';return {...lease}
-    }catch(e){if(leases.has(id))await release(id).catch(()=>{});throw e}
+    }catch(e){
+      if(participants.has(id))try{await release(id)}catch(cleanup){throw Error(e.message+'；'+cleanup.message)}
+      throw e
+    }
   }
   async function release(leaseId){
-    const ends=participants.get(leaseId),lease=leases.get(leaseId)
-    if(!ends)throw Error('USB/IP 租约不存在')
-    if(ends.closing)return ends.closing
+    if(closing.has(leaseId))return closing.get(leaseId)
+    const lease=leases.get(leaseId),ends=participants.get(leaseId)
+    if(!lease)throw Error('USB/IP 租约不存在')
+    const retry=lease.state==='cleanup_failed'
+    // A guest ID is single-use. Require explicit evidence on both ends even
+    // for the first release; never infer native cleanup from a closed channel.
+    const verify=retry||ends?.source.temporary||ends?.target.temporary
     lease.state='releasing'
-    ends.closing=Promise.resolve().then(async()=>{
-      const results=await Promise.allSettled([...ends.opened].map(async p=>{
+    const waiting=pending.get(leaseId)
+    const task=Promise.resolve().then(async()=>{
+      const results=await Promise.allSettled([...waiting].map(async id=>{
+        const side=id===lease.source?'source':'target'
+        // First cancellation must reach the original connection even during revocation.
+        const p=retry?endpoint(id):ends[side]
+        if(!p||(p.socket&&p.socket.readyState!==1))throw Error('端点离线或已撤权：'+id)
         p.cancelUsb?.(leaseId)
-        if(p.socket&&p.socket.readyState!==1)throw Error('USB/IP 端点已离线，无法确认系统清理')
-        await p.usbCall({op:'release',leaseId},'released')
+        if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
+        const reply=await p.usbCall({op:'release',leaseId,verify:true,retry},'released')
+        if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
+        if(verify&&reply?.confirmed!==true)throw Error('端点未提供恢复凭据，请核实本机状态：'+id)
+        return id
       }))
-      const errors=results.filter(x=>x.status==='rejected').map(x=>x.reason.message)
-      if(errors.length)throw Error('USB/IP 已停止中继，但未确认端点清理：'+errors.join('；'))
+      for(const result of results)if(result.status==='fulfilled')waiting.delete(result.value)
+      const errors=results.filter(r=>r.status==='rejected').map(r=>r.reason.message)
+      participants.delete(leaseId)
+      if(errors.length){
+        lease.state='cleanup_failed'
+        lease.cleanupError='USB/IP 已停止中继，但未确认端点清理：'+errors.join('；')
+        lease.firstError??=lease.cleanupError
+      }else finish(leaseId)
+      persist()
+      if(errors.length)throw Error(lease.cleanupError)
       return {leaseId,released:true}
-    }).finally(()=>{participants.delete(leaseId);leases.delete(leaseId)})
-    return ends.closing
+    }).finally(()=>closing.delete(leaseId))
+    if(ends)ends.closing=task
+    closing.set(leaseId,task);return task
   }
   function relay(peer,data){
     const packet=unframe(data);if(!packet)return false
@@ -57,12 +109,40 @@ export function createUsbRouter({live,list,local}={}){
     }
     return true
   }
-  function closed(peer,leaseId){if(participants.get(leaseId)?.opened.has(peer))void release(leaseId).catch(()=>{})}
+  function closed(peer,leaseId,error){
+    const ends=participants.get(leaseId)
+    if(!ends?.opened.has(peer))return
+    if(typeof error==='string'&&error){
+      ends.failures??=new Map()
+      ends.failures.set(peer,error.slice(0,512))
+    }
+    void release(leaseId).catch(()=>{})
+  }
   function disconnected(peer,direction){
+    const work=[]
     for(const [id,ends] of participants){
       const match=direction==='receive'?ends.target===peer:direction==='send'?ends.source===peer:ends.source===peer||ends.target===peer
-      if(match)void release(id).catch(()=>{})
+      if(match)work.push(release(id))
     }
+    // Mark every matching relay as closing synchronously, then drain in parallel.
+    // Failed releases stay in the recovery journal; completion is not a receipt.
+    return Promise.allSettled(work)
   }
-  return {tools:usbTools,inventory,move,release,relay,closed,disconnected,leases}
+  function note(peer,value){
+    if(!Array.isArray(value)||value.length>64||live.get(peer.id)!==peer)return
+    let changed=false
+    for(const x of value){
+      if(!x||typeof x.leaseId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x.leaseId)||
+         typeof x.busid!=='string'||x.busid.length>31||!/^[0-9]+-[0-9]+(?:\.[0-9]+)*$/.test(x.busid))continue
+      if(leases.has(x.leaseId))continue
+      if([...pending.values()].filter(ids=>ids.has(peer.id)).length>=64)break
+      const incoming=x.op==='import'
+      leases.set(x.leaseId,{leaseId:x.leaseId,busid:x.busid,source:incoming?null:peer.id,target:incoming?peer.id:null,
+        state:'cleanup_failed',createdAt:Date.now(),cleanupError:'端点报告未确认的资源，请检查本机设备状态。'})
+      pending.set(x.leaseId,new Set([peer.id]))
+      changed=true
+    }
+    if(changed)persist()
+  }
+  return {tools:usbTools,inventory,move,release,relay,closed,disconnected,note,leases}
 }

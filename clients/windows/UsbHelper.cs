@@ -1133,9 +1133,22 @@ sealed class HelperService : ServiceBase {
         string temp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
             source.Position = 0;
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) source.CopyTo(output);
+            string expected = Sha256Hex(source);
+            source.Position = 0;
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                source.CopyTo(output);
+                output.Flush(true);
+            }
+            using (var check = File.OpenRead(temp)) {
+                if (check.Length != source.Length || Sha256Hex(check) != expected)
+                    throw new IOException("USB 暂存文件校验失败：" + Path.GetFileName(dest));
+            }
             if (File.Exists(dest)) File.Replace(temp, dest, null);
             else File.Move(temp, dest);
+            using (var check = File.OpenRead(dest)) {
+                if (check.Length != source.Length || Sha256Hex(check) != expected)
+                    throw new IOException("USB 目标文件校验失败：" + Path.GetFileName(dest));
+            }
         } finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 

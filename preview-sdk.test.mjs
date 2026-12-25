@@ -50,6 +50,13 @@ function fixture(t){
   return {global,start,connect,sockets,decoders,states,errors,images,pixels:()=>pixels,advance:n=>now+=n}
 }
 
+test('封面解码主动排空单个关键帧，不等待下一帧或第二次播放',async t=>{
+  const f=fixture(t),{ws}=await f.connect({singleFrame:true})
+  let flushed=0;VideoDecoder.prototype.flush=async function(){flushed++;this.output()}
+  ws.frame(1);ws.frame(2);ws.frame(3,{key:false})
+  assert.equal(flushed,1);assert.equal(f.images.length,1);assert.equal(f.states.at(-1),'playing')
+})
+
 test('预览握手只在首条消息交票；由 SPS 配置 Annex B，处理序号与时间戳回绕',async t=>{
   const f=fixture(t),{ws,handle}=await f.connect()
   assert.equal(ws.address,url);assert.equal(ws.binaryType,'arraybuffer');assert.deepEqual(ws.sent,[{ticket}])

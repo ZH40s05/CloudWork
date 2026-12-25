@@ -19,12 +19,12 @@ class CloudWork extends StatelessWidget {
           seedColor: const Color(0xff2164f5),
           brightness: b,
         ).copyWith(
-          primary: dark ? const Color(0xff387df9) : const Color(0xff2363f3),
+          primary: dark ? const Color(0xff2a6de1) : const Color(0xff2363f3),
           onPrimary: Colors.white,
           onSurface: dark ? const Color(0xfff4f5f7) : const Color(0xff1c2027),
           onSurfaceVariant: dark
               ? const Color(0xffa6abb3)
-              : const Color(0xff717a8a),
+              : const Color(0xff606a7b),
           surface: dark ? const Color(0xff202123) : Colors.white,
           surfaceContainer: dark
               ? const Color(0xff2f3135)
@@ -67,6 +67,8 @@ class Panel extends StatefulWidget {
   State<Panel> createState() => _PanelState();
 }
 
+enum _Screen { servers, manual, verify, authorize, session, settings }
+
 class _PanelState extends State<Panel> {
   final address = TextEditingController();
   final password = TextEditingController();
@@ -80,6 +82,7 @@ class _PanelState extends State<Panel> {
   bool get tight => previewReady && MediaQuery.sizeOf(context).height < 475;
   String guestMode = 'full';
   bool? shareReady, receiveReady;
+  int usbCleanupIssues = 0;
   bool get draft => idle && assisting;
   bool get guest => temporary || draft;
   bool get restricted => !guest && (!master || !ssh);
@@ -93,8 +96,10 @@ class _PanelState extends State<Panel> {
   bool get approving => mode == 'waiting';
   bool get idle => mode == 'offline';
 
-  final more = MenuController();
-  String mode = 'starting', machine = '', chosen = '', pending = '', error = '';
+  _Screen screen = _Screen.servers, beforeSettings = _Screen.servers;
+  String mode = 'starting', machine = '', chosen = '', error = '';
+  bool get paired => bound && chosen == pairedUrl;
+  bool get replacing => bound && !paired && !assisting;
   String version = '';
   bool silentUpdate = false,
       foreground = false,
@@ -102,7 +107,6 @@ class _PanelState extends State<Panel> {
       usb = false,
       usbReceive = false,
       bound = false,
-      picking = false,
       scanning = false,
       failed = false,
       busy = false;
@@ -128,6 +132,8 @@ class _PanelState extends State<Panel> {
   @override
   void dispose() {
     bridge.setMessageHandler(null);
+    requestTimeout?.cancel();
+    scanTimeout?.cancel();
     password.dispose();
     address.dispose();
     super.dispose();
@@ -137,20 +143,187 @@ class _PanelState extends State<Panel> {
     error = '';
   }
 
+  // Discovery never supplies credentials or authorizes an endpoint. A row is
+  // informational only: selecting it always requests a fresh ticket.
+  final rowStates = <String, String>{};
+  final rowRequests = <int, String>{};
+  int serial = 0;
+  int? activeId;
+  String operation = '', target = '', confirmation = '';
+  bool fromManual = false;
+  String? submitted;
+  bool hiddenDuringAttempt = false;
+  Timer? requestTimeout;
+  Timer? scanTimeout;
+  Message result = {};
+  bool get committing => activeId != null && operation != 'probe';
+  bool get onList => screen == _Screen.servers;
+  bool get currentSession => !idle && mode != 'starting';
+  bool known(String url) => pairedUrl == url || history.containsKey(url);
+
+  void checkRows() {
+    if (!onList || !visible || mode == 'starting') return;
+    final rows = {if (bound) pairedUrl, ...history.keys, ...urls};
+    rowStates.removeWhere((url, _) => !rows.contains(url));
+    rowRequests.removeWhere((_, url) => !rows.contains(url));
+    for (final url in rows) {
+      if (rowRequests.length >= 4) break;
+      if (url == pairedUrl && currentSession) continue;
+      if (rowStates.containsKey(url) || rowRequests.containsValue(url))
+        continue;
+      rowRequests[++serial] = url;
+      send('probe', {'url': url, 'requestId': serial});
+    }
+  }
+
   void scan() {
-    if (scanning) return;
+    if (scanning || mode == 'starting' || !visible) return;
     scanning = true;
+    failed = false;
+    scanTimeout?.cancel();
+    scanTimeout = Timer(const Duration(seconds: 12), () {
+      if (!mounted || !scanning) return;
+      setState(() {
+        scanning = false;
+        failed = true;
+        rowRequests.clear();
+      });
+    });
     send('discover');
+    rowRequests.clear();
+    rowStates.clear();
+    checkRows();
+  }
+
+  void navigate(_Screen next, {bool refresh = false}) {
+    password.clear();
+    reset();
+    requestTimeout?.cancel();
+    activeId = null;
+    result = {};
+    screen = next;
+    confirmation = '';
+    if (next == _Screen.settings) return;
+    assisting = false;
+    guestMode = 'full';
+    guestShare = guestReceive = false;
+    if (onList) {
+      address.clear();
+      chosen = pairedUrl;
+      if (refresh && !scanning) {
+        scan();
+      } else {
+        checkRows();
+      }
+    }
   }
 
   void servers() {
-    if (temporary || busy) return;
-    password.clear();
+    if (temporary || busy || committing) return;
     setState(() {
-      reset();
-      picking = true;
-      scan();
+      navigate(_Screen.servers, refresh: true);
     });
+  }
+
+  void back() {
+    if (committing || busy) return;
+    setState(() {
+      if (screen == _Screen.verify && fromManual) {
+        editAddress();
+      } else if (screen == _Screen.settings) {
+        screen = idle ? _Screen.servers : beforeSettings;
+        checkRows();
+        reset();
+      } else if (onList && currentSession) {
+        navigate(_Screen.session);
+      } else {
+        navigate(_Screen.servers);
+      }
+    });
+  }
+
+  void request(String action, String url) {
+    if (committing || busy || temporary) return;
+    setState(() {
+      submitted = null;
+      final probe = action == 'probe';
+      if (probe) {
+        if (screen == _Screen.servers) fromManual = false;
+        navigate(_Screen.verify);
+        target = url;
+        rowRequests.removeWhere((_, value) => value == url);
+      }
+      operation = action;
+      activeId = ++serial;
+      final id = activeId;
+      requestTimeout?.cancel();
+      requestTimeout = Timer(const Duration(seconds: 12), () {
+        if (!mounted || id != activeId || screen != _Screen.verify) return;
+        setState(() {
+          activeId = null;
+          result = {
+            'state': 'timeout',
+            'text': probe ? '检查没有响应，请确认网络后重试。' : '尚未收到保存结果。请在首页确认记录，或重新检查。',
+          };
+        });
+      });
+      send(action, {
+        'url': url,
+        'requestId': activeId,
+        if (!probe) 'ticket': result['ticket'],
+      });
+    });
+  }
+
+  void probeReply(Message m) {
+    final id = m['requestId'];
+    if (id is! int) return;
+    final state = m['state'] as String? ?? 'invalid';
+    final row = rowRequests.remove(id);
+    if (row != null) {
+      if (m['type'] == 'probeResult') rowStates[row] = state;
+      checkRows();
+      return;
+    }
+    if (id != activeId || screen != _Screen.verify) return;
+    requestTimeout?.cancel();
+    activeId = null;
+    final url = m['url'] as String? ?? '';
+    final saved = m['type'] == 'serverSaved';
+    if ((saved && operation != 'saveServer') ||
+        (operation != 'probe' && url.isNotEmpty && url != target)) {
+      result = {'state': 'invalid', 'text': '服务器地址已变化，请重新检查。'};
+      return;
+    }
+    result = m;
+    if (url.isEmpty) {
+      result = {'state': 'invalid', 'text': m['text'] ?? '请输入有效的服务器地址。'};
+      return;
+    }
+    rowRequests.removeWhere((_, value) => value == url);
+    rowStates[target] = rowStates[url] = state;
+    target = url;
+    final trusted = operation == 'trustServer' && state == 'ready';
+    if ((saved || trusted) && url != pairedUrl) {
+      history[url] = m['name'] as String? ?? history[url] ?? '';
+    }
+    if (saved || (trusted && idle)) {
+      navigate(_Screen.servers);
+      confirmation = state == 'offline'
+          ? '已保存地址。服务器可用后再核对身份。'
+          : '已保存服务器。选择它即可授权连接。';
+    } else if (state == 'ready' && known(url)) {
+      if (currentSession && url == pairedUrl) {
+        navigate(_Screen.session);
+      } else if (idle) {
+        authorize();
+      }
+    }
+  }
+
+  void authorize() {
+    chosen = target;
+    navigate(_Screen.authorize);
   }
 
   Future<dynamic> receive(dynamic data) async {
@@ -162,12 +335,19 @@ class _PanelState extends State<Panel> {
         case 'window':
           maximized = m['maximized'] == true;
         case 'visibility':
+          final wasVisible = visible;
           visible = m['visible'] == true;
-          if (!visible) password.clear();
+          if (!visible) {
+            password.clear();
+            hiddenDuringAttempt = true;
+          }
+          if (visible && !wasVisible && onList) scan();
         case 'status':
           shareReady = m['usbExportReady'] as bool?;
           receiveReady = m['usbReady'] as bool?;
           final previous = temporary;
+          final first = mode == 'starting';
+          final wasIdle = idle;
           mode = m['state'];
           temporary = m['temporary'] == true || approving;
           pin = approving ? m['pin'] as String? ?? '' : '';
@@ -176,7 +356,10 @@ class _PanelState extends State<Panel> {
           ssh = m['ssh'] != false;
           final preview = m['preview'];
           previewReady =
-              mode == 'online' && master && ssh && preview?['supported'] == true;
+              mode == 'online' &&
+              master &&
+              ssh &&
+              preview?['supported'] == true;
           viewers = previewReady ? preview['viewers'] as int? ?? 0 : 0;
           foreground = m['foreground'] == true;
           version = m['version'] as String? ?? '';
@@ -184,55 +367,65 @@ class _PanelState extends State<Panel> {
           cua = m['cua'] != false;
           usb = m['usb'] == true;
           usbReceive = m['usbReceive'] == true;
+          usbCleanupIssues = m['usbCleanupIssues'] as int? ?? 0;
           bound = !temporary && m['bound'] == true;
-          if (!idle || bound) password.clear();
-          if ((previous && !temporary) || (bound && live)) assisting = false;
           pairedUrl = bound ? m['host'] : '';
-          if (temporary) {
-            chosen = m['host'] ?? chosen;
-            picking = false;
-          } else if (bound && !assisting) {
-            chosen = pairedUrl;
-          } else if (previous && !bound) {
-            chosen = '';
-          }
           history = {
             for (final item in (m['history'] ?? []))
               item['url'] as String: item['name'] as String,
           };
           serverName = m['serverName'] ?? '';
           busy = false;
-          error = '';
+          if (live || temporary) submitted = null;
+          if ((temporary && screen != _Screen.settings) ||
+              ((wasIdle || first) && !idle) ||
+              (screen == _Screen.session && live)) {
+            if (temporary || live || chosen.isEmpty) chosen = m['host'] ?? '';
+            if (screen != _Screen.session) navigate(_Screen.session);
+          } else if (idle && (previous || screen == _Screen.session || first)) {
+            navigate(_Screen.servers, refresh: true);
+          } else if (onList) {
+            chosen = pairedUrl;
+            checkRows();
+          }
+          if (m['cleanupNotice'] != true && screen == _Screen.session) reset();
         case 'info':
           machine = m['machine'];
         case 'pick':
           servers();
         case 'hidden':
+          submitted = null;
+          hiddenDuringAttempt = true;
           password.clear();
-          if (more.isOpen) more.close();
-          reset();
-          picking = false;
-          address.clear();
+          if (!committing && !temporary) {
+            navigate(currentSession ? _Screen.session : _Screen.servers);
+          }
           Navigator.of(context).popUntil((r) => r.isFirst);
         case 'servers':
+          scanTimeout?.cancel();
           scanning = false;
           nearbyNames = Map<String, String>.from(m['names'] ?? {});
           failed = m['failed'] == true;
           urls = List<String>.from(m['urls']).toSet().toList();
-        case 'address':
-          if (picking) choose(m['url']);
-        case 'invalidAddress':
-          error = '地址无效，请检查主机名或 IP';
+          checkRows();
+        case 'probeResult':
+        case 'serverSaved':
+          probeReply(m);
         case 'forgot':
-          password.clear();
-          assisting = false;
-          chosen = pending;
-          pending = '';
-          picking = false;
-          reset();
+          navigate(_Screen.servers);
         case 'error':
           busy = false;
-          pending = '';
+          if (visible &&
+              !hiddenDuringAttempt &&
+              idle &&
+              onList &&
+              submitted != null &&
+              m['retryUrl'] == submitted &&
+              known(submitted!)) {
+            target = submitted!;
+            authorize();
+          }
+          submitted = null;
           error = m['text'];
       }
     });
@@ -243,9 +436,9 @@ class _PanelState extends State<Panel> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(paired ? '移除服务器？' : '删除配对历史？'),
+        title: Text(paired ? '移除服务器？' : '删除服务器？'),
         content: Text(
-          paired ? '$url\n将断开连接并移除本机配对，服务器上的设备记录保留。' : '$url\n仅删除本机历史记录。',
+          paired ? '$url\n将断开连接并移除本机配对，服务器上的设备记录保留。' : '$url\n将删除本机保存的地址和信任记录。',
         ),
         actions: [
           TextButton(
@@ -260,46 +453,12 @@ class _PanelState extends State<Panel> {
       ),
     );
     if (!mounted || ok != true || busy) return;
-    if (paired && (!bound || chosen != url)) return;
+    if (paired ? pairedUrl != url : pairedUrl == url) return;
     setState(() {
       busy = true;
-      pending = '';
-      if (!paired && !bound && chosen == url) chosen = '';
+      rowStates.remove(url);
     });
     send(paired ? 'removePair' : 'removeHistory', {'url': url});
-  }
-
-  Future<void> choose(String url) async {
-    if (waiting || temporary || busy) return;
-    if (bound && !assisting && url != chosen) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('切换服务器？'),
-          content: Text('将断开当前配对，地址保留在配对历史中。\n$url'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('切换'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || ok != true || waiting || busy) return;
-      pending = url;
-      send('switch', {'url': chosen});
-    } else {
-      chosen = url;
-    }
-    setState(() {
-      reset();
-      address.clear();
-      picking = false;
-    });
   }
 
   void switchMode(bool next) {
@@ -310,28 +469,58 @@ class _PanelState extends State<Panel> {
       assisting = next;
       guestMode = 'full';
       guestShare = guestReceive = false;
-      if (!next && bound) chosen = pairedUrl;
     });
   }
 
-  void connect() {
-    if (!idle || busy || restricted) return;
-    if (chosen.isEmpty) {
-      servers();
-      return;
-    }
-    if (!assisting && !bound && password.text.length > 1024) {
+  Future<void> connect() async {
+    if (!idle || busy || restricted || screen != _Screen.authorize) return;
+    if (!assisting && !paired && password.text.length > 1024) {
       setState(() => error = '设备接入密码过长');
       return;
     }
-    if (!assisting && !bound && password.text.trim().isEmpty) {
+    if (!assisting && !paired && password.text.trim().isEmpty) {
       setState(() => error = '请输入设备接入密码');
       return;
+    }
+    if (replacing) {
+      final old = pairedUrl, next = chosen;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('切换长期绑定？'),
+          scrollable: true,
+          content: Text('当前：$old\n目标：$next\n\n新服务器将沿用当前权限。绑定成功后才替换原配对。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认切换'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          ok != true ||
+          !replacing ||
+          old != pairedUrl ||
+          next != chosen ||
+          !idle ||
+          busy ||
+          restricted ||
+          !visible ||
+          screen != _Screen.authorize ||
+          password.text.trim().isEmpty)
+        return;
     }
     setState(() {
       busy = true;
       error = '';
     });
+    submitted = !assisting && !paired ? chosen : null;
+    hiddenDuringAttempt = false;
     send('connect', {
       'url': chosen,
       if (assisting) ...{
@@ -340,7 +529,8 @@ class _PanelState extends State<Panel> {
         'usb': guestShare,
         'usbReceive': guestReceive,
       },
-      if (!assisting && !bound) 'password': password.text,
+      if (replacing) 'replaceUrl': pairedUrl,
+      if (!assisting && !paired) 'password': password.text,
     });
     password.clear();
   }
@@ -355,58 +545,101 @@ class _PanelState extends State<Panel> {
     child: Column(mainAxisSize: MainAxisSize.min, children: items),
   );
   Widget symbol(IconData icon) => Icon(icon, color: muted, size: 18);
-  Widget endpoint(
-    String url,
-    VoidCallback? tap, {
-    bool tick = false,
-    VoidCallback? remove,
-  }) {
-    final u = Uri.tryParse(url);
-    final empty = url.isEmpty;
-    final label = (bound && pairedUrl == url) || (temporary && chosen == url)
-        ? serverName
-        : history[url] ?? nearbyNames[url] ?? '';
+
+  String stateLabel(String? state) => switch (state) {
+    'ready' => '可用',
+    'untrusted' => '待核对',
+    'changed' => '身份变化',
+    'offline' => '离线',
+    'expired' => '证书过期',
+    'invalid' => '检查失败',
+    'incompatible' => '不兼容',
+    _ => '检查中',
+  };
+
+  Color get success => colors.brightness == Brightness.dark
+      ? const Color(0xff6dd7ab)
+      : const Color(0xff087751);
+  Widget endpoint(String url) {
+    final isPair = pairedUrl == url;
+    final session = isPair && currentSession;
+    final state = rowStates[url];
+    final name = isPair ? serverName : history[url] ?? nearbyNames[url] ?? '';
+    final uri = Uri.tryParse(url);
+    final warning = state == 'changed' || state == 'expired';
+    final positive =
+        session && live && mode != 'paused' || !session && state == 'ready';
+    final tone = positive
+        ? success
+        : warning
+        ? colors.error
+        : state == 'untrusted'
+        ? link
+        : muted;
     return Tooltip(
       message: url,
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-        dense: true,
-        onTap: tap,
-        leading: symbol(Icons.dns_outlined),
+        contentPadding: const EdgeInsets.only(left: 12, right: 5),
+        horizontalTitleGap: 11,
+        minLeadingWidth: 28,
+        leading: Container(
+          width: 33,
+          height: 33,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: (isPair ? link : muted).withValues(alpha: .105),
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Icon(
+            isPair ? Icons.link_rounded : Icons.dns_outlined,
+            color: isPair ? link : muted,
+            size: 18,
+          ),
+        ),
+        onTap: busy
+            ? null
+            : session
+            ? () => setState(() => navigate(_Screen.session))
+            : () {
+                fromManual = false;
+                request('probe', url);
+              },
         title: Text(
-          empty
-              ? '选择服务器'
-              : label.isNotEmpty
-              ? label
-              : u?.host ?? url,
+          name.isEmpty ? uri?.host ?? url : name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          empty
-              ? '附近 · 手动添加'
-              : label.isNotEmpty
-              ? '${u?.host}:${u?.port}  ·  ${u?.scheme == 'wss' ? 'TLS' : '本机'}'
-              : '${u?.scheme == 'wss' ? 'TLS' : '本机'}  ·  ${u?.port}',
+          uri?.authority ?? url,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: muted),
+          style: TextStyle(color: muted, fontSize: 12),
         ),
-        trailing: remove != null
-            ? TextButton(
-                onPressed: busy ? null : remove,
-                child: Text(
-                  tick && bound ? '移除' : '删除',
-                  style: TextStyle(color: colors.error),
-                ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.circle, size: 7, color: tone),
+            const SizedBox(width: 5),
+            Text(
+              session ? label : stateLabel(state),
+              style: TextStyle(fontSize: 12, color: tone),
+            ),
+            if (known(url))
+              IconButton(
+                tooltip: isPair ? '移除' : '删除',
+                onPressed: busy
+                    ? null
+                    : () => removeServer(url, paired: isPair),
+                icon: symbol(Icons.delete_outline),
               )
-            : tap == null
-            ? null
-            : Icon(
-                tick ? Icons.check_circle_rounded : Icons.chevron_right_rounded,
-                color: tick ? colors.primary : muted,
+            else
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10),
+                child: Icon(Icons.chevron_right_rounded, size: 18),
               ),
+          ],
+        ),
       ),
     );
   }
@@ -487,80 +720,100 @@ class _PanelState extends State<Panel> {
     );
   }
 
-  Widget moreMenu() {
-    const menuWidth = 180.0;
-    const inset = 6.0;
-    final itemStyle = MenuItemButton.styleFrom(
-      minimumSize: const Size(menuWidth - 2 * inset, 38),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      foregroundColor: colors.onSurface,
-      overlayColor: colors.primary,
-    );
-    Widget item(String action, String label, {bool? checked}) {
-      return MenuItemButton(
-        style: itemStyle,
-        onPressed: () =>
-            checked == null ? send(action) : send(action, {'value': !checked}),
-        trailingIcon: checked == true
-            ? Icon(Icons.check_rounded, size: 19, color: colors.primary)
-            : null,
-        child: Semantics(checked: checked, child: Text(label)),
-      );
-    }
-
-    return MenuAnchor(
-      controller: more,
-      consumeOutsideTap: true,
-      alignmentOffset: const Offset(-menuWidth / 2, 4),
-      style: MenuStyle(
-        alignment: AlignmentDirectional.bottomCenter,
-        backgroundColor: WidgetStatePropertyAll(colors.surface),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(inset)),
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(
-              color: colors.outlineVariant.withValues(alpha: .55),
+  Widget titleBar({bool showBack = false}) => header(
+    leading: showBack ? backButton() : null,
+    title: Row(
+      children: [
+        Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            color: accent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: const Icon(
+            Icons.cloud_upload_outlined,
+            color: Colors.white,
+            size: 16,
+          ),
+        ),
+        const SizedBox(width: 7),
+        Tooltip(
+          message: '$machine  ·  v$version',
+          child: const Text(
+            'CloudWork',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -.4,
             ),
           ),
         ),
-      ),
-      menuChildren: [
-        if (bound && !assisting) item('forget', '移除服务器…'),
-        item('update', '检查更新'),
-        item('silentUpdate', '自动静默更新', checked: silentUpdate),
-        item('check', '桌面自检'),
-        item('checkUsb', '检查 USB 组件'),
-        if (version.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
-            child: Text(
-              'v$version',
-              style: TextStyle(fontSize: 12, color: muted),
-            ),
-          ),
       ],
-      builder: (_, menu, _) => IconButton(
-        tooltip: '更多',
-        style: IconButton.styleFrom(
-          fixedSize: const Size.square(31),
-          minimumSize: Size.zero,
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          foregroundColor: muted,
-        ),
-        icon: const Icon(Icons.more_horiz, size: 17),
-        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+    ),
+    action: IconButton(
+      tooltip: '设置',
+      onPressed: busy
+          ? null
+          : () => setState(() {
+              beforeSettings = screen;
+              navigate(_Screen.settings);
+            }),
+      icon: symbol(Icons.settings_outlined),
+    ),
+  );
+
+  Widget backButton() => IconButton(
+    tooltip: '返回',
+    icon: symbol(Icons.arrow_back_rounded),
+    onPressed: committing || busy ? null : back,
+  );
+
+  Widget pageBar(String title) => header(
+    leading: backButton(),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+    action: const SizedBox.shrink(),
+  );
+
+  Widget settings() => panel(pageBar('设置'), [
+    Expanded(
+      child: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 22),
+        children: [
+          noteLabel('应用更新'),
+          card([
+            SwitchListTile(
+              title: const Text('自动静默更新'),
+              value: silentUpdate,
+              onChanged: (value) => send('silentUpdate', {'value': value}),
+            ),
+            rule(),
+            ListTile(
+              title: const Text('检查更新'),
+              trailing: Text('v$version'),
+              onTap: () => send('update'),
+            ),
+          ]),
+          noteLabel('诊断'),
+          card([
+            ListTile(title: const Text('桌面自检'), onTap: () => send('check')),
+            rule(),
+            ListTile(
+              title: const Text('检查 USB 组件'),
+              onTap: () => send('checkUsb'),
+            ),
+          ]),
+          if (error.isNotEmpty) note(''),
+        ],
       ),
-    );
-  }
+    ),
+  ]);
 
   Widget credentials() => Padding(
     padding: const EdgeInsets.only(bottom: 5),
     child: TextField(
       controller: password,
+      autofocus: true,
       style: const TextStyle(fontSize: 13),
       enabled: !busy,
       obscureText: true,
@@ -579,7 +832,7 @@ class _PanelState extends State<Panel> {
           vertical: 10,
         ),
         prefixIconConstraints: const BoxConstraints(minWidth: 38),
-        hintText: '设备接入密码',
+        hintText: '输入管理员提供的设备接入密码',
         prefixIcon: const Icon(Icons.lock_outline_rounded, size: 19),
         filled: true,
         fillColor: colors.surfaceContainer,
@@ -667,7 +920,7 @@ class _PanelState extends State<Panel> {
     final hint = restricted
         ? '旧授权仍有效，需在本机确认后切换。'
         : switch (desktop) {
-            'terminal' => '仅执行终端命令，不启动桌面控制。',
+            'terminal' => '可执行终端命令并查看主屏，不启用桌面操作。',
             'full' => '可操作前台键鼠和后台窗口，含 SSH 终端。',
             _ => '可操作后台窗口，含 SSH 终端。应用仍可能弹窗。',
           };
@@ -713,15 +966,21 @@ class _PanelState extends State<Panel> {
         if (previewReady) ...[
           SizedBox(height: tight ? 0 : 6),
           Text(
-            viewers > 0
-                ? '屏幕共享中 · $viewers 人观看'
-                : '主屏幕可按需观看',
+            viewers > 0 ? '屏幕共享中 · $viewers 人观看' : '主屏幕可按需观看',
             style: TextStyle(
               color: viewers > 0 ? colors.error : muted,
               fontSize: 12,
             ),
           ),
         ],
+        if (usbCleanupIssues > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              '有 $usbCleanupIssues 项 USB 清理未确认，请检查本机设备状态。',
+              style: TextStyle(color: colors.error, fontSize: 12),
+            ),
+          ),
         SizedBox(
           height: idle
               ? 6
@@ -786,7 +1045,9 @@ class _PanelState extends State<Panel> {
         ? '查找服务器'
         : draft
         ? '生成协助码'
-        : bound
+        : replacing
+        ? '切换并绑定'
+        : paired
         ? '连接'
         : '连接并绑定';
     final hint = approving
@@ -798,10 +1059,10 @@ class _PanelState extends State<Panel> {
         : live
         ? '断开后将取消登录自启'
         : draft
-        ? '仅向可信方提供协助码，对方可用你的身份执行 SSH 命令。\n$_monitorNotice'
+        ? '仅向可信方提供协助码，对方可用你的身份执行 SSH 命令，也可查看主屏。\n$_monitorNotice'
         : waiting
         ? '正在建立安全连接…'
-        : '连接将授权当前用户的 SSH 命令执行权并开启自启。\n$_monitorNotice';
+        : '连接将授权当前用户的 SSH 命令执行权和主屏查看，并开启自启。\n$_monitorNotice';
     final notice = error.isNotEmpty
         ? error
         : !live
@@ -962,17 +1223,17 @@ class _PanelState extends State<Panel> {
               Icon(
                 Icons.circle,
                 size: 7,
-                color: live && !paused ? accent : muted,
+                color: idle || live && !paused ? accent : muted,
               ),
               const SizedBox(width: 6),
               AnimatedSwitcher(
                 duration: motion(context, 160),
                 child: Text(
-                  label,
-                  key: ValueKey(label),
+                  idle ? '可用' : label,
+                  key: ValueKey(idle ? 'verified' : label),
                   style: TextStyle(
                     fontSize: 12,
-                    color: live && !paused ? link : muted,
+                    color: idle || live && !paused ? link : muted,
                   ),
                 ),
               ),
@@ -1007,203 +1268,691 @@ class _PanelState extends State<Panel> {
     ],
   );
 
-  Widget home() => panel(
-    header(
-      title: Row(
+  Widget connection() => panel(idle ? pageBar('授权与连接') : titleBar(), [
+    Expanded(
+      child: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 22),
         children: [
-          Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              color: accent,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: const Icon(
-              Icons.cloud_upload_outlined,
-              color: Colors.white,
-              size: 16,
-            ),
-          ),
-          const SizedBox(width: 7),
-          Tooltip(
-            message: '$machine  ·  v$version',
-            child: const Text(
-              'CloudWork',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -.4,
-              ),
-            ),
-          ),
-        ],
-      ),
-      action: moreMenu(),
-    ),
-    [
-      Expanded(
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          children: [
-            if (idle)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 1),
-                child: _Tabs(
-                  names: const ['长期绑定', '临时协助'],
-                  icons: const [
-                    Icons.link_rounded,
-                    Icons.support_agent_rounded,
-                  ],
-                  selected: draft ? 1 : 0,
-                  onSelect: busy ? null : (i) => switchMode(i == 1),
-                  color: accent,
-                ),
-              ),
-            summary(),
-            if (idle && !assisting && !bound && chosen.isNotEmpty)
-              credentials(),
-            if (temporary && expiresAt > 0)
-              _Countdown(
-                pin: pin,
-                until: expiresAt,
-                approval: approving,
-                visible: visible && !picking,
+          if (idle)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 1),
+              child: _Tabs(
+                names: const ['长期绑定', '临时协助'],
+                icons: const [Icons.link_rounded, Icons.support_agent_rounded],
+                selected: draft ? 1 : 0,
+                onSelect: busy ? null : (i) => switchMode(i == 1),
                 color: accent,
               ),
-            if (live && restricted)
-              TextButton(
-                onPressed: busy ? null : trust,
-                child: const Text('确认旧授权'),
+            ),
+          summary(),
+          if (idle && !assisting && !paired) credentials(),
+          if (temporary && expiresAt > 0)
+            _Countdown(
+              pin: pin,
+              until: expiresAt,
+              approval: approving,
+              visible: visible,
+              color: accent,
+            ),
+          if (live && restricted)
+            TextButton(
+              onPressed: busy ? null : trust,
+              child: const Text('确认旧授权'),
+            ),
+          if (approving)
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Text(
+                "请等待管理员输入协助码。批准后即可使用 SSH 终端和所选控制权限。",
+                textAlign: TextAlign.center,
+                style: TextStyle(color: muted),
               ),
-            if (approving)
+            ),
+          if (!approving) ...[
+            SizedBox(
+              height: idle
+                  ? 6
+                  : temporary || restricted || tight
+                  ? 0
+                  : 14,
+            ),
+            if (idle && replacing && !restricted)
+              hintCard(
+                '切换后沿用${desktop == "full"
+                    ? "完整控制"
+                    : desktop == "terminal"
+                    ? "仅终端"
+                    : "后台控制"}权限，${usb ? "共享本地 USB" : "不共享本地 USB"}，${usbReceive ? "接收远端 USB" : "不接收远端 USB"}。绑定成功后可调整。',
+                icon: Icons.verified_user_outlined,
+              )
+            else
+              controls(),
+          ],
+        ],
+      ),
+    ),
+    actions(),
+  ]);
+
+  Widget picker() {
+    final nearby = urls.where((url) => !known(url)).toList();
+    final fresh = !bound && history.isEmpty;
+    final empty = nearby.isEmpty && fresh;
+    void add() {
+      setState(() {
+        fromManual = true;
+        address.clear();
+        navigate(_Screen.manual);
+      });
+    }
+
+    final addButton = FilledButton.icon(
+      onPressed: busy ? null : add,
+      icon: const Icon(Icons.add, size: 17),
+      label: const Text('手动添加'),
+    );
+    Widget group(Iterable<String> list) => card([
+      for (final (i, url) in list.indexed) ...[
+        if (i > 0) rule(),
+        endpoint(url),
+      ],
+    ]);
+    return panel(titleBar(showBack: currentSession), [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(22, 5, 22, 6),
+        child: Row(
+          children: [
+            const Expanded(
+              child: Text(
+                '服务器',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+              ),
+            ),
+            IconButton(
+              tooltip: '刷新',
+              onPressed: scanning || busy ? null : () => setState(scan),
+              icon: symbol(Icons.refresh_rounded),
+            ),
+            if (!empty) ...[const SizedBox(width: 6), addButton],
+          ],
+        ),
+      ),
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
+          children: [
+            if (error.isNotEmpty) hintCard(error, warning: true),
+            if (confirmation.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.all(18),
-                child: Text(
-                  "请等待管理员输入协助码。批准后即可使用 SSH 终端和所选控制权限。",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: muted),
+                padding: const EdgeInsets.only(bottom: 8),
+                child: hintCard(
+                  confirmation,
+                  icon: Icons.check_circle_outline_rounded,
                 ),
               ),
-            if (!approving) ...[
-              SizedBox(
-                height: idle
-                    ? 6
-                    : temporary || restricted || tight
-                    ? 0
-                    : 14,
+            if (bound) ...[
+              noteLabel('已配对'),
+              card([endpoint(pairedUrl)]),
+            ],
+            if (history.isNotEmpty) ...[noteLabel('已保存'), group(history.keys)],
+            if (!empty) ...[
+              noteLabel(scanning ? '正在发现附近的服务器…' : '附近   ${nearby.length}'),
+              if (nearby.isNotEmpty)
+                group(nearby)
+              else if (!scanning)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, top: 3),
+                  child: Text(
+                    failed ? '发现失败，请刷新或手动添加。' : '未发现其他服务器，可使用 IP 或主机名添加。',
+                    style: TextStyle(color: muted, fontSize: 12.5),
+                  ),
+                ),
+            ] else ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 22, 20, 21),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(17),
+                  border: Border.all(color: colors.outlineVariant),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      link.withValues(alpha: .085),
+                      colors.surfaceContainer.withValues(alpha: .3),
+                    ],
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: link.withValues(alpha: .11),
+                      ),
+                      child: Icon(Icons.dns_outlined, color: link, size: 25),
+                    ),
+                    const SizedBox(height: 17),
+                    const Text(
+                      '添加第一台服务器',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      '先确认服务器身份，再选择长期绑定或临时协助。添加不会授予控制权。',
+                      style: TextStyle(
+                        color: muted,
+                        height: 1.55,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 39,
+                      child: addButton,
+                    ),
+                  ],
+                ),
               ),
-              controls(),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.wifi_find_rounded, color: muted, size: 16),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      scanning
+                          ? '正在发现附近的服务器…'
+                          : failed
+                          ? '发现失败，请检查网络后刷新。'
+                          : '附近没有发现新服务器。',
+                      style: TextStyle(color: muted, fontSize: 12.5),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ],
         ),
       ),
-      actions(),
-    ],
-  );
-  Widget picker() {
-    final past = history.keys.where((u) => u != chosen).toList();
-    final nearby = urls
-        .where((u) => u != chosen && !history.containsKey(u))
-        .toList();
-    return panel(
-      header(
-        leading: IconButton(
-          tooltip: '返回',
-          icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () => setState(() {
-            picking = false;
-            reset();
-          }),
-        ),
-        title: const Text('服务器', style: TextStyle(fontWeight: FontWeight.bold)),
-        action: IconButton(
-          tooltip: '刷新',
-          onPressed: scanning ? null : () => setState(scan),
-          icon: const Icon(Icons.refresh_rounded),
-        ),
-      ),
-      [
-        if (scanning) const LinearProgressIndicator(minHeight: 2),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            children: [
-              if (chosen.isNotEmpty) ...[
-                noteLabel(bound && !assisting ? '已配对' : '已选择'),
-                card([
-                  endpoint(
-                    chosen,
-                    () => choose(chosen),
-                    tick: true,
-                    remove: !assisting && (bound || history.containsKey(chosen))
-                        ? () => removeServer(chosen, paired: bound)
-                        : null,
-                  ),
-                ]),
-              ],
-              if (past.isNotEmpty) ...[
-                noteLabel('配对历史'),
-                card([
-                  for (final url in past)
-                    endpoint(
-                      url,
-                      () => choose(url),
-                      remove: () => removeServer(url, paired: false),
-                    ),
-                ]),
-              ],
-              noteLabel('附近   ${nearby.length}'),
-              if (nearby.isNotEmpty)
-                card([
-                  for (final (index, url) in nearby.indexed)
-                    _Rise(
-                      key: ValueKey(url),
-                      index: index,
-                      child: endpoint(url, () => choose(url)),
-                    ),
-                ])
-              else if (!scanning)
-                Center(
-                  child: Text(
-                    failed ? '发现失败，请手动添加' : '未发现其他服务器',
-                    style: TextStyle(color: muted),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (error.isNotEmpty) note(''),
-        Padding(
-          padding: const EdgeInsets.all(22),
-          child: Row(
-            children: [
+    ], maxHeight: 720);
+  }
+
+  // Address, server identity and authorization are separate commitments.
+  Widget stepLine(int step) {
+    final labels = ['地址', '验证', '保存'];
+    return Padding(
+      padding: const EdgeInsets.only(top: 3, bottom: 18),
+      child: Row(
+        children: [
+          for (final (i, label) in labels.indexed) ...[
+            if (i > 0)
               Expanded(
-                child: TextField(
-                  controller: address,
-                  decoration: InputDecoration(
-                    hintText: 'IP 或主机名',
-                    filled: true,
-                    fillColor: colors.surface,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Divider(
+                    color: i <= step ? link : colors.outlineVariant,
                   ),
-                  onSubmitted: (_) => add(),
                 ),
               ),
-              const SizedBox(width: 10),
-              FilledButton(onPressed: add, child: const Text('添加')),
-            ],
-          ),
-        ),
-      ],
-      maxHeight: 720,
+            DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: i == step
+                    ? accent
+                    : i < step
+                    ? link.withValues(alpha: .13)
+                    : colors.surfaceContainer,
+              ),
+              child: SizedBox.square(
+                dimension: 21,
+                child: Center(
+                  child: i < step
+                      ? Icon(Icons.check_rounded, color: link, size: 15)
+                      : Text(
+                          '${i + 1}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: i == step ? Colors.white : muted,
+                          ),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                color: i == step ? colors.onSurface : muted,
+                fontSize: 12.5,
+                fontWeight: i == step ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
-  void add() => send('address', {'url': address.text});
+  Widget hintCard(
+    String text, {
+    bool warning = false,
+    IconData icon = Icons.info_outline_rounded,
+  }) {
+    final tone = warning ? colors.error : link;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        decoration: BoxDecoration(
+          color: tone.withValues(alpha: warning ? .085 : .065),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 17, color: tone),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.5,
+                  color: warning ? tone : colors.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget formActions(Widget primary, [Widget? secondary]) => Padding(
+    padding: const EdgeInsets.fromLTRB(22, 12, 22, 18),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: primary,
+        ),
+        if (secondary != null) ...[const SizedBox(height: 7), secondary],
+      ],
+    ),
+  );
+
+  void editAddress() {
+    final raw = fromManual ? address.text : target;
+    navigate(_Screen.manual);
+    address.value = TextEditingValue(
+      text: raw,
+      selection: TextSelection.collapsed(offset: raw.length),
+    );
+  }
+
+  Widget manual() {
+    void check() {
+      if (screen != _Screen.manual || activeId != null || busy) return;
+      final url = address.text.trim();
+      if (url.isEmpty ||
+          url.length > 1024 ||
+          RegExp(r'[\s@?#]').hasMatch(url)) {
+        setState(
+          () => error = url.isEmpty ? '请输入 IP 或主机名' : '只填服务器地址，不要包含账号、密码或查询参数。',
+        );
+        return;
+      }
+      fromManual = true;
+      request('probe', url);
+    }
+
+    return panel(pageBar('手动添加'), [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(22, 10, 22, 0),
+          children: [
+            stepLine(0),
+            const Text(
+              '服务器地址',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '输入 IP 或主机名。端口默认为 7576。',
+              style: TextStyle(fontSize: 13, color: muted),
+            ),
+            const SizedBox(height: 15),
+            TextField(
+              controller: address,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.next,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(fontSize: 14),
+              onSubmitted: (_) => check(),
+              onChanged: (_) => setState(reset),
+              decoration: InputDecoration(
+                hintText: '例如 192.168.1.20 或 office.lan:7576',
+                hintStyle: TextStyle(fontSize: 13, color: muted),
+                prefixIcon: Icon(Icons.dns_outlined, color: muted, size: 19),
+                suffixIcon: address.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清空地址',
+                        icon: symbol(Icons.close_rounded),
+                        onPressed: () => setState(() {
+                          address.clear();
+                          reset();
+                        }),
+                      ),
+                filled: true,
+                fillColor: colors.surfaceContainer,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  borderSide: BorderSide(color: accent, width: 1.5),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (error.isNotEmpty)
+              hintCard(error, warning: true)
+            else
+              hintCard('仅检查服务和身份，不发送密码或授权。', icon: Icons.lock_outline_rounded),
+          ],
+        ),
+      ),
+      formActions(
+        FilledButton.icon(
+          onPressed: check,
+          icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+          iconAlignment: IconAlignment.end,
+          label: const Text('检查服务器'),
+        ),
+      ),
+    ], maxHeight: 410);
+  }
+
+  Widget verification() {
+    final state = result['state'] as String?;
+    final pending = activeId != null;
+    final ticket = (result['ticket'] as String? ?? '').isNotEmpty;
+    final code = result['code'] as String? ?? '';
+    final untrusted = state == 'untrusted';
+    final ready = state == 'ready';
+    final changed = state == 'changed';
+    final offline = state == 'offline';
+    final legacy =
+        idle && state == 'incompatible' && bound && target == pairedUrl;
+    final knownReady = ready && known(target);
+    final needsDisconnect = knownReady && !idle;
+    final adding = !known(target);
+    final bad =
+        changed ||
+        state == 'expired' ||
+        state == 'incompatible' ||
+        state == 'invalid' ||
+        state == 'timeout';
+    final tone = pending || untrusted
+        ? link
+        : bad
+        ? colors.error
+        : offline
+        ? muted
+        : success;
+    final uri = Uri.tryParse(target);
+    final host = uri != null && uri.hasAuthority ? uri.authority : target;
+    final server = (result['name'] as String? ?? '').trim();
+    final icon = untrusted
+        ? Icons.fingerprint_rounded
+        : ready
+        ? Icons.verified_rounded
+        : offline
+        ? Icons.cloud_off_rounded
+        : changed
+        ? Icons.gpp_bad_outlined
+        : Icons.error_outline_rounded;
+    final title = pending
+        ? (committing ? '正在保存…' : '正在检查服务器…')
+        : state == 'timeout'
+        ? '未收到响应'
+        : untrusted
+        ? '核对服务器身份'
+        : changed
+        ? '服务器身份已变化'
+        : ready
+        ? '服务器可用'
+        : offline
+        ? '服务器暂时离线'
+        : state == 'expired'
+        ? '证书不在有效期内'
+        : state == 'incompatible'
+        ? '未识别到设备服务'
+        : '无法完成检查';
+    void retry() {
+      request('probe', target);
+    }
+
+    void edit() => setState(editAddress);
+    Widget? secondary;
+    Widget primary;
+    if (pending) {
+      primary = OutlinedButton(
+        onPressed: committing ? null : back,
+        child: Text(committing ? '正在保存…' : '取消检查'),
+      );
+    } else if (untrusted) {
+      final valid = RegExp(r'^[A-F0-9]{4}( [A-F0-9]{4}){5}$').hasMatch(code);
+      primary = FilledButton(
+        onPressed: ticket && valid
+            ? () => request('trustServer', target)
+            : null,
+        child: const Text('已逐组核对，一致并信任'),
+      );
+      secondary = TextButton(onPressed: back, child: const Text('取消，不信任'));
+    } else if (needsDisconnect) {
+      primary = FilledButton(
+        onPressed: busy
+            ? null
+            : () {
+                setState(() => busy = true);
+                send('disconnect');
+              },
+        child: const Text('断开当前连接'),
+      );
+      secondary = TextButton(
+        onPressed: () => setState(() => navigate(_Screen.servers)),
+        child: const Text('保留连接，返回首页'),
+      );
+    } else if (knownReady || legacy) {
+      primary = FilledButton(
+        onPressed: () => setState(authorize),
+        child: const Text('前往授权'),
+      );
+    } else if (ready && ticket) {
+      primary = FilledButton.icon(
+        onPressed: () => request('saveServer', target),
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: const Text('保存到首页'),
+      );
+      secondary = TextButton(onPressed: edit, child: const Text('修改地址'));
+    } else {
+      primary = FilledButton.icon(
+        onPressed: state == 'invalid' ? edit : retry,
+        icon: Icon(
+          state == 'invalid' ? Icons.edit_outlined : Icons.refresh_rounded,
+          size: 18,
+        ),
+        label: Text(state == 'invalid' ? '修改地址' : '重新检查'),
+      );
+      if (state != 'invalid')
+        secondary = Row(
+          children: [
+            Expanded(
+              child: TextButton(onPressed: edit, child: const Text('修改地址')),
+            ),
+            if (ticket && adding && offline)
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => request('saveServer', target),
+                  child: const Text('仅保存地址'),
+                ),
+              ),
+          ],
+        );
+    }
+    final message = changed
+        ? '连接已阻止。向管理员确认公钥确已更换后，再移除原记录并重新添加。'
+        : needsDisconnect
+        ? '当前仍连接到另一台服务器。断开将取消登录自启，不会解除配对。'
+        : knownReady
+        ? '原配对会保留到新绑定成功。'
+        : legacy
+        ? '旧版服务器不支持检查。重连仍需验证原配对。'
+        : ready
+        ? '保存后可从首页选择这台服务器。只有授权并连接后，对方才能访问本机。'
+        : offline && adding
+        ? '${result["text"] ?? "请检查网络与服务状态。"}\n仅保存地址不会建立信任。'
+        : result['text'] as String? ?? '请检查地址或稍后重试。';
+    return panel(pageBar(adding ? '添加服务器' : '服务器检查'), [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(22, 7, 22, 0),
+          children: [
+            if (adding) stepLine(ready || operation == 'saveServer' ? 2 : 1),
+            Row(
+              children: [
+                Container(
+                  width: 39,
+                  height: 39,
+                  decoration: BoxDecoration(
+                    color: tone.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: pending
+                      ? SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: tone,
+                            value: MediaQuery.disableAnimationsOf(context)
+                                ? .72
+                                : null,
+                          ),
+                        )
+                      : Icon(icon, color: tone, size: 23),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (!pending &&
+                          server.isNotEmpty &&
+                          server != 'CloudWork' &&
+                          server != host)
+                        Text(
+                          server,
+                          style: TextStyle(color: muted, fontSize: 12.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              host,
+              textDirection: TextDirection.ltr,
+              style: TextStyle(
+                color: colors.onSurface,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 13),
+            if (pending)
+              Text(
+                committing ? '正在写入本机服务器列表。' : '正在验证服务类型和服务器身份。',
+                style: TextStyle(color: muted, fontSize: 13),
+              )
+            else if (untrusted) ...[
+              Text(
+                '在可信管理端打开「服务器设置」，比对下方 6 组服务器核对码。',
+                style: TextStyle(color: muted, height: 1.45, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  vertical: 13,
+                  horizontal: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: link.withValues(alpha: .08),
+                  border: Border.all(color: link.withValues(alpha: .32)),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    code,
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(
+                      color: link,
+                      fontSize: 19,
+                      fontFamily: 'Consolas',
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: .3,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '不一致或无法核实时请取消。信任只会保存服务器，不会授权控制。',
+                style: TextStyle(fontSize: 12.5, color: muted, height: 1.5),
+              ),
+            ] else
+              hintCard(
+                message,
+                warning: bad && !legacy,
+                icon: ready
+                    ? Icons.lock_outline_rounded
+                    : Icons.info_outline_rounded,
+              ),
+            if (error.isNotEmpty) note(''),
+          ],
+        ),
+      ),
+      formActions(primary, secondary),
+    ], maxHeight: untrusted ? 510 : 415);
+  }
+
   Widget noteLabel(String s) => Padding(
     padding: const EdgeInsets.fromLTRB(6, 12, 0, 8),
     child: Text(
@@ -1215,15 +1964,10 @@ class _PanelState extends State<Panel> {
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
       const SingleActivator(LogicalKeyboardKey.escape): () {
-        if (more.isOpen) {
-          more.close();
-        } else if (picking) {
-          setState(() {
-            picking = false;
-            reset();
-          });
-        } else {
+        if (onList && !currentSession || screen == _Screen.session) {
           send('hide');
+        } else {
+          back();
         }
       },
     },
@@ -1255,8 +1999,14 @@ class _PanelState extends State<Panel> {
               ],
             ),
             child: KeyedSubtree(
-              key: ValueKey(picking),
-              child: picking ? picker() : home(),
+              key: ValueKey(screen),
+              child: switch (screen) {
+                _Screen.servers => picker(),
+                _Screen.manual => manual(),
+                _Screen.verify => verification(),
+                _Screen.settings => settings(),
+                _Screen.authorize || _Screen.session => connection(),
+              },
             ),
           ),
         ),

@@ -54,6 +54,10 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 @media(max-width:760px){.workspace.wide{padding-inline:18px}.fleet-search input[type=search]{font-size:16px}}@media(max-width:470px){.workspace.wide{padding-inline:14px}.host-card{padding:15px}.tabs{gap:18px}.tabs button{font-size:13px}}
 .host-card .status.ok:before{animation:none}.host-card .status.warn{color:var(--warn)}.host-card .meter{background:var(--hover)}
 @container(max-width:629px){.compact .host-card{gap:8px;padding:12px 14px}.compact .fleet-label .icon,.compact .fleet-tags,.compact .fleet-data .meter{display:none}.compact .fleet-data{grid-template-columns:auto 1fr auto;gap:6px;justify-items:center}.compact .fleet-line{display:grid;gap:3px;font-size:12px}.compact .fleet-line span:first-child{width:auto}.compact .fleet-line b{min-width:0;text-align:left}.compact .fleet-traffic{border-top:1px solid var(--line);padding-top:7px}}
+.join-step+.join-step{margin-top:19px;padding-top:18px;border-top:1px solid var(--line)}.join-step>h3{display:flex;align-items:center;gap:8px}.join-step>h3 span{display:grid;place-items:center;width:23px;height:23px;flex:none;border-radius:50%;font-size:13px;color:var(--accent);background:var(--soft)}
+.join-modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:18px 28px;margin-top:16px}.join-modes>div{display:grid;grid-template-rows:auto 1fr auto;justify-items:start}.join-modes strong{display:flex;gap:7px;align-items:center}.join-modes p{margin:5px 0 11px}.join-modes strong svg{color:var(--accent)}
+#keys .server-check{margin-top:13px;padding:13px 15px;border-radius:10px;background:var(--sub)}.server-check>p:first-child{margin:0}.server-check button{min-width:96px;background:var(--bg)}.server-check button:hover{background:var(--hover)}
+.server-check code{display:block;margin-top:4px;font:600 16px/1.5 ui-monospace,Consolas,monospace;color:var(--accent);overflow-wrap:normal;text-wrap:balance;user-select:all}
 /*%%VIEW_STYLES%%*/
 .host-card{position:relative;user-select:none}.host-card .grip{display:grid;place-items:center;flex:none;cursor:grab;touch-action:none;color:var(--muted);border-radius:6px}.grip:before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.45px,transparent 1.65px) 0 0/6px 6px}.grip:hover,.moving .grip{color:var(--blue);background:var(--hover)}.host-card.moving{cursor:grabbing;opacity:.62}.host-card.drop-target{outline:2px solid var(--blue);outline-offset:2px;background:var(--hover)}
 .host-card .fleet-top{padding-right:26px}.host-card .grip{position:absolute;right:7px;top:7px;width:32px;height:36px;z-index:1}
@@ -77,7 +81,7 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 <div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="var(--blue)"/><path d="M12 22H10a5 5 0 0 1-1-9.9A7 7 0 0 1 22.6 13 4.6 4.6 0 0 1 22 22h-2M13 17l3-3 3 3m-3-3v11" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>CloudWork</div>
 <button class="mini" data-icon="rail" id="collapse" aria-label="收起侧栏"></button></div>
 <div class="railbody"><label class="search" data-icon="search"><input id="search" type="search" placeholder="搜索设备" aria-label="搜索设备" autocomplete="off"><kbd>Ctrl K</kbd></label>
-<nav aria-label="管理功能"><button data-icon="device" data-view="devices" aria-pressed="true">设备总览</button><button data-icon="plug" data-view="usb" aria-pressed="false">USB 设备</button><button data-icon="key" data-view="keys" aria-pressed="false">接入密码</button><button data-icon="server" data-view="settings" aria-pressed="false">服务器设置</button></nav>
+<nav aria-label="管理功能"><button data-icon="device" data-view="devices" aria-pressed="true">设备总览</button><button data-icon="plug" data-view="usb" aria-pressed="false">USB 设备</button><button data-icon="key" data-view="keys" aria-pressed="false">接入设备</button><button data-icon="server" data-view="settings" aria-pressed="false">服务器设置</button></nav>
 <div class="caption">我的设备</div><div id="list" aria-busy="true"><div class="skeleton"></div></div>
 <div class="caption">临时协助</div><div id="guests"></div><button data-icon="create" id="assist">输入协助码</button></div>
 <div class="bottom"><button id="hub" data-icon="server" aria-expanded="false"><span id="title" class="truncate">CloudWork</span></button>
@@ -97,9 +101,18 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 <div class="view-switch" role="group" aria-label="总览布局"><button class="mini" data-icon="grid" id="gridView" aria-label="网格视图" title="网格视图" aria-pressed="true"></button><button class="mini" id="listView" data-icon="rows" aria-label="列表视图" title="列表视图" aria-pressed="false"></button><button class="mini" id="coverView" data-icon="device" aria-label="截图封面" title="截图封面" aria-pressed="false"></button></div></div>
 <div id="fleetRows" class="fleet-grid" aria-busy="true"><div class="skeleton"></div></div></div><div id="detail" hidden></div></section>
 <section id="usb" hidden></section>
-<section id="keys" hidden><div class="intro head"><div><h2>设备接入密码</h2><small>为新设备长期绑定此服务器。停用、到期或撤销密码不影响已绑定设备。</small></div><button id="create" class="primary">新建接入密码</button></div><div id="key-list" class="stack"></div></section>
+<section id="keys" hidden><h1 class="intro">接入设备</h1>
+<div class="box intro"><section class="join-step"><h3><span>1</span>添加并核对服务器</h3>
+<p>在 Windows 客户端首页选择附近的服务器<bdi id="join-name"></bdi>，或点「手动添加」输入 IP 或主机名。请勿填写管理页网址。</p>
+<div class="server-check"></div></section>
+<section class="join-step"><h3><span>2</span>在客户端选择已保存的服务器，再授权</h3>
+<div class="join-modes"><div><strong data-icon="key">长期绑定</strong><p>将接入密码私下交给设备使用者，在客户端输入。绑定后可直接重连。</p><button id="create" class="primary">新建接入密码</button></div>
+<div><strong data-icon="assist">临时协助</strong><p>请对方在客户端生成六位协助码，在此输入。仅限本次，不绑定设备。</p><button id="join-assist">输入协助码</button></div></div></section></div>
+<div class="intro"><h2>设备接入密码</h2><p>停用、到期或撤销密码只会阻止新绑定，不影响已绑定设备。</p></div>
+<div id="key-list" class="stack"></div></section>
 <section id="settings" class="stack" hidden>
 <section class="box head"><div><h3>服务器名称</h3><p id="display"></p></div><button id="rename">设置服务器名称</button></section>
+<section class="box server-check"></section>
 <section class="box"><div class="head"><div><h3>MCP 接入</h3><p><code id="endpoint"></code></p></div><button id="client">签发统一令牌</button></div><p>统一令牌支持在每个会话中选择设备。需要限制在一台设备时，请在设备管理中签发单机令牌，单机令牌在服务重启后失效。</p></section>
 <section class="box" id="server-usb"><h3>服务器本机 USB/IP</h3><div class="group"><label class="switch">共享本地 USB 设备<input id="server-usb-enabled" type="checkbox" role="switch" disabled></label><label class="switch">接收远端 USB 设备<input id="server-usb-receive" type="checkbox" role="switch" disabled></label></div><small id="server-usb-state">正在读取设置…</small></section>
 <footer>v%%VERSION%%</footer></section></div></main>
@@ -119,11 +132,15 @@ el('#endpoint').textContent=remote?'仅服务器本机可用':location.origin+'/
 window.addEventListener('pageshow',e=>{if(remote&&e.persisted)location.reload()})
 window.addEventListener('pagehide',()=>{if(dialog.open)dialog.close()})
 async function api(path,data={}){
+  const unconfirmed=()=>Object.assign(Error('连接中断，无法确认结果。请刷新状态后再操作。'),{unconfirmed:true})
+  const timed=path==='assist'||path==='keys'||(path==='server-name'&&data.name===undefined)
+  const signal=timed?globalThis.AbortSignal?.timeout?.(15000):undefined
   let res
-  try{res=await fetch('/'+path,{method:'POST',headers:{'X-CloudWork':admin,'Content-Type':'application/json'},body:JSON.stringify(data),redirect:'error'})}
-  catch{throw Error('连接中断，无法确认结果。请刷新状态后再操作。')}
+  try{res=await fetch('/'+path,{method:'POST',headers:{'X-CloudWork':admin,'Content-Type':'application/json'},body:JSON.stringify(data),redirect:'error',signal})}
+  catch{throw unconfirmed()}
   if(remote&&res.status===401){location.replace('/');throw Error('登录已过期')}
   const reply=await res.json().catch(()=>null)
+  if((path==='assist'||(path==='keys'&&data.action))&&(!reply||res.status>=500))throw unconfirmed()
   if(!res.ok||!reply)throw Error(reply?.error||(res.status===403?'管理授权无效，请重新打开管理页面。':'请求失败，请刷新后重试。'))
   return reply
 }
@@ -165,6 +182,7 @@ function field(title,name,attrs={},tag='input'){
   wrap.append(input);return wrap
 }
 function promptFor(title,items,action,save,danger=false){
+  if(dialog.open||busy)return
   message();el('#heading').textContent=title;fields.replaceChildren(...items);error.textContent=''
   submit.textContent=action;submit.className=danger?'danger solid':'primary';cancel.textContent='取消'
   form.onsubmit=async e=>{
@@ -172,8 +190,9 @@ function promptFor(title,items,action,save,danger=false){
     busy=submit.disabled=cancel.disabled=true;error.textContent=''
     try{
       const after=await save(Object.fromEntries(new FormData(form)))
+      if(!dialog.open)return
       if(after)after();else dialog.close()
-    }catch(e){error.textContent=e.message}
+    }catch(e){if(dialog.open)error.textContent=e.message}
     finally{busy=submit.disabled=cancel.disabled=false}
   }
   dialog.showModal()
@@ -182,16 +201,19 @@ function promptFor(title,items,action,save,danger=false){
 cancel.onclick=()=>dialog.close()
 dialog.oncancel=e=>{if(busy)e.preventDefault()}
 dialog.onclose=()=>{if(!dialog.open){form.onsubmit=null;fields.replaceChildren()}}
-function secret(title,value){
+function secret(title,value,hint='仅显示一次。请立即复制并妥善保存，关闭后无法再次查看。'){
   el('#heading').textContent=title;cancel.textContent='关闭';submit.textContent='复制'
   const text=Object.assign(node('textarea'),{readOnly:true,rows:3,value,spellcheck:false})
   text.setAttribute('aria-label',title)
-  fields.replaceChildren('仅显示一次。请立即复制并妥善保存，关闭后无法再次查看。',text)
+  fields.replaceChildren(hint,text)
   text.select()
+  let copying=false
   form.onsubmit=async e=>{
-    e.preventDefault();text.select();const handler=form.onsubmit
+    e.preventDefault();if(copying)return
+    copying=true;error.textContent='';submit.textContent='复制';text.select();const handler=form.onsubmit
     try{await navigator.clipboard.writeText(text.value);if(form.onsubmit===handler)submit.textContent='已复制'}
     catch{if(form.onsubmit===handler)error.textContent='无法访问剪贴板，请手动复制。'}
+    finally{copying=false}
   }
 }
 
@@ -210,7 +232,30 @@ function restoreSelect(select,key){
 }
 const detailTabs=['overview','performance','network','access','usb','info','token']
 const date=ms=>new Date(ms).toLocaleString('zh-CN',{dateStyle:'medium',timeStyle:'short',hour12:false})
-function showName({name,display}){
+function showServerCheck(identityCode,display='',hint='此服务器未提供核对码。如果客户端要求核对身份，请取消连接。'){
+  el('#join-name').textContent=display?'「'+display+'」':''
+  for(const box of document.querySelectorAll('.server-check')){
+    if(typeof identityCode!=='string'||!/^[A-F0-9]{4}( [A-F0-9]{4}){5}$/.test(identityCode)){
+      box.replaceChildren(node('p','',hint));continue
+    }
+    if(box.querySelector('code')?.textContent===identityCode)continue
+    const row=node('div','head'),info=node('div'),code=node('code','',identityCode)
+    const copy=btn('复制核对码',async()=>{
+      if(copy.disabled||!code.isConnected)return
+      if(Date.now()-currentDisplay>20000){showServerCheck(null,'','正在重新读取服务器身份…');refresh(true);return}
+      copy.disabled=true
+      try{await navigator.clipboard.writeText(identityCode);copy.textContent='已复制'}
+      catch{if(code.isConnected){window.getSelection()?.selectAllChildren(code);copy.textContent='请手动复制'}}
+      finally{copy.disabled=false}
+    })
+    copy.setAttribute('aria-live','polite')
+    copy.onblur=()=>{copy.textContent='复制核对码'}
+    info.append(node('strong','','服务器核对码'),code);row.append(info,copy)
+    box.replaceChildren(row,node('p','','客户端添加服务器时，若提示确认身份，请通过可信渠道逐组核对。6 组完全一致才可保存，否则请取消。核对码不是接入密码。'))
+  }
+}
+function showName({name,display,identityCode}){
+  currentDisplay=Date.now();showServerCheck(identityCode,display)
   current=name;el('#title').textContent=el('#display').textContent=display;document.title=display+' · 设备管理'
   if(view==='settings')el('#crumbName').textContent=display
   el('#rename').textContent=name?'修改服务器名称':'设置服务器名称'
@@ -222,13 +267,22 @@ el('#rename').onclick=()=>promptFor('服务器名称',[
 el('#client').onclick=()=>promptFor('签发统一令牌',['新令牌可访问所有已开放的设备。原统一令牌和关联会话将立即失效。'],'签发',async()=>{
   const {token}=await api('client');return ()=>secret('统一 Bearer 令牌',token)
 })
-el('#assist').onclick=()=>promptFor('接受临时协助请求',[
-  field('客户端显示的六位协助码','pin',{id:'pin',inputMode:'numeric',pattern:'[0-9]{6}',autocomplete:'one-time-code',placeholder:'000000',
-    oninput(e){e.target.value=e.target.value.replace(/\s+/g,'')}}),
-  '请核对协助码。新版客户端允许通过 SSH 执行命令；桌面和 USB 由对方控制。本次连接不绑定设备，结束后不会撤销已执行的操作。'
-],'开始协助',async({pin})=>{
-  const result=await api('assist',{pin});openDevice(result.id);message('临时协助已连接。',true)
-})
+el('#join-assist').onclick=el('#assist').onclick=()=>{
+  let enteredAt=Date.now()
+  const code=field('客户端显示的六位协助码','pin',{id:'pin',inputMode:'numeric',pattern:'[0-9]{6}',autocomplete:'one-time-code',placeholder:'000000',
+    oninput(e){e.target.value=e.target.value.replace(/\s+/g,'');enteredAt=Date.now();error.textContent=''}})
+  promptFor('接受临时协助请求',[code,
+    node('small','','请对方在客户端核对并选择此服务器，再生成协助码。3 分钟内仅可用一次，过期请重新生成。'),
+    '请核对协助码。新版客户端允许通过 SSH 执行命令；桌面和 USB 由对方控制。本次连接不绑定设备，结束后不会撤销已执行的操作。'
+  ],'开始协助',async({pin})=>{
+    const input=code.querySelector('input');input.readOnly=true
+    try{
+      if(!/^[0-9]{6}$/.test(pin))throw Error('请输入六位数字协助码。')
+      if(Date.now()-enteredAt>=180000)throw Error('协助码已过期，请对方重新生成。')
+      return await saveEnrollment('assist',{pin})
+    }catch(e){input.value='';input.readOnly=false;input.focus();throw e}
+  })
+}
 
 function healthText(h){
   if(!h)return ''
@@ -422,7 +476,7 @@ document.addEventListener('keydown',e=>{
 })
 search.oninput=()=>renderRail()
 search.onkeydown=e=>{if(e.key==='Enter')el('aside [data-device]')?.click()}
-el('#add').onclick=()=>{switchView('keys');el('#create').click()}
+el('#add').onclick=()=>switchView('keys')
 function renderRail(){
   const key=JSON.stringify([selected,view,search.value,devices.map(d=>[d.id,d.name,d.note,d.enrollmentName,d.online,d.paused,d.temporary])])
   if(key===railKey)return
@@ -623,7 +677,7 @@ function renderFleet(){
     parkCovers(true)
     const blank=devices.length?'filtered':'empty'
     if(fleetRows.firstChild?.dataset?.blank===blank)return
-    const box=devices.length?empty('search','没有匹配的设备','请更改搜索词或状态筛选。',btn('清除筛选',resetFleet)):empty('device','还没有设备','创建设备接入密码以长期绑定设备，或输入对方提供的六位协助码。',btn('输入协助码',()=>el('#assist').click()))
+    const box=devices.length?empty('search','没有匹配的设备','请更改搜索词或状态筛选。',btn('清除筛选',resetFleet)):empty('device','还没有设备','请先在客户端添加服务器，再选择长期绑定或临时协助。',btn('接入设备',()=>el('#add').click()))
     box.dataset.blank=blank;fleetRows.replaceChildren(box);return
   }
   // Reuse buttons so polling keeps keyboard focus, meter animation and pointer targets.
@@ -664,7 +718,7 @@ function renderDetail(slide=false){
   fleet.hidden=!summary;detail.hidden=!d
   if(!summary)leaveCovers()
   el('#section').hidden=!!d;el('#back').hidden=!d
-  el('#crumbName').textContent=d?d.name:view==='keys'?'设备接入密码':view==='settings'?el('#title').textContent:''
+  el('#crumbName').textContent=d?d.name:view==='settings'?el('#title').textContent:''
   el('#crumbName').previousElementSibling.toggleAttribute('hidden',!el('#crumbName').textContent)
   if(!d){detailKey='';detail.replaceChildren();renderFleet();return}
   if(d.temporary&&tab==='token')tab='overview'
@@ -723,14 +777,33 @@ function replaceCards(list,cards){
   const next=[...card.querySelectorAll('button,input')].find(n=>n.tagName===active.tagName&&n.id===active.id&&n.dataset.key===active.dataset.key&&n.textContent===active.textContent)
   if(next&&!next.disabled)next.focus({preventScroll:true})
 }
+// A lost response can still mean the server issued a password or accepted a PIN.
+async function saveEnrollment(path,data){
+  let reply
+  try{reply=await api(path,data)}catch(e){if(!e.unconfirmed)throw e}
+  const assist=path==='assist',create=data.action==='create'
+  if(!reply||(assist&&!reply.id)||(create&&(!reply.key||!reply.password)))return ()=>{
+    el('#heading').textContent='无法确认操作结果'
+    fields.replaceChildren(assist?'协助可能已获批准。请先刷新设备列表，不要重复提交协助码。':
+      create?'密码可能已生成。请先刷新列表，撤销未收到密码的新记录，再重新创建。':'更改可能已保存。请刷新接入密码列表后再操作。')
+    cancel.textContent='关闭';submit.textContent='刷新状态';submit.className='primary'
+    form.onsubmit=e=>{e.preventDefault();dialog.close();refresh(true)}
+  }
+  if(assist)return ()=>{dialog.close();openDevice(reply.id);message('已接受临时协助请求。',true)}
+  return ()=>{
+    if(create)secret(reply.key.name+' · 接入密码',reply.password,'仅显示一次。请立即复制并私下交给设备使用者，在客户端「长期绑定」中输入。')
+    else dialog.close()
+    el('#key-list').inert=true;refresh()
+  }
+}
 el('#create').onclick=()=>promptFor('新建接入密码',[
-  field('标签','name',{maxLength:40,placeholder:'例如：开发环境'}),
-  field('有效天数 · 0 为永久','days',{type:'number',min:0,max:3650,value:0}),
-  field('可使用次数 · 0 为不限','maxUses',{type:'number',min:0,max:1000000,value:0}),
-  node('small','','仅用于绑定新设备，不可登录管理页面。请仅向可信人员提供。')
-],'生成密码',async({name,days,maxUses})=>{
-  const reply=await api('keys',{action:'create',name:name.trim(),days:Number(days),maxUses:Number(maxUses)})
-  refresh();return ()=>secret(reply.key.name+' · 接入密码',reply.password)
+  field('用途标签（不是密码）','name',{maxLength:40,placeholder:'例如：工作电脑'}),
+  field('有效天数 · 0 为永久','days',{type:'number',min:0,max:3650,value:1}),
+  field('可使用次数 · 0 为不限','maxUses',{type:'number',min:0,max:1000000,value:1}),
+  node('small','','默认 1 天内使用 1 次。仅用于绑定新设备，不能登录管理页，不限制绑定后的连接时长。')
+],'生成密码',({name,days,maxUses})=>{
+  if(!name.trim())throw Error('请输入接入密码标签。')
+  return saveEnrollment('keys',{action:'create',name:name.trim(),days:Number(days),maxUses:Number(maxUses)})
 })
 function keyCard(k){
   const {name,id,uses,maxUses,enabled,expiresAt}=k
@@ -745,16 +818,19 @@ function keyCard(k){
     meter.append(fill);box.append(meter)
   }
   box.append(node('p','meta','创建于 '+date(k.createdAt)+'　·　'+(expiresAt?'到期 '+date(expiresAt):'永久有效')))
-  const change=async(action,data={})=>{await api('keys',{action,id,...data});refresh()}
+  const change=(action,data={})=>saveEnrollment('keys',{action,id,...data})
   actions.append(btn('重命名',()=>promptFor('修改接入标签',[field('标签','name',{value:name,maxLength:40})],'保存',data=>change('rename',{name:data.name.trim()}))))
   const toggle=enabled?'停用':'启用'
   if(!expired&&!used)actions.append(btn(toggle,()=>promptFor(toggle+'接入密码',[toggle+'「'+name+'」？不影响已绑定设备。'],toggle,()=>change(enabled?'disable':'enable'))))
   actions.append(btn('撤销',()=>promptFor('永久撤销接入密码',['永久移除「'+name+'」？此操作不可撤回，已绑定设备仍能连接。'],'撤销',()=>change('revoke'),true),'danger'))
   return box
 }
+function keyListNote(text){
+  const list=el('#key-list');keysSynced=0;list.inert=false;list.replaceChildren(node('p','',text))
+}
 function renderKeys(){
   const list=el('#key-list')
-  if(!keys.length)return list.replaceChildren(empty('key','尚未创建接入密码','使用不同标签区分设备来源，便于独立停用或轮换。',btn('新建接入密码',()=>el('#create').click())))
+  if(!keys.length)return list.replaceChildren(node('p','','尚未创建接入密码。'))
   replaceCards(list,keys.map(keyCard))
 }
 
@@ -785,6 +861,9 @@ function switchView(next){
     const active=view===b.dataset.view;b.setAttribute('aria-pressed',String(active));el('#'+b.dataset.view).hidden=!active
   }
   el('#section').textContent=el('[data-view='+next+']').textContent
+  el('#add').hidden=view==='keys'
+  if(view==='keys'||view==='settings')showServerCheck(null,'','正在读取服务器身份…')
+  if(view==='keys')keyListNote('正在读取接入密码…')
   el('main').scrollTop=0;closeMenu();renderRail();renderDetail()
   if(narrow.matches)rail(false)
   refresh()
@@ -805,11 +884,21 @@ async function refresh(force=false){
     devices=rows
     renderDevices()
   })]
-  if(!currentDisplay||view==='settings'||Date.now()-currentDisplay>20000||force)requests.push(api('server-name').then(data=>{if(n===epoch){showName(data);currentDisplay=Date.now()}}))
+  if(!currentDisplay||view==='settings'||view==='keys'||Date.now()-currentDisplay>20000||force)requests.push(api('server-name').then(data=>{
+    if(n===epoch)showName(data)
+  },e=>{
+    if(n===epoch){currentDisplay=0;showServerCheck(null,'','无法读取服务器身份，请刷新后再核对。')}
+    throw e
+  }))
   if(view==='keys')requests.push(api('keys').then(rows=>{
     if(n!==epoch)return
-    if(JSON.stringify(rows)!==JSON.stringify(keys)||!el('#key-list').childElementCount||rows.some(k=>k.expiresAt&&k.expiresAt<=Date.now()&&k.expiresAt>keysSynced)){keys=rows;renderKeys()}
-    keysSynced=Date.now()
+    el('#key-list').inert=false
+    const now=Date.now()
+    if(!keysSynced||JSON.stringify(rows)!==JSON.stringify(keys)||rows.some(k=>k.expiresAt&&k.expiresAt<=now&&k.expiresAt>keysSynced)){keys=rows;renderKeys()}
+    keysSynced=now
+  },e=>{
+    if(n===epoch)keyListNote('无法读取接入密码，请刷新后重试。')
+    throw e
   }))
   if(view==='settings')requests.push(api('usb').then(data=>{if(n===epoch)showUsb(data)}))
   const replies=await Promise.allSettled(requests)

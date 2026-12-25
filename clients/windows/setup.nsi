@@ -25,6 +25,16 @@ Var Previous
 ; Extract, which also keeps the tray out until all files are closed.
 !macro LockProgram operation
   SetShellVarContext current
+  ; Local mutexes cannot serialize a service-session install with the user's tray.
+  System::Call 'kernel32::GetCurrentProcessId() i .r0'
+  System::Call 'kernel32::ProcessIdToSessionId(i r0, *i .r1) i .r2'
+  StrCmp $2 0 noninteractive
+  StrCmp $1 0 noninteractive session_ok
+  noninteractive:
+    SetErrorLevel 3
+    DetailPrint "请从登录用户的交互桌面运行安装或卸载程序，不能在会话 0 中执行。"
+    Abort
+  session_ok:
   StrCmp $INSTDIR "$LOCALAPPDATA\Programs\CloudWork" 0 foreign
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\CloudWork.Extract") p .r0 ?e'
   Pop $1
@@ -63,14 +73,17 @@ Var Previous
   StrCpy $RestartTray 0
 !macroend
 
-!macro PrepareExisting
+!macro CheckExisting
   ReadRegStr $0 HKCU "${Entry}" "UninstallString"
   StrCmp $0 '"$INSTDIR\Uninstall.exe"' 0 foreign
   IfFileExists "$INSTDIR\Uninstall.exe" 0 foreign
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0'
   IntOp $0 $0 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
   StrCmp $0 0 0 foreign
-  ; Use our own preflight, never launch an executable from the old directory.
+!macroend
+
+!macro PrepareExisting operation
+  ; Use our own preflight, never use the previous installation for preflight.
   File /oname=PrepareUpgrade.exe "${STAGE}/CloudWork.exe"
   DetailPrint "正在退出旧版 CloudWork 并等待文件释放…"
   ClearErrors
@@ -79,7 +92,17 @@ Var Previous
   StrCmp $RestartTray 0 prepared
   StrCmp $RestartTray 10 prepared
   StrCmp $RestartTray 11 prepared
+  !if "${operation}" == "install"
+    ; The old tray acknowledged exit but a runtime file stayed locked. Never
+    ; move either tree. Uninstall does not opt into relaunching the application.
+    StrCmp $RestartTray 20 stopped_busy
+    StrCmp $RestartTray 21 stopped_busy busy
+    stopped_busy:
+      IntOp $RestartTray $RestartTray - 10
+      Goto resume_old
+  !else
   Goto busy
+  !endif
   prepared:
 !macroend
 
@@ -95,12 +118,13 @@ Section
   SetOutPath "$PLUGINSDIR"
   IfErrors incomplete
   IfFileExists "$INSTDIR\*.*" 0 publish
-  !insertmacro PrepareExisting
+  !insertmacro CheckExisting
   ; Keep unknown legacy files intact. Never prune manual backups as verified updates.
   ClearErrors
   IfFileExists "$PLUGINSDIR\payload\development-public.pem" cert_done
   IfFileExists "$INSTDIR\development-public.pem" 0 cert_done
-  CopyFiles /SILENT /FILESONLY "$INSTDIR\development-public.pem" "$PLUGINSDIR\payload"
+  System::Call 'kernel32::CopyFileW(w "$INSTDIR\development-public.pem", w "$PLUGINSDIR\payload\development-public.pem", i 1) i .r0'
+  StrCmp $0 0 incomplete
   cert_done:
   CreateDirectory "$LOCALAPPDATA\CloudWork\backups"
   GetTempFileName $0 "$LOCALAPPDATA\CloudWork\backups"
@@ -108,16 +132,19 @@ Section
   StrCpy $Previous "$0.previous"
   Delete "$0"
   IfErrors incomplete
+  !insertmacro PrepareExisting install
+  ClearErrors
   Rename "$INSTDIR" "$Previous"
-  IfErrors incomplete
+  IfErrors resume_old
   DetailPrint "旧版已备份至 $Previous"
   publish:
   ClearErrors
   Rename "$PLUGINSDIR\payload" "$INSTDIR"
   IfErrors 0 register
   StrCmp $Previous "" incomplete
+  ClearErrors
   Rename "$Previous" "$INSTDIR"
-  Goto incomplete
+  IfErrors incomplete resume_old
   register:
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -128,6 +155,22 @@ Section
   WriteRegStr HKCU "${Entry}" "DisplayIcon" "$INSTDIR\CloudWork.exe"
   IfErrors incomplete
   Goto done
+  resume_old:
+    ; Only after a failed move or a successful rollback, never a foreign directory.
+    StrCmp $RestartTray 10 verify_old
+    StrCmp $RestartTray 11 verify_old incomplete
+    verify_old:
+    !insertmacro CheckExisting
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\PrepareUpgrade.exe" --verify-previous $RestartTray' $0
+    IfErrors incomplete
+    StrCmp $0 0 0 incomplete
+    System::Call 'kernel32::CloseHandle(p $ExtractLock)'
+    StrCmp $RestartTray 11 0 +3
+      Exec '"$INSTDIR\CloudWork.exe" --connect-cua'
+      Goto incomplete
+    StrCmp $RestartTray 10 0 incomplete
+      Exec '"$INSTDIR\CloudWork.exe" --tray'
   incomplete:
     SetErrorLevel 2
     MessageBox MB_OK|MB_ICONSTOP "安装未完成。请检查磁盘空间、临时目录所在卷及文件占用。如旧版已移出，备份位置：$Previous" /SD IDOK
@@ -183,7 +226,8 @@ FunctionEnd
 
 Section "Uninstall"
   !insertmacro LockProgram uninstall
-  !insertmacro PrepareExisting
+  !insertmacro CheckExisting
+  !insertmacro PrepareExisting uninstall
   Push "$INSTDIR"
   Call un.CheckTree
   ; Generated only from this payload. Non-empty directories are retained.

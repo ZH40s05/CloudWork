@@ -49,15 +49,62 @@ async function helper(t,replyFor){
   return {path,seen}
 }
 
+test('端点进程重建后只复核原回执，丢失时保留异常，已完成的确认可重放',async t=>{
+  const token='d'.repeat(32),dir=mkdtempSync(join(tmpdir(),'cw-local-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  let ok=false
+  const {path,seen}=await helper(t,argv=>argv[0]==='export'?{code:0,out:'capture:'+token}:ok?{code:0}:{code:1,err:'missing receipt'})
+  const open=()=>{
+    const x=endpoint({platform:'win32',helper:path})
+    x.manager.restoreJournal(join(dir,'journal.json'));return x
+  }
+  const a=open();await a.manager.receive(request('export'));await a.manager.receive(request('release'))
+  const b=open();assert.equal(b.manager.descriptor.orphaned.length,1)
+  await b.manager.receive(request('release'));assert.match(b.sent.at(-1).usb.error,/missing receipt/)
+  ok=true;await b.manager.receive(request('release',{verify:true}));assert.equal(b.sent.at(-1).usb.confirmed,true)
+  const c=open();await c.manager.receive(request('release',{verify:true}));assert.equal(c.sent.at(-1).usb.confirmed,true)
+  assert.deepEqual(seen.slice(1),Array(3).fill(['wait-release',token]))
+})
+test('Linux 旧助手在导出前被拒绝，其他租约回执不能清除异常',async t=>{
+  let version=1,receipt=other
+  const {path,seen}=await helper(t,argv=>({code:0,out:argv[0]==='cloudwork-status'?JSON.stringify({cleanupV:version}):
+    argv[0]==='export'?'lease:'+id:JSON.stringify({leaseId:receipt,busid,state:'restored',cleaned:true})}))
+  const {manager,sent}=endpoint({helper:path})
+  await manager.receive(request('export'));assert.match(sent.at(-1).usb.error,/升级/)
+  assert.deepEqual(seen,[['cloudwork-status']]);version=2
+  await manager.receive(request('export'));await manager.receive(request('release'))
+  assert.match(sent.at(-1).usb.error,/回执不匹配/);assert.equal(manager.descriptor.orphaned.length,1)
+  receipt=id;await manager.receive(request('release'));assert.equal(manager.descriptor.orphaned.length,0)
+})
+test('Windows 明确拒绝导出不遗留异常；不完整的成功响应不能证明归还',async t=>{
+  let refuse=true
+  const {path}=await helper(t,()=>refuse?{code:1,err:'not shared'}:{code:0,out:''})
+  const {manager,sent}=endpoint({platform:'win32',helper:path})
+  await manager.receive(request('export'));assert.match(sent.at(-1).usb.error,/not shared/)
+  assert.equal(manager.descriptor.orphaned.length,0)
+  refuse=false;await manager.receive(request('export',{leaseId:other}))
+  assert.match(sent.at(-1).usb.error,/回执/);assert.equal(manager.descriptor.orphaned.length,1)
+})
 test('Windows export confirms cleanup on another pipe and surfaces native failures',async t=>{
   const token='a'.repeat(32)
-  const {path,seen}=await helper(t,argv=>argv[0]==='export'?{code:0,out:'capture:'+token}:{code:1,err:'device did not return'})
+  let recovered=false
+  const {path,seen}=await helper(t,argv=>argv[0]==='export'?{code:0,out:'capture:'+token}:recovered?{code:0,out:'ok'}:{code:1,err:'device did not return'})
   const {manager,sent}=endpoint({platform:'win32',helper:path})
   await manager.receive(request('export'))
   assert.equal(sent.at(-1).usb.op,'ready')
   await manager.receive(request('release'))
   assert.deepEqual(seen,[['export',busid,'bind'],['wait-release',token]])
   assert.match(sent.at(-1).usb.error,/device did not return/)
+  assert.deepEqual(manager.descriptor.orphaned,[{leaseId:id,busid,op:'export'}])
+  await manager.receive(request('release'))
+  assert.match(sent.at(-1).usb.error,/device did not return/)
+  assert.equal(seen.filter(a=>a[0]==='wait-release').length,2)
+  assert.equal(manager.descriptor.orphaned.length,1)
+  recovered=true;await manager.receive(request('release'))
+  assert.equal(sent.at(-1).usb.op,'released')
+  assert.equal(manager.descriptor.orphaned.length,0)
+  await manager.receive(request('release'))
+  assert.equal(sent.at(-1).usb.op,'released');assert.equal(seen.length,4)
 })
 
 test('Linux import uses the ephemeral native TCP port; relays only while active; release checks the exact slot',async t=>{
@@ -296,6 +343,8 @@ test('unbind falls back to --busid when usbipd help has no --guid',async t=>{
   await manager.receive({op:'release',leaseId:other,key:'release2'})
   assert.deepEqual(sent.at(-1).usb,{op:'error',leaseId:other,key:'release2',error:'无法定位本租约创建的 USB/IP 绑定，未执行 unbind'})
   assert.equal(calls.filter(a=>a[0]==='unbind'&&a[1]!=='--help').length,1)
+  connected=true;await manager.receive({op:'release',leaseId:other,key:'retry'})
+  assert.equal(sent.at(-1).usb.op,'released');assert.equal(shared,false)
 })
 
 test('rescan recomputes the descriptor in place, clears probes and leaves leases alone',async t=>{
@@ -354,7 +403,8 @@ test('status uses the integrated helper and setup is no longer an installation A
   await manager.receive({op:'status',key:'k1'});assert.deepEqual(sent.at(-1),{usb:{op:'statusResult',key:'k1',status}})
   await manager.receive({usb:{op:'setup',key:'k2'}});assert.deepEqual(sent.at(-1),{usb:{op:'error',key:'k2',error:'不支持 USB/IP 一键准备'}})
   assert.deepEqual(seen,[['cloudwork-status']]);assert.equal(calls.length,0);assert.equal(manager.descriptor.enabled,false)
-  await manager.receive(request('release'));assert.deepEqual(sent.at(-1).usb,{op:'released',leaseId:id,key:'release'})
+  await manager.receive(request('release'));assert.equal(sent.at(-1).usb.op,'error')
+  assert.match(sent.at(-1).usb.error,/未知租约/)
 })
 
 test('status reports helper failures and no helper is usable',async t=>{

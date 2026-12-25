@@ -21,7 +21,7 @@ function subscribeScreen(id,canvas,state,end,control=false,edge=640,cover){
   api('api/v1/preview/tickets',control?{id,control:true,edge}:{id,edge,cover}).then(({ticket,age=0})=>{
     if(cancelled)return
     const url=(location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/v1/preview'
-    viewer=startViewer({canvas,url,ticket,retainFrame:!cover,stableSurface:!cover,onSize(size){if(!cancelled&&!cover)state('size',size)},connectSocket:href=>socket=new WebSocket(href),onState(s){
+    viewer=startViewer({canvas,url,ticket,singleFrame:!!cover,retainFrame:!cover,stableSurface:!cover,onSize(size){if(!cancelled&&!cover)state('size',size)},connectSocket:href=>socket=new WebSocket(href),onState(s){
       if(cancelled)return
       if(s==='closed')queueMicrotask(()=>{if(!cancelled)end('连接已结束')})
       else state(s,age)
@@ -120,7 +120,7 @@ function renderPreview(d){
   group.append(bar,stage,entry,help);modal.append(group);document.body.append(modal)
   let close,control=false,playing=false,recovering=false,times=[]
   const enabled=()=>control&&playing&&!recovering&&group.isConnected&&document.hasFocus()&&!document.hidden
-  const input=node('input');input.placeholder='输入文字后按回车发送';input.autocomplete='off';input.maxLength=90
+  const input=node('input');input.placeholder='输入文字后按回车提交（最多 90 个 UTF-8 字节）';input.autocomplete='off'
   input.setAttribute('aria-label','发送文本到远端')
   const reset=bindDesktop(canvas,enabled,send,()=>{
     if(d.preview?.touch)return true
@@ -135,11 +135,16 @@ function renderPreview(d){
   function submit(){
     const line=textLine(input.value)
     if(!line){help.textContent='请输入单行文字，最多 90 个 UTF-8 字节';return}
-    if(send(line)){input.value='';canvas.focus({preventScroll:true})}
+    if(send(line)){help.textContent='已提交文本，尚未确认远端执行结果';canvas.focus({preventScroll:true})}
   }
   input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit()}}
-  entry.append(input,btn('发送',submit))
-  const toggle=btn('观看',()=>close?stop('已暂停'):start(false))
+  const count=node('small','','0 / 90 字节')
+  input.oninput=()=>{
+    const size=new TextEncoder().encode(input.value).length
+    count.textContent=size+' / 90 字节';count.classList.toggle('danger',size>90)
+  }
+  entry.append(input,count,btn('提交',submit))
+  const toggle=btn('观看',()=>close?stop('已停止本次观看'):start(false))
   const take=btn('接管',()=>start(!control),'primary')
   const dismiss=btn('关闭',()=>modal.close())
   const resolution=node('small','pv-resolution')
@@ -187,7 +192,7 @@ function renderPreview(d){
     recovering=false
     group.classList.toggle('driving',control&&playing);canvas.tabIndex=control&&playing?0:-1
     label.textContent=control?'接管中':playing?'观看中':'主屏幕'
-    toggle.textContent=close?'暂停':'观看';toggle.disabled=!!issue
+    toggle.textContent=close?'停止观看':'观看';toggle.disabled=!!issue
     take.disabled=!d.preview?.control||!playing;take.textContent=control?'退出接管':'接管'
     entry.hidden=!control||!playing;quality.disabled=full.disabled=!!issue
     help.textContent=issue?'':!d.preview?.control?'只读 · 操作需要新版客户端和完整控制模式':control?'单击画面输入 · Esc 退出接管':'只读 · 接管后可使用鼠标和键盘'
@@ -272,6 +277,7 @@ const intersections=new IntersectionObserver(entries=>{
   pumpCovers()
 })
 function finishCover(item,message){
+  item.capture=null
   clearTimeout(item.timer);item.close?.();item.close=null
   item.box.classList.remove('loading')
   item.caption.textContent=message
@@ -305,6 +311,9 @@ function syncCovers(rows){
   rows.forEach(({d},i)=>{
     const card=fleetRows.children[i],issue=previewIssue(d)
     let box=card.querySelector('.cover'),item=covers.get(box)
+    // Sorting reuses cards by ID. Never leave a cover or an in-flight capture
+    // from the previous occupant on the new device's card.
+    if(item&&item.id!==d.id){item.issue='设备已变更';dropCover(item);item=null}
     if(!item&&!issue&&parked.has(d.id)){
       item=parked.get(d.id);parked.delete(d.id);box=item.box
       card.lastChild.before(box);covers.set(box,item);intersections.observe(box)
@@ -340,10 +349,12 @@ function pumpCovers(){
   item.queued=false;item.due=Date.now()+3600000
   if(item.image.hidden)item.caption.textContent='正在截图…'
   const mode=item.force?'refresh':'auto';item.force=false
-  const scratch=node('canvas'),done=message=>{finishCover(item,message);queueMicrotask(pumpCovers)}
+  const capture=item.capture=Symbol(),scratch=node('canvas')
+  const current=()=>item.capture===capture&&covers.get(item.box)===item
+  const done=message=>{if(current()){finishCover(item,message);queueMicrotask(pumpCovers)}}
   item.timer=setTimeout(()=>done('截图超时'),10000)
   item.close=subscribeScreen(item.id,scratch,(state,age)=>{
-    if(state!=='playing')return
+    if(!current()||state!=='playing')return
     drawCover(item.image,scratch,scratch.width,scratch.height)
     showCover(item,Date.now()-age);done(item.caption.textContent)
   },()=>done('截图失败，请刷新'),false,640,mode)

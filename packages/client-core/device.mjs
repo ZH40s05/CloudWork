@@ -1,11 +1,12 @@
+import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
 import metadata from '../../package.json' with {type:'json'}
-import {generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
+import {createHash,generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
 import {hostname} from 'node:os'
 import {isIP} from 'node:net'
 import {X509Certificate} from 'node:crypto'
 import {join} from 'node:path'
-import {mkdirSync, readFileSync, writeFileSync, existsSync} from 'node:fs'
+import {mkdirSync, openSync, closeSync, linkSync, readFileSync, writeFileSync, existsSync, renameSync, rmSync} from 'node:fs'
 import {createInterface} from 'node:readline/promises'
 import WebSocket from 'ws'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
@@ -58,11 +59,12 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
   const ssh=credentials.sshExec?sshEndpoint(socket,()=>isActive('ssh'),begin):null
   socket.cancelSSH=()=>ssh?.close(true)
   socket.once('open',()=>{
+    if(control.current&&!control.current())return socket.terminate()
     socket.send(JSON.stringify({...credentials,batchChecks:true,longInput:true,version:metadata.version,tools:driver.tools}))
     credentials=null
   })
   socket.reportPolicy=(ack,error)=>{
-    if(!managed||socket.readyState!==WebSocket.OPEN)return
+    if(!managed||control.ending?.()||socket.readyState!==WebSocket.OPEN)return
     const policy=control.policy(),paused=control.paused()
     control.preview?.check()
     socket.send(JSON.stringify({policy,paused,ack,error}))
@@ -72,13 +74,19 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
   }
    socket.on('message',async (raw,isBinary)=>{
      try {
-       if(isBinary){
+      if(isBinary){
+        if(control.ending?.())return
         const packet=paired&&unframe(raw)
         if(!packet)socket.terminate()
         else if(isActive('usb'))usb?.receiveBinary(packet)
         return
       }
       const msg=JSON.parse(raw.toString())
+      if(paired&&control.ending?.()){
+        if(msg.usb?.op==='release')await usb?.receive(msg)
+        return
+      }
+      if(paired&&msg.assistEnd===true&&control.endAssistance?.(false))return
       if(paired&&msg.preview!==undefined){control.preview?.receive(msg.preview);return}
       if(paired&&msg.monitorDetail!==undefined){
         if(typeof msg.monitorDetail?.processes==='boolean')control.monitorDetail?.(msg.monitorDetail.processes)
@@ -143,7 +151,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
           else if(params.name==='get_desktop_state' && end?.mapDesktop)result=end.mapDesktop(result)
         }
         catch{result=error('设备操作中断，执行结果未知，请勿直接重放。')}
-        if(socket.readyState===WebSocket.OPEN){
+        if(!control.ending?.()&&socket.readyState===WebSocket.OPEN){
           const frame=JSON.stringify({key,result})
           // Measure the actual UTF-8 frame, including base64 and structured content.
           socket.send(Buffer.byteLength(frame)<=maxFrameBytes?frame:JSON.stringify({key,
@@ -218,9 +226,8 @@ export async function chooseAddress(saved,manual,ask,search=discover){
     const answer=(await ask(menu+'\n选择服务器编号或填写 WSS 地址：')).trim()
     url=choices[Number(answer)-1]||answer
   }
-  const address=new URL(url)
-  const local=address.protocol==='ws:' && address.hostname==='127.0.0.1'
-  if((!local && address.protocol!=='wss:') || address.username || address.password || address.search || address.hash || address.pathname!=='/device') throw Error('请使用 wss://服务器:7576/device')
+  let address
+  try{address=deviceAddress(url)}catch{throw Error('请使用 wss://服务器:7576/device')}
   if(saved && saved.url!==address.href) throw Error('设备已绑定其他地址')
   return address
 }
@@ -244,14 +251,32 @@ export function deviceEndpoint(address,localCert,bundle=new URL('../../developme
   return {endpoint,ca:explicit??(verified?pem:undefined)}
 }
 
-export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui,password,temporary=false}={}){
+// Publish only complete credentials. First use must not overwrite another
+// pairing; a switch may replace only the exact binding the user confirmed.
+function writeBinding(file,data,original){
+  const tmp=file+'.'+randomInt(2**40)+'.new'
+  const fd=openSync(tmp,'wx',0o600)
+  try{
+    try{writeFileSync(fd,data,{flush:true})}finally{closeSync(fd)}
+    if(!original)return linkSync(tmp,file)
+    const prior=JSON.parse(readFileSync(file,'utf8'))
+    if(prior.url!==original.url||prior.token!==original.token||prior.serverPin!==original.serverPin)
+      throw Error('配对状态已改变')
+    renameSync(tmp,file)
+  }finally{rmSync(tmp,{force:true})}
+}
+
+export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui,password,temporary=false,replaceUrl,serverPin,checkService=false}={}){
   if(!ui && !process.stdin.isTTY) throw Error('请从本机交互终端连接')
   if(temporary&&!ui)throw Error('临时协助需要本机面板')
   if(!temporary)mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
-  const saved=!temporary&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
+  const original=!temporary&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null
+  if(replaceUrl!==undefined&&(!original||replaceUrl!==original.url||restore||!manual||manual===replaceUrl))throw Error('配对状态已改变')
+  const saved=replaceUrl===undefined?original:null
   const tasks=temporary?{tools:[]}:projectTasks(dir)
-  if(restore&&!saved)throw Error('自动重连缺少设备身份')
+  if((restore&&!saved)||(saved&&(typeof saved.token!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(saved.token))))
+    throw Object.assign(Error('自动重连缺少有效设备身份'),{code:'CW_BINDING'})
   const rl=ui?null:createInterface({input:process.stdin,output:process.stdout})
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
   if(!ui) console.log('服务器：',address.href)
@@ -260,21 +285,29 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const identity=temporary?generateKeyPairSync('ed25519').privateKey:deviceKey(dir)
   const publicKey=createPublicKey(identity).export({format:'jwk'}).x
   const cert=join(dir,'server.pem')
-  const {endpoint,ca}=deviceEndpoint(address,cert)
+  const target=deviceEndpoint(address,cert)
+  const {endpoint}=target
+  const pinned=saved&&Object.hasOwn(saved,'serverPin')?saved.serverPin:serverPin
+  const transport=await verifiedTransport(target,pinned,checkService&&!saved)
+  if(ui?.current&&!ui.current())throw Error('连接已取消')
   const sshExec=endpoint.protocol==='wss:'
   const openDriver=()=>connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp']}))
   let driver=cua?await openDriver():null
+  if(ui?.current&&!ui.current()){
+    await driver?.client.close().catch(()=>{})
+    throw Error('连接已取消')
+  }
   const allowForeground=()=>ui?ui.foregroundAllowed?.()===true:foreground===true
    const device=combine(tasks,driver,allowForeground)
   if(!ui)console.log('本次提供：',[...(sshExec?['SSH 终端']:[]),...device.tools.map(t=>t.name)].join(', ')||'仅配对')
-   const socket=new WebSocket(endpoint,{ca,maxPayload:maxFrameBytes,handshakeTimeout:10000})
+   const socket=new WebSocket(endpoint,{...transport,maxPayload:maxFrameBytes,handshakeTimeout:10000})
   socket.once('open',()=>heartbeat(socket))
-  let paired=false,waiting=false,expiry,expiresAt=0
+  let paired=false,waiting=false,expiry,expiresAt=0,ending=false,drainable=false
   function expireAt(time,limit){
     if(!Number.isSafeInteger(time)||time<=Date.now())throw Error()
     clearTimeout(expiry)
     expiresAt=Math.min(time,Date.now()+limit)
-    expiry=setTimeout(()=>socket.terminate(),expiresAt-Date.now()).unref()
+    expiry=setTimeout(()=>{if(!endAssistance())socket.terminate()},expiresAt-Date.now()).unref()
   }
   let networkError
   socket.on('error',e=>{networkError=e.code;if(!ui)console.error(e.message)})
@@ -290,19 +323,23 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   if(driver) driver.client.onclose=stop
   const policy=ui?.policy?.()
   let independent=false
-  const isActive=lane=>paired&&socket.readyState===WebSocket.OPEN&&(!ui||ui.isActive(lane))&&
+  const isActive=lane=>paired&&!ending&&socket.readyState===WebSocket.OPEN&&(!ui||ui.isActive(lane))&&
     (!temporary||(Date.now()<expiresAt&&lane!=='tasks'))&&
     (lane!=='usb'||independent||!policy||ui.policy().usb)
   // A receive-only client cannot grant that direction to a pre-v2 Hub.
   const usb=usbManager({independent:!!policy,enabled:usbEnabled,receiveEnabled:usbReceiveEnabled,
-    isActive:()=>isActive('usb'),send:message=>{if(socket.readyState!==WebSocket.OPEN)return;if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))}})
+    onLeases:ui?.usbBusy,isActive:()=>isActive('usb'),send:message=>{
+      if(socket.readyState!==WebSocket.OPEN)return
+      if(ending&&!['released','error'].includes(message.usb?.op))return
+      if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))
+    }})
   const cleanupUsb=()=>{void usb.releaseAll().catch(e=>console.error('USB/IP 清理失败：'+e.message))}
   socket.on('close',cleanupUsb)
   const advertiseUsb=()=>{
-    if(!paired||socket.readyState!==WebSocket.OPEN)return
+    if(ending||!paired||socket.readyState!==WebSocket.OPEN)return
     const descriptor=!independent&&policy&&!ui.policy().usb?{...usb.descriptor,enabled:false,canImport:false,canExport:false}:usb.descriptor
     socket.send(JSON.stringify({usb:{...descriptor,receive:descriptor.canImport,paused:!isActive('usb')}}))
-    ui?.usbStatus?.(descriptor)
+    ui?.usbStatus?.({...descriptor,cleanupIssues:descriptor.orphaned?.length??0})
   }
   socket.refreshUsb=()=>{
     if(!isActive('usb'))cleanupUsb()
@@ -331,21 +368,38 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   socket.once('close',()=>monitorActive(false))
   const preview=sshExec&&policy&&ui.previewAllowed&&ui.previewStatus?createPreview({
     cuaActive:()=>!!driver&&isActive('cua')&&allowForeground(),
-    socket,endpoint,ca,ui,trusted:()=>independent&&isActive('ssh')&&!ui.paused()&&ui.policy().master&&ui.policy().ssh
+    socket,endpoint,transport,ui,trusted:()=>independent&&isActive('ssh')&&!ui.paused()&&ui.policy().master&&ui.policy().ssh
   }):null
-  const hello={monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
+  // After consent ends the control socket is useful only for release receipts.
+  // Drop every other lane immediately, even if the peer is slow or never answers.
+  function endAssistance(local=true){
+    if(ending)return true
+    if(!temporary||!paired||!drainable||socket.readyState!==WebSocket.OPEN)return false
+    ending=true;clearTimeout(expiry)
+    expiry=setTimeout(()=>socket.terminate(),40000).unref()
+    if(local)socket.send(JSON.stringify({assistEnd:true}))
+    monitorActive(false);preview?.check();socket.cancelCalls();socket.cancelSSH()
+    cleanupUsb()
+    if(!local)ui?.ended?.()
+    return true
+  }
+  if(temporary)socket.endAssistance=endAssistance
+  const hello={assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     previewV:preview?1:undefined,
+    previewSnapshotV:preview?1:undefined,
     previewInputV:preview?1:undefined,
     previewTouchV:preview?1:undefined,
     policyV:policy?2:undefined,usb:policy&&!policy.usb?undefined:usb.descriptor}
   attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg)=>{
-    if(ui?.current&&!ui.current())throw Error()
+    if(socket.readyState!==WebSocket.OPEN||ui?.current&&!ui.current())throw Error()
     independent=msg.policyV===2&&!!policy
     monitorV=independent&&msg.monitorV===1?1:0
     if(temporary){
       if(!independent||!waiting||Date.now()>=expiresAt||msg.temporary!==true||issued!==undefined)throw Error()
+      drainable=msg.assistEndV===1
       expireAt(msg.expiresAt,3600000)
     }else if(msg.temporary)throw Error()
+    if(!temporary&&!saved&&(typeof issued!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(issued)))throw Error('服务器未签发有效身份')
     if((msg.policyV===1||independent)&&msg.restrict&&ui?.restrict){
       ui.restrict(msg.restrict)
       if(!ui.policy().usb)void usb.setEnabled(false).catch(stop)
@@ -372,8 +426,12 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     // Only a paired socket may advertise: the server drops an unpaired device that sends a USB descriptor.
     socket.rescanUsb=async()=>{usb.rescan?.();advertiseUsb()}
     if(!temporary&&!saved){
-      if(typeof issued!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(issued))throw Error('服务器未签发有效身份')
-      writeFileSync(file,JSON.stringify({token:issued,url:address.href}),{flag:'wx',mode:0o600})
+      const data=JSON.stringify({token:issued,url:address.href,serverPin:pinned})
+      writeBinding(file,data,original)
+    }
+    if(!temporary){
+      const scope=createHash('sha256').update(JSON.stringify([publicKey,id])).digest('hex')
+      usb.restoreJournal(join(dir,'usb-recovery-'+scope+'.json'))
     }
     paired=true
     if(ui)ui.paired(address.href,label,expiresAt)
@@ -381,7 +439,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     preview?.paired(independent&&msg.previewV===1)
     advertiseUsb();usb.onReadinessChange(advertiseUsb)
   },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
-    preview,
+    preview,ending:()=>ending,endAssistance,
     monitorActive,monitorDetail(processes){
       if(!monitor||!canReport())return
       const time=Date.now(),request=processes&&time-processAt>=5000
@@ -393,6 +451,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       if(temporary||!independent||!ui?.setPermission)throw Error('此连接不允许服务器修改权限')
       return ui.setPermission(key,value)
     },
+    current:ui?.current,
     failed:text=>{networkError='PAIR_FAILED';if(ui)ui.failed?.(text);else console.error(text)},
     waiting:temporary?(time,version)=>{
       if(version!==2){ui.failed?.('临时协助需要新版服务器，请先升级。');throw Error()}

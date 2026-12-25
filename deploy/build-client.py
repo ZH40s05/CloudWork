@@ -1,15 +1,24 @@
 """Build from two verified upstream archives, with npm and NSIS 3."""
-import hashlib, json, shutil, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
+from runtime_deps import install_runtime
 from windows_usb import stage_usbip
+from windows_ui import check_ui
 
 root = Path(__file__).resolve().parents[1]
 version = json.loads((root/'package.json').read_text())['version']
-out = root/'dist'/f'CloudWork-Client-{version}-win-x64.exe'
-out.parent.mkdir(exist_ok=True)
+candidate = os.environ.get('CW_CLIENT_CANDIDATE')
+if candidate and not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,39}', candidate):
+    raise ValueError('Invalid candidate label')
+folder = root/'dist'/'candidates'/candidate if candidate else root/'dist'
+suffix = f'-{candidate}' if candidate else ''
+out = folder/f'CloudWork-Client-{version}{suffix}-win-x64.exe'
+out.parent.mkdir(parents=True, exist_ok=True)
+if candidate and (out.exists() or out.with_suffix('.exe.sha256').exists()):
+    raise FileExistsError(out)
 modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windows/desktop-check.mjs '
            'clients/windows/desktop-capture.mjs clients/windows/usb-maintenance.mjs '
-           'packages/client-core/device.mjs packages/client-core/tasks.mjs '
+           'packages/client-core/device.mjs packages/client-core/server-trust.mjs packages/client-core/tasks.mjs '
            'packages/client-core/monitor.mjs packages/client-core/monitor.ps1 '
            'packages/client-core/preview.mjs packages/protocol/preview.mjs '
             'packages/protocol/policy.mjs packages/protocol/ssh.mjs packages/client-core/ssh.mjs packages/protocol/usb.mjs packages/protocol/usb-endpoint.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
@@ -46,10 +55,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('flutter_windows.dll', 'LICENSE.windows_flutter.md'):
         shutil.copyfile(runtime/name, stage/name)
     shutil.copytree(runtime/'data', stage/'data')
+    check_ui(root, Path(sys.argv[3]), runtime, stage)
     for name in modules:
         (stage/name).parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root/name, stage/name)
-    subprocess.run(['npm','ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--no-bin-links'], cwd=stage, check=True)
+    install_runtime(stage)
     package = {'name':'cloudwork-client','version':version,'type':'module'}
     (stage/'package-lock.json').unlink()
     extract(Path(sys.argv[1]),'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f',stage,{'node.exe','LICENSE'})
@@ -67,7 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
             op = 'RMDir' if path.is_dir() else 'Delete'
             rel = str(path.relative_to(stage)).replace('/', chr(92)).replace('$','$$')
             print(op, '"$INSTDIR'+chr(92)+rel+'"', file=f)
-    subprocess.run(['makensis','-V2',f'-DVERSION={version}',f'-DSTAGE={stage}',f'-DOUTPUT={out}',f'-DCLEANUP={manifest}',str(root/'clients/windows/setup.nsi')],check=True)
+    subprocess.run(['makensis','-V2',f'-DVERSION={version}{suffix}',f'-DSTAGE={stage}',f'-DOUTPUT={out}',f'-DCLEANUP={manifest}',str(root/'clients/windows/setup.nsi')],check=True)
 digest = hashlib.sha256(out.read_bytes()).hexdigest()
 out.with_suffix('.exe.sha256').write_text(f'{digest}  {out.name}\n')
 print(out, digest)

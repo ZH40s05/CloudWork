@@ -12,12 +12,22 @@ internal static class UsbImportTests
         internal int DetachCalls;
         internal int DetachError;
         internal bool KeepSlot;
+        // Arm the verification hook inside Attach: its preflight List must never consume it.
+        internal Action OnVerify;
+        Action pendingVerification;
         public int Attach(int tcpPort, string busid)
         {
             Rows[7] = new UsbImport.Device { Slot = 7, Host = "127.0.0.1", Service = tcpPort.ToString(), BusId = busid };
+            pendingVerification = OnVerify;
+            OnVerify = null;
             return 7;
         }
-        public IList<UsbImport.Device> List() { return new List<UsbImport.Device>(Rows.Values); }
+        public IList<UsbImport.Device> List() {
+            Action verify = pendingVerification;
+            pendingVerification = null; // Detach must run a fresh ownership check.
+            if (verify != null) verify();
+            return new List<UsbImport.Device>(Rows.Values);
+        }
         public void Detach(int slot)
         {
             DetachCalls++;
@@ -72,6 +82,36 @@ internal static class UsbImportTests
             catch (Win32Exception ex) { Check(ex.NativeErrorCode == 5, "other error preserved even if slot disappears"); }
             UsbImport.Detach(7);
             Check(fake.DetachCalls == 4, "missing slot does not receive another plugout");
+
+            fake.DetachError = 0;
+            InvalidOperationException failure = new InvalidOperationException("verification list failed");
+            fake.OnVerify = delegate { throw failure; };
+            try { UsbImport.Attach(3246, "2-4.1"); throw new Exception("FAIL: verification failure ignored"); }
+            catch (InvalidOperationException ex) { Check(ex == failure, "original verification error preserved after successful cleanup"); }
+            Check(fake.DetachCalls == 5 && fake.Rows.Count == 0, "exact endpoint is reclaimed after verification failure");
+            Throws(delegate { UsbImport.Detach(7); }, "successful cleanup clears ownership");
+
+            fake.KeepSlot = true;
+            fake.DetachError = 5;
+            fake.OnVerify = delegate { throw new InvalidOperationException("verification list failed"); };
+            try { UsbImport.Attach(3247, "2-4.1"); throw new Exception("FAIL: verification and cleanup failures ignored"); }
+            catch (InvalidOperationException ex) {
+                var both = ex.InnerException as AggregateException;
+                Check(both != null && both.InnerExceptions.Count == 2 && both.InnerExceptions[0].Message == "verification list failed", "verification cause is retained");
+                Win32Exception cleanup = both.InnerExceptions[1] as Win32Exception;
+                Check(cleanup != null && cleanup.NativeErrorCode == 5, "native cleanup failure is surfaced");
+            }
+            Check(fake.DetachCalls == 6 && fake.Rows[7].Service == "3247", "failed cleanup leaves the slot unresolved");
+            fake.KeepSlot = false;
+            fake.DetachError = 0;
+            UsbImport.Detach(7);
+            Check(fake.DetachCalls == 7 && fake.Rows.Count == 0, "explicit recovery rechecks and detaches the owned endpoint");
+
+            fake.OnVerify = delegate { fake.Rows[7].BusId = "9-9"; };
+            Throws(delegate { UsbImport.Attach(3248, "2-4.1"); }, "endpoint replacement after attach");
+            Throws(delegate { UsbImport.Detach(7); }, "explicit retry still rejects the replacement");
+            Check(fake.DetachCalls == 7 && fake.Rows.Count == 1 && fake.Rows[7].BusId == "9-9",
+                  "neither automatic cleanup nor manual retry detaches the replacement");
             Console.WriteLine("PASS UsbImport simulated tests (no physical USB access)");
             return 0;
         }

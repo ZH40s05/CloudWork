@@ -1,3 +1,4 @@
+import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {createServer,Socket} from 'node:net'
 import {frame} from './usb.mjs'
 
@@ -78,7 +79,10 @@ function runHelper(path,args,{socket=new Socket(),stream=false,windowsPorts=fals
         reply=JSON.parse(buffer.subarray(0,end))
         if(!reply||typeof reply!=='object'||!Number.isInteger(reply.code))throw Error('USB/IP 助手响应无效')
       }catch{return fail(Error('USB/IP 助手响应无效'))}
-      if(reply.code!==0)return fail(Error(String(reply.err||reply.out||('USB/IP 退出 '+reply.code)).trim()))
+      if(reply.code!==0){
+        const error=Error(String(reply.err||reply.out||('USB/IP 退出 '+reply.code)).trim())
+        error.refused=true;return fail(error)
+      }
       // UsbImport.FormatPorts returns an explicit empty string or complete slot/URI pairs.
       if(windowsPorts&&(typeof reply.out!=='string'||reply.err||
         !/^(?:Port \d+:\r?\n +-> usbip:\/\/\S+:\d+\/\S+\r?\n)*$/.test(reply.out)))
@@ -115,7 +119,7 @@ export async function probeWindowsUsb(helper,request=runHelper){
 }
 
 const inactive=()=>Error('USB/IP 未启用，或端点已暂停、断开或取消')
-export function usbManager({enabled=false,receiveEnabled=false,independent=false,send,isActive=()=>true,commands,port,helper=process.env.CW_USB_HELPER||''}={}){
+export function usbManager({onLeases,enabled=false,receiveEnabled=false,independent=false,send,isActive=()=>true,commands,port,helper=process.env.CW_USB_HELPER||''}={}){
   // A complete command adapter lets tests inject fake tools without discovery or hardware access.
   let allowReceive=receiveEnabled===true
   const options=commands?{...commands,client:commands.client??'',server:commands.server??'',port,helper,canImport:allowReceive}:{port,helper,canImport:allowReceive}
@@ -127,6 +131,58 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
   // able to probe its controller before it can advertise an enabled channel.
   const exportSupported=descriptor.canExport
   let sharing=enabled===true,epoch=0,importEpoch=0
+  // Failed leases keep their native context. Only a confirmed release is idempotent.
+  function confirmed(id){
+    completed.add(id)
+    if(completed.size>256)completed.delete(completed.values().next().value)
+  }
+  const completed=new Set()
+  let journal
+  // Merge by UUID: cleanup on the previous connection can finish after reconnect.
+  function history(){
+    if(!journal||!existsSync(journal))return new Map()
+    return new Map(JSON.parse(readFileSync(journal,'utf8')).map(row=>[row.id,row]))
+  }
+  function remember(lease,done=false){
+    if(!journal||!descriptor.builtin)return
+    const rows=history(),{id,busid,receipt,port}=lease
+    rows.set(id,done?{id,done}:{id,busid,receipt,port,op:lease.message.op,platform:descriptor.platform})
+    const finished=[...rows.values()].filter(r=>r.done)
+    for(const row of finished.slice(0,-256))rows.delete(row.id)
+    writeFileSync(journal+'.new',JSON.stringify([...rows.values()]),{mode:0o600,flush:true})
+    renameSync(journal+'.new',journal)
+  }
+  function restoreJournal(file){
+    journal=file
+    for(const row of history().values()){
+      const {id,op,busid}=row
+      if(!validLease(id))throw Error('USB/IP 恢复记录无效')
+      if(row.done===true){completed.add(id);continue}
+      if(!validBusid(busid)||!['export','import'].includes(op))throw Error('USB/IP 恢复记录无效')
+      leases.set(id,{id,busid,message:{op},cancelled:true,restored:true,setup:Promise.resolve(),
+        failure:Error('上次连接未确认清理，请核对本机状态')})
+    }
+    if(leases.size){syncCleanup();onLeases?.(true)}
+  }
+  async function verifyRestored(lease){
+    const row=history().get(lease.id)
+    if(row?.done===true)return
+    if(!descriptor.builtin||row?.platform!==descriptor.platform||row.busid!==lease.busid||row.op!==lease.message.op)
+      throw Error('原助手或恢复凭据不可用')
+    if(row.op==='export'){
+      if(windows&&!/^[a-f0-9]{32}$/.test(row.receipt))throw Error('缺少原导出回执')
+      return confirmExport(row)
+    }
+    // A restarted helper may forget slot ownership. Never detach by saved slot or port.
+    if(!windows)return releaseImport(row)
+    if(!Number.isInteger(row.port)||matchingPorts((await readPorts()).out,row.port,row.busid).length)
+      throw Error('无法确认原导入端点已消失，请在本机核实；未执行摘除')
+  }
+  function syncCleanup(){
+    const previousIssues=descriptor.orphaned?.length
+    descriptor.orphaned=[...leases.values()].filter(l=>l.failure).map(l=>({leaseId:l.id,busid:l.busid,op:l.message.op}))
+    if(descriptor.orphaned.length||previousIssues)notifyReadiness?.()
+  }
   function syncCapabilities(){
     if(!independent){descriptor.enabled=available&&sharing;return}
     descriptor.canExport=available&&sharing&&exportSupported
@@ -257,8 +313,24 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
     if(descriptor.builtin){
       const socket=new Socket({allowHalfOpen:true})
       lease.socket=socket
-      const ack=await runHelper(helper,['export',lease.busid,lease.message.bind===false?'shared':'bind'],{socket,stream:true})
-      if(windows&&/^capture:[a-f0-9]{32}$/.test(ack.out))lease.receipt=ack.out.slice(8)
+      const args=['export',lease.busid,lease.message.bind===false?'shared':'bind']
+      if(!windows){
+        const status=JSON.parse((await runHelper(helper,['cloudwork-status'])).out)
+        if(status.cleanupV!==2)throw Error('Linux USB/IP 助手不支持租约回执，请先升级系统助手')
+        check(lease);args.push(lease.id)
+      }
+      remember(lease)
+      lease.exportStarted=true
+      const ack=await runHelper(helper,args,{socket,stream:true}).catch(error=>{
+        // A negative export acknowledgement precedes capture. Transport loss is ambiguous.
+        if(error.refused)lease.exportStarted=false
+        throw error
+      })
+      if(windows){
+        if(!/^capture:[a-f0-9]{32}$/.test(ack.out))throw Error('Windows USB/IP 缺少导出回执')
+        lease.receipt=ack.out.slice(8)
+        remember(lease)
+      }else if(ack.out!=='lease:'+lease.id)throw Error('Linux USB/IP 导出回执不匹配')
       check(lease)
       if(socket.destroyed)throw Error('本机 USB/IP 助手连接已关闭')
       lease.helperStream=true
@@ -300,6 +372,12 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
     check(lease)
     const args=['--tcp-port',String(lease.port),'attach','-r',host,'-b',lease.busid]
     if(windows&&!descriptor.builtin)args.push('--once','--terse')
+    if(descriptor.builtin&&!windows){
+      const status=JSON.parse((await runHelper(helper,['cloudwork-status'])).out)
+      if(status.cleanupV!==2)throw Error('Linux USB/IP 助手不支持租约回执，请先升级系统助手')
+      check(lease);args.push(lease.id)
+    }
+    remember(lease)
     lease.attachStarted=true
     const {out}=await call(descriptor.client,args)
     if((windows||descriptor.builtin)&&/^\s*[0-9]+\s*$/.test(out))lease.slot=Number(out.trim())
@@ -307,7 +385,11 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
     check(lease)
     reply(lease.message,'attached',{port:lease.port})
   }
+  async function releaseImport({id,port,busid}){
+    await runHelper(helper,['release-import',id,String(port),busid])
+  }
   async function detach(lease){
+    if(descriptor.builtin&&!windows)return releaseImport(lease)
     const ports=matchingPorts((await readPorts()).out,lease.port,lease.busid)
     if(ports.length>1||(ports.length===1&&lease.slot!==undefined&&lease.slot!==ports[0]))throw Error('无法确认 USB/IP 导入端口归属于当前租约，未执行 detach')
     if(ports.length===1){
@@ -315,34 +397,55 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
       await call(descriptor.client,windows?['detach','-p',String(ports[0])]:['detach','--port',String(ports[0])])
     }
   }
-  function release(id){
+  async function confirmExport(lease){
+    if(windows){
+      if(!lease.receipt)throw Error('没有导出回执，需在本机检查 USB 状态')
+      await runHelper(helper,['wait-release',lease.receipt]);return
+    }
+    const {out}=await runHelper(helper,['cleanup-result',lease.busid,lease.id])
+    const result=JSON.parse(out)
+    if(result?.leaseId!==lease.id||result.busid!==lease.busid||result.cleaned!==true||
+       !['restored','not_owned','untouched'].includes(result.state))throw Error('Linux USB/IP 清理回执不匹配')
+  }
+  async function release(id,retry=false){
     const lease=leases.get(id)
-    if(!lease)return Promise.resolve(true)
+    if(!lease){
+      if(completed.has(id))return true
+      throw Error('未知租约，不能确认本机 USB/IP 已清理')
+    }
     if(lease.cleanup)return lease.cleanup
+    if(lease.failure&&!retry)throw lease.failure
     lease.cancelled=true
-    // Tear down data flow immediately, even while a native command is in progress. Reconcile native state after it settles.
+    // Stop forwarding now. On retry only recheck outstanding native work.
     const socket=lease.socket
-    const sourceCleanup=!windows&&lease.helperStream&&socket&&!socket.destroyed?new Promise((resolve,reject)=>{
-      // EOF initiates helper-side unbind; the other FIN arrives after it finishes.
-      const timer=setTimeout(()=>{socket.destroy();reject(Error('USB/IP 助手清理超时'))},8000)
-      socket.once('close',()=>{clearTimeout(timer);resolve()})
-      socket.end()
-    }):null
-    if(!sourceCleanup)socket?.destroy()
+    let drain
+    if(!windows&&lease.helperStream&&socket&&!socket.destroyed&&!socket.writableEnded){
+      drain=new Promise(resolve=>{
+        const timer=setTimeout(()=>{socket.destroy();resolve()},8000)
+        socket.once('close',()=>{clearTimeout(timer);resolve()});socket.end()
+      })
+    }else socket?.destroy()
     if(lease.server?.listening)lease.server.close()
     lease.cleanup=(async()=>{
-      try{
-        await lease.setup.catch(()=>{})
-        if(sourceCleanup)await sourceCleanup
-        lease.socket?.destroy()
-        // Windows pipes cannot half-close. Confirm the original stream's cleanup on a second pipe.
-        if(lease.receipt)await runHelper(helper,['wait-release',lease.receipt])
-        if(lease.server?.listening)await new Promise(resolve=>lease.server.close(()=>resolve()))
+      await lease.setup.catch(()=>{})
+      await drain
+      lease.socket?.destroy()
+      if(lease.server?.listening)await new Promise(resolve=>lease.server.close(resolve))
+      if(!lease.nativeDone){
+        if(lease.restored)await verifyRestored(lease)
+        if(lease.exportStarted)await confirmExport(lease)
         if(lease.attachStarted)await detach(lease)
         if(lease.unbind)await lease.unbind()
-        return true
-      }finally{leases.delete(id)}
-    })()
+        lease.nativeDone=true
+      }
+      remember(lease,true)
+      leases.delete(id);confirmed(id)
+      if(!leases.size)onLeases?.(false)
+      return true
+    })().catch(error=>{
+      lease.failure??=error
+      throw error
+    }).finally(()=>{lease.cleanup=null;syncCleanup()})
     return lease.cleanup
   }
   async function releaseDirection(op){
@@ -369,7 +472,11 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
     const m=message?.usb??message
     if(!m)return
     if(m.op==='release'){
-      try{if(!validLease(m.leaseId))throw Error('USB/IP 租约标识无效');await release(m.leaseId);return reply(m,'released')}
+      try{
+        if(!validLease(m.leaseId))throw Error('USB/IP 租约标识无效')
+        await release(m.leaseId,m.retry!==false)
+        return reply(m,'released',m.verify===true?{confirmed:true}:{})
+      }
       catch(e){return reply(m,'error',{error:e.message})}
     }
     if(m.op==='list'){
@@ -401,10 +508,16 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
         }
       }
       if(leases.has(m.leaseId)||(m.op==='export'&&[...leases.values()].some(l=>l.message.op==='export'&&l.busid===m.busid)))throw Error('本机已有此 USB/IP 租约或设备正在使用')
-    }catch(e){return reply(m,'error',{error:e.message})}
+    }catch(e){
+      // The preflight rejection ran no native operation. Never certify an existing lease.
+      if(validLease(m.leaseId)&&!leases.has(m.leaseId))confirmed(m.leaseId)
+      return reply(m,'error',{error:e.message})
+    }
+    completed.delete(m.leaseId)
     const lease={id:m.leaseId,busid:m.busid,message:m};leases.set(lease.id,lease)
     // Assign setup before dispatch so reentrant cancellation always waits for it.
     lease.setup=Promise.resolve().then(()=>{check(lease);return m.op==='export'?openSource(lease):openTarget(lease)})
+    if(leases.size===1)onLeases?.(true)
     try{await lease.setup}catch(e){
       if(lease.cancelled)return
       try{await release(lease.id)}catch(cleanup){e=Error(e.message+'；清理失败：'+cleanup.message)}
@@ -419,7 +532,7 @@ export function usbManager({enabled=false,receiveEnabled=false,independent=false
     if(notifyReadiness)void refreshController()
     return descriptor
   }
-  return {descriptor,list,receive,receiveBinary,release,releaseAll,rescan(){
+  return {restoreJournal,descriptor,list,receive,receiveBinary,release,releaseAll,rescan(){
     probes.clear()
     return refreshDescriptor()
   },onReadinessChange(notify){

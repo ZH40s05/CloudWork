@@ -50,6 +50,21 @@ function fake(t,protocol='wss:'){
     begin(){state.enable();preview.receive(start);state.source.emit('open');emit(state.source,{ready:true})}})
 }
 
+test('单次截图人数为零，不接收输入或连续帧；实时加入后立即报告观看',t=>{
+  const f=fake(t);f.enable();f.preview.receive({...start,snapshot:true,viewers:0})
+  f.source.emit('open');emit(f.source,{ready:true,edge:640})
+  const {stdout}=f.child;stdout.write(frame(1,true));f.callbacks.shift()()
+  emit(f.source,{op:'input',line:'click 12 34'});stdout.write(frame(2,true))
+  assert.equal(f.frames.length,1);assert.deepEqual(f.commands,['start 640'])
+  assert.ok(f.status.every(m=>m.viewers===0))
+  f.preview.receive({op:'viewers',viewers:1});assert.equal(f.status.at(-1).viewers,1)
+  stdout.write(frame(3,true));f.callbacks.shift()();assert.equal(f.frames.length,2)
+  f.preview.receive({op:'viewers',viewers:0,snapshot:true})
+  assert.equal(f.status.at(-1).viewers,0);f.preview.receive({op:'stop'})
+  assert.equal(f.commands.at(-1),'stop')
+  const invalid=fake(t);invalid.enable();invalid.preview.receive({...start,viewers:0});assert.equal(invalid.source,undefined)
+})
+
 test('高清源初始化与动态尺寸只接受支持的档位',t=>{
   const f=fake(t);f.enable();f.preview.receive(start);f.source.emit('open');emit(f.source,{ready:true,edge:1920})
   for(const edge of [1280,9999,'640',640])emit(f.source,{op:'size',edge})

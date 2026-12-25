@@ -64,7 +64,7 @@ export function previewRouter({live,now,json,management}){
   function describe(peer,budget){
     const p=peer?.preview
     const allowed=!!p?.allowed&&trusted(p)
-    const info={supported:!!p,allowed,viewers:p?.watchers.size??0,control:p?.input?allowed&&full(p):undefined}
+    const info={supported:!!p,allowed,viewers:p?audience(p):0,control:p?.input?allowed&&full(p):undefined}
     if(p?.touch&&info.control)info.touch=true
     const cached=allowed&&budget&&covers.get(p)
     if(cached&&budget.count>0&&cached.frame.length<=budget.bytes&&now()-cached.at<coverTTL){
@@ -74,12 +74,22 @@ export function previewRouter({live,now,json,management}){
     return info
   }
   function full(p){return p.input&&p.peer.policy.cua&&p.peer.policy.foreground}
-  function bind(peer,id,req,expiresAt,input,touch){
+  function bind(peer,id,req,expiresAt,input,touch,snapshots){
     peer.preview={id,peer,until:expiresAt??Infinity,endpoint:origin(req),allowed:false,watchers:new Set(),
-      source:null,nextKey:0,nextSlow:0,touch,input,controller:null,inputs:[]}
+      source:null,nextKey:0,nextSlow:0,touch,input,snapshots,controller:null,inputs:[]}
+  }
+  // A cover is a bounded one-frame request, not a live subscriber. Only count
+  // persistent viewers, including controllers and low-resolution SDK sessions.
+  function audience(p){
+    let n=0
+    for(const s of p.watchers)if(!viewers.get(s).cover)n++
+    return n
   }
   function notify(p,op,ticket){
-    send(p.peer.socket,{preview:{op,viewers:p.watchers.size,ticket}})
+    // Old senders reject a zero count on start. Never suppress their existing alerts.
+    const count=p.snapshots?audience(p):p.watchers.size
+    const snapshot=count===0&&p.watchers.size>0&&(op==='start'||op==='viewers')
+    send(p.peer.socket,{preview:{op,viewers:count,ticket,...(snapshot?{snapshot:true}:{})}})
   }
   function discard(key){
     const entry=tickets.get(key)
@@ -167,12 +177,13 @@ export function previewRouter({live,now,json,management}){
     for(const [key,t] of tickets)if(t.p===p)discard(key)
     stop(p,sourceFailed)
   }
-  function remove(s){
+  function remove(s,delivered=false){
     const v=viewers.get(s);if(!v)return
-    const {p}=v;clearTimeout(v.timer);viewers.delete(s);p.watchers.delete(s);s.terminate()
+    const {p}=v;clearTimeout(v.timer);viewers.delete(s);p.watchers.delete(s)
+    if(!delivered)s.terminate()
     if(p.controller===s&&p.touch&&open(p.source))send(p.source,{op:'input',line:'touch 3 0 0'})
     if(p.controller===s)p.controller=null
-    if(p.watchers.size){notify(p,'viewers');resize(p)}
+    if(p.watchers.size){if(!v.cover||!p.snapshots)notify(p,'viewers');resize(p)}
     else stop(p)
   }
   function prune(){
@@ -195,18 +206,23 @@ export function previewRouter({live,now,json,management}){
     clearTimeout(p.keyTimer);p.keyTimer=null
     p.nextKey=now()+1000;notify(p,'key')
   }
+  // Detach before the next source frame. Keep only the downstream socket long
+  // enough for WebCodecs to drain one IDR; it cannot resume capture or control.
+  function deliver(s,frame){
+    const timeout=setTimeout(()=>s.terminate(),10000).unref()
+    s.once('close',()=>clearTimeout(timeout))
+    s.send(frame,{binary:true},error=>{if(error)s.terminate()})
+  }
   function watch(s,{p,valid,control,edge,admin,cover,cached}){
     if(cached&&now()-cached.at<coverTTL){
       // A one-frame replay never contacts the desktop or counts as a live viewer.
-      const timeout=setTimeout(()=>s.terminate(),10000).unref()
-      s.once('close',()=>clearTimeout(timeout))
-      send(s,{ready:true});s.send(cached.frame,{binary:true})
-      return ()=>s.terminate()
+      send(s,{ready:true});deliver(s,cached.frame)
+      return ()=>{}
     }
     // Verify exclusivity on redemption as well as when issuing tickets.
     if(viewers.size>=32||p.watchers.size>=4||(control&&p.controller))throw Error()
     if(control)p.controller=s
-    const v={p,valid,edge,cover,until:now()+watchTTL,needKey:true,sending:false}
+    const v={p,valid,edge,cover,until:now()+(cover?10000:watchTTL),needKey:true,sending:false}
     // Static desktops can go minutes without a frame. Expired logins must still stop capture.
     function checkSession(){
       if(!viewers.has(s))return
@@ -218,13 +234,14 @@ export function previewRouter({live,now,json,management}){
     s.once('close',()=>remove(s))
     send(s,{ready:true})
     if(p.watchers.size===1)notify(p,'start',issue(p,p.endpoint,true,()=>true).ticket)
-    else{notify(p,'viewers');resize(p);requestKey(p)}
+    else{if(!cover||!p.snapshots)notify(p,'viewers');resize(p);requestKey(p)}
     return (raw,binary)=>{
+      if(!viewers.has(s))return
       if(binary)throw Error()
       if(!valid()||v.until<=now()||!trusted(p))return remove(s)
       const msg=JSON.parse(raw.toString())
       if(msg?.op==='key'&&Object.keys(msg).length===1){v.needKey=true;requestKey(p);return}
-      if(admin&&msg?.op==='size'&&Object.keys(msg).length===2&&sizes.has(msg.edge)){v.edge=msg.edge;resize(p);return}
+      if(!cover&&admin&&msg?.op==='size'&&Object.keys(msg).length===2&&sizes.has(msg.edge)){v.edge=msg.edge;resize(p);return}
       if(!control||p.controller!==s||msg?.op!=='input'||Object.keys(msg).length!==2||!validInput(msg.line))throw Error()
       if(msg.line.startsWith('touch ')&&!p.touch)throw Error()
       // Before the first IDR reject input. Later congestion or a resync must not
@@ -258,15 +275,19 @@ export function previewRouter({live,now,json,management}){
       const {key,seq}=parseFrame(raw)
       if(key){clearTimeout(p.startTimer);clearTimeout(p.keyTimer);p.keyTimer=null}
       const gap=last===undefined||seq!==((last+1)>>>0);last=seq
-      let missing=false,slow=false
+      let missing=false,slow=false,saved=false
       for(const viewer of p.watchers){
         const v=viewers.get(viewer)
         if(!open(viewer)||v.until<=time||!v.valid()){remove(viewer);continue}
         // A slow viewer cannot hold back any other viewer. Retain no pending frame;
         // after missing a reference the next decodable frame must be an IDR.
-        if(v.sending||viewer.bufferedAmount>0){v.needKey=slow=true;continue}
+        if(v.sending||(!v.cover&&viewer.bufferedAmount>0)){v.needKey=slow=true;continue}
         if(!key&&(v.needKey||gap)){v.needKey=missing=true;continue}
-        if(v.cover&&key){saveCover(p,raw);v.cover=false}
+        if(v.cover){
+          if(!saved){saveCover(p,raw);saved=true}
+          remove(viewer,true);deliver(viewer,raw)
+          continue
+        }
         v.started=true;v.needKey=false;v.sending=true
         viewer.send(raw,{binary:true},error=>{
           v.sending=false
