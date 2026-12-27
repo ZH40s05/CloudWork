@@ -1,5 +1,6 @@
 import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
+import {clientVersion,newer} from '../update.mjs'
 import metadata from '../../package.json' with {type:'json'}
 import {createHash,generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
 import {hostname} from 'node:os'
@@ -11,7 +12,7 @@ import {createInterface} from 'node:readline/promises'
 import WebSocket from 'ws'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
-import {decodeStep, allowed, validate, channel, heartbeat, maxFrameBytes} from '../protocol/policy.mjs'
+import {accessLabels,accessEnabled,validReason,validWait,validAccessId,decodeStep, allowed, validate, channel, heartbeat, maxFrameBytes} from '../protocol/policy.mjs'
 import {displayName} from '../protocol/discovery.mjs'
 import {discover} from './discovery.mjs'
 import {projectTasks} from './tasks.mjs'
@@ -56,6 +57,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
   const busy=new Map()
   socket.cancelCalls=lane=>{for(const [key,ctrl] of busy)if(!lane||key===lane)ctrl.abort()}
   socket.once('close',()=>socket.cancelCalls())
+  const dev=credentials.dev===true
   const ssh=credentials.sshExec?sshEndpoint(socket,()=>isActive('ssh'),begin):null
   socket.cancelSSH=()=>ssh?.close(true)
   socket.once('open',()=>{
@@ -67,7 +69,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
     if(!managed||control.ending?.()||socket.readyState!==WebSocket.OPEN)return
     const policy=control.policy(),paused=control.paused()
     control.preview?.check()
-    socket.send(JSON.stringify({policy,paused,ack,error}))
+    socket.send(JSON.stringify({policy,paused,ack,error,allowAccessRequests:control.prompts?.enabled()}))
     // Advertise only after the Hub has applied resume or restored trust.
     control.preview?.refresh()
     control.monitorActive?.(!paused&&policy.master&&policy.ssh)
@@ -84,6 +86,46 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       const msg=JSON.parse(raw.toString())
       if(paired&&control.ending?.()){
         if(msg.usb?.op==='release')await usb?.receive(msg)
+        return
+      }
+      if(msg.accessPrompt!==undefined||msg.dismissAccess!==undefined){
+        if(!paired||!challenged||!binding||!managed||!control.prompts||!control.current()||
+          raw.length>1024||Object.keys(msg).length!==1)return
+        const r=msg.accessPrompt,id=r?.requestId??msg.dismissAccess
+        if(!validAccessId(id))return
+        if(msg.dismissAccess)return control.prompts.dismiss(id)
+        if(!r||!isActive('ssh')||!control.prompts.enabled()||Object.keys(r).length!==4)return
+        const {capability,reason,timeoutSeconds}=r
+        if(typeof capability!=='string'||!Object.hasOwn(accessLabels,capability)||!validReason(reason)||!validWait(timeoutSeconds)||
+          dev&&['usb','usbReceive'].includes(capability)||accessEnabled(control.policy(),capability))return
+        control.prompts.show(r)
+        return
+      }
+      if(msg.accessNotice!==undefined){
+        // A notice is informational. It must never fall through to setPermission.
+        if(!paired||!challenged||!binding||!managed||!control.accessNotice||!isActive('ssh')||
+          raw.length>1024||Object.keys(msg).length!==1||!msg.accessNotice)return
+        const {capability,reason}=msg.accessNotice
+        if(Object.keys(msg.accessNotice).length!==2||typeof capability!=='string'||!Object.hasOwn(accessLabels,capability)||!validReason(reason)||
+          dev&&['usb','usbReceive'].includes(capability)||accessEnabled(control.policy(),capability))return
+        control.accessNotice(accessLabels[capability],reason.trim())
+        return
+      }
+      if(msg.managedUpdate!==undefined||msg.updateCommit!==undefined){
+        // This is not an exec channel. Ignore unknown/extended requests, and never
+        // honor an upgrade before normal WSS pairing and local authorization.
+        if(!paired||!challenged||!binding||!managed||!control.updates||!isActive('ssh')||
+           raw.length>256||Object.keys(msg).length!==1)return
+        const request=msg.managedUpdate??msg.updateCommit
+        if(typeof request?.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.id)||
+           Object.keys(request).length!==2)return
+        const {id,target,decision}=request
+        if(msg.managedUpdate!==undefined){
+          if(!clientVersion(target)||!newer(target))return
+          control.updates.start(id,target,stage=>{
+            if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({updateProgress:{id,stage}}))
+          })
+        }else if(['install','wait','cancel'].includes(decision))control.updates.commit(id,decision)
         return
       }
       if(paired&&msg.assistEnd===true&&control.endAssistance?.(false))return
@@ -103,6 +145,9 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       if(paired && managed && msg.setPermission){
         const {key,value,id}=msg.setPermission
         if(typeof id!=='string'||!id||id.length>128)throw Error()
+        if(msg.setPermission.requestId!==undefined&&(!validAccessId(msg.setPermission.requestId)||!control.prompts?.enabled())){
+          socket.reportPolicy(id,'本机不接受权限申请');return
+        }
         try{await control.setPermission(key,value);socket.reportPolicy(id)}
         catch(e){socket.reportPolicy(id,e.message||'权限设置失败')}
         return
@@ -113,12 +158,12 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       if(!paired && challenge!==undefined){
         if(!identity||challenged||typeof challenge!=='string'||!/^[\w-]{32}$/.test(challenge))throw Error()
         challenged=true
-        const data=Buffer.from('CloudWork/device/v1:'+challenge+':'+binding)
+        const data=Buffer.from((dev?'CloudWork/device/dev/v1:':'CloudWork/device/v1:')+challenge+':'+binding)
         socket.send(JSON.stringify({proof:sign(null,data,identity).toString('base64url')}))
         return
       }
       if(!paired && id){
-        if(identity&&!challenged)throw Error()
+        if(identity&&!challenged||dev!==(msg.dev===true))throw Error()
         managed=(msg.policyV===1||msg.policyV===2)&&!!control.policy
         onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true,msg)
         paired=true;socket.reportPolicy();return
@@ -266,8 +311,12 @@ function writeBinding(file,data,original){
   }finally{rmSync(tmp,{force:true})}
 }
 
-export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui,password,temporary=false,replaceUrl,serverPin,checkService=false}={}){
+export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,cua=false,foreground=false,usbEnabled=false,usbReceiveEnabled=false,restore=false,ui,password,temporary=false,replaceUrl,serverPin,checkService=false,dev=metadata.dev===true,devBuild=metadata.build??'dev'}={}){
   if(!ui && !process.stdin.isTTY) throw Error('请从本机交互终端连接')
+  // A Dev installation has a distinct signature domain. Old Hubs must fail
+  // closed rather than silently publish it as a regular device.
+  if(dev&&(temporary||usbEnabled||usbReceiveEnabled||!ui?.policy||!/^[a-z0-9][a-z0-9-]{0,39}$/.test(devBuild)))
+    throw Error('开发版仅支持独立长期配对，不接管 USB')
   if(temporary&&!ui)throw Error('临时协助需要本机面板')
   if(!temporary)mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'device.json')
@@ -279,6 +328,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     throw Object.assign(Error('自动重连缺少有效设备身份'),{code:'CW_BINDING'})
   const rl=ui?null:createInterface({input:process.stdin,output:process.stdout})
   const address=await chooseAddress(saved,manual,q=>rl.question(q))
+  if(dev&&address.protocol!=='wss:')throw Error('开发版需要安全连接')
   if(!ui) console.log('服务器：',address.href)
   let pin=temporary?String(randomInt(1000000)).padStart(6,'0'):undefined
   const credentials=temporary?{assistPin:pin}:saved?{token:saved.token}:{enroll:true,password}
@@ -325,7 +375,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   let independent=false
   const isActive=lane=>paired&&!ending&&socket.readyState===WebSocket.OPEN&&(!ui||ui.isActive(lane))&&
     (!temporary||(Date.now()<expiresAt&&lane!=='tasks'))&&
-    (lane!=='usb'||independent||!policy||ui.policy().usb)
+    (lane!=='usb'||!dev&&(independent||!policy||ui.policy().usb))
   // A receive-only client cannot grant that direction to a pre-v2 Hub.
   const usb=usbManager({independent:!!policy,enabled:usbEnabled,receiveEnabled:usbReceiveEnabled,
     onLeases:ui?.usbBusy,isActive:()=>isActive('usb'),send:message=>{
@@ -336,7 +386,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const cleanupUsb=()=>{void usb.releaseAll().catch(e=>console.error('USB/IP 清理失败：'+e.message))}
   socket.on('close',cleanupUsb)
   const advertiseUsb=()=>{
-    if(ending||!paired||socket.readyState!==WebSocket.OPEN)return
+    if(dev||ending||!paired||socket.readyState!==WebSocket.OPEN)return
     const descriptor=!independent&&policy&&!ui.policy().usb?{...usb.descriptor,enabled:false,canImport:false,canExport:false}:usb.descriptor
     socket.send(JSON.stringify({usb:{...descriptor,receive:descriptor.canImport,paused:!isActive('usb')}}))
     ui?.usbStatus?.({...descriptor,cleanupIssues:descriptor.orphaned?.length??0})
@@ -384,12 +434,19 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     return true
   }
   if(temporary)socket.endAssistance=endAssistance
-  const hello={assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
-    previewV:preview?1:undefined,
+  const updates=!dev&&!temporary&&sshExec&&policy&&ui?.updates?ui.updates:null
+  const accessNotice=sshExec&&!temporary&&policy&&ui?.accessNotice
+  const prompts=sshExec&&!temporary&&policy?ui?.prompts:undefined
+  if(prompts)socket.accessDecision=(requestId,allow)=>{
+    if(independent&&isActive('ssh')&&validAccessId(requestId))socket.send(JSON.stringify({accessDecision:{requestId,allow}}))
+  }
+  const hello={...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
+    accessPromptV:prompts?1:undefined,allowAccessRequests:prompts?.enabled(),
+    accessNoticeV:accessNotice?1:undefined,previewV:preview?1:undefined,
     previewSnapshotV:preview?1:undefined,
     previewInputV:preview?1:undefined,
     previewTouchV:preview?1:undefined,
-    policyV:policy?2:undefined,usb:policy&&!policy.usb?undefined:usb.descriptor}
+    policyV:policy?2:undefined,usb:dev||policy&&!policy.usb?undefined:usb.descriptor}
   attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg)=>{
     if(socket.readyState!==WebSocket.OPEN||ui?.current&&!ui.current())throw Error()
     independent=msg.policyV===2&&!!policy
@@ -429,7 +486,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       const data=JSON.stringify({token:issued,url:address.href,serverPin:pinned})
       writeBinding(file,data,original)
     }
-    if(!temporary){
+    if(!dev&&!temporary){
       const scope=createHash('sha256').update(JSON.stringify([publicKey,id])).digest('hex')
       usb.restoreJournal(join(dir,'usb-recovery-'+scope+'.json'))
     }
@@ -437,9 +494,10 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     if(ui)ui.paired(address.href,label,expiresAt)
     else console.log('设备已连接，已启用的操作直接执行，Ctrl+C 断开。')
     preview?.paired(independent&&msg.previewV===1)
-    advertiseUsb();usb.onReadinessChange(advertiseUsb)
+    if(!dev){advertiseUsb();usb.onReadinessChange(advertiseUsb)}
   },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
     preview,ending:()=>ending,endAssistance,
+    get updates(){return independent?updates:null},
     monitorActive,monitorDetail(processes){
       if(!monitor||!canReport())return
       const time=Date.now(),request=processes&&time-processAt>=5000
@@ -447,8 +505,10 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       detailAt=time;if(request)processAt=time
       monitor.detail(request)
     },
+    prompts,
+    accessNotice:accessNotice?((label,reason)=>{if(independent)accessNotice(label,reason)}):undefined,
     policy:ui?.policy,paused:ui?.paused,setPermission(key,value){
-      if(temporary||!independent||!ui?.setPermission)throw Error('此连接不允许服务器修改权限')
+      if(temporary||!independent||!ui?.setPermission||dev&&['usb','usbReceive'].includes(key))throw Error('此连接不允许服务器修改权限')
       return ui.setPermission(key,value)
     },
     current:ui?.current,

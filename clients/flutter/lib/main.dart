@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -100,8 +101,10 @@ class _PanelState extends State<Panel> {
   String mode = 'starting', machine = '', chosen = '', error = '';
   bool get paired => bound && chosen == pairedUrl;
   bool get replacing => bound && !paired && !assisting;
-  String version = '';
-  bool silentUpdate = false,
+  String version = '', devBuild = '';
+  bool dev = false;
+  bool allowAccessRequests = true,
+      silentUpdate = false,
       foreground = false,
       cua = false,
       usb = false,
@@ -363,6 +366,9 @@ class _PanelState extends State<Panel> {
           viewers = previewReady ? preview['viewers'] as int? ?? 0 : 0;
           foreground = m['foreground'] == true;
           version = m['version'] as String? ?? '';
+          dev = m['dev'] == true;
+          devBuild = m['devBuild'] as String? ?? '';
+          allowAccessRequests = m['allowAccessRequests'] != false;
           silentUpdate = m['silentUpdate'] == true;
           cua = m['cua'] != false;
           usb = m['usb'] == true;
@@ -739,10 +745,10 @@ class _PanelState extends State<Panel> {
         ),
         const SizedBox(width: 7),
         Tooltip(
-          message: '$machine  ·  v$version',
-          child: const Text(
-            'CloudWork',
-            style: TextStyle(
+          message: '$machine  ·  v$version${dev ? " · $devBuild" : ""}',
+          child: Text(
+            dev ? 'CloudWork Dev' : 'CloudWork',
+            style: const TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
               letterSpacing: -.4,
@@ -780,28 +786,54 @@ class _PanelState extends State<Panel> {
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 22),
         children: [
-          noteLabel('应用更新'),
+          if (dev) ...[
+            noteLabel('开发通道'),
+            card([
+              ListTile(
+                title: Text('v$version · $devBuild'),
+                subtitle: const Text('独立配对，不覆盖普通版。管理员可选择是否向 MCP 开放。'),
+              ),
+            ]),
+          ] else ...[
+            noteLabel('应用更新'),
+            card([
+              SwitchListTile(
+                title: const Text('自动静默更新'),
+                value: silentUpdate,
+                onChanged: (value) => send('silentUpdate', {'value': value}),
+              ),
+              rule(),
+              ListTile(
+                title: const Text('检查更新'),
+                trailing: Text('v$version'),
+                onTap: () => send('update'),
+              ),
+            ]),
+          ],
+          noteLabel('权限申请'),
           card([
             SwitchListTile(
-              title: const Text('自动静默更新'),
-              value: silentUpdate,
-              onChanged: (value) => send('silentUpdate', {'value': value}),
-            ),
-            rule(),
-            ListTile(
-              title: const Text('检查更新'),
-              trailing: Text('v$version'),
-              onTap: () => send('update'),
+              title: const Text('允许 AI 申请更多权限'),
+              subtitle: Text(
+                allowAccessRequests
+                    ? '询问不等于授权。超时自动拒绝，已同意的权限需手动关闭。'
+                    : '不接收弹窗或管理页申请，不影响当前权限。',
+              ),
+              value: allowAccessRequests,
+              onChanged: (value) =>
+                  send('allowAccessRequests', {'value': value}),
             ),
           ]),
           noteLabel('诊断'),
           card([
             ListTile(title: const Text('桌面自检'), onTap: () => send('check')),
-            rule(),
-            ListTile(
-              title: const Text('检查 USB 组件'),
-              onTap: () => send('checkUsb'),
-            ),
+            if (!dev) ...[
+              rule(),
+              ListTile(
+                title: const Text('检查 USB 组件'),
+                onTap: () => send('checkUsb'),
+              ),
+            ],
           ]),
           if (error.isNotEmpty) note(''),
         ],
@@ -990,42 +1022,44 @@ class _PanelState extends State<Panel> {
               ? 12
               : 24,
         ),
-        if (!idle || bound || draft || chosen.isEmpty)
-          Row(
-            children: [
-              const Text('USB 重定向', style: section),
-              const SizedBox(width: 8),
-              if (missing)
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: InkWell(
-                      onTap: () => send('checkUsb'),
-                      child: Text(
-                        '${share && shareReady == false ? "共享" : ""}${receive && receiveReady == false ? "接收" : ""}组件未就绪 · 检查 USB 组件 ›',
-                        style: TextStyle(color: link, fontSize: 12),
+        if (!dev) ...[
+          if (!idle || bound || draft || chosen.isEmpty)
+            Row(
+              children: [
+                const Text('USB 重定向', style: section),
+                const SizedBox(width: 8),
+                if (missing)
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: InkWell(
+                        onTap: () => send('checkUsb'),
+                        child: Text(
+                          '${share && shareReady == false ? "共享" : ""}${receive && receiveReady == false ? "接收" : ""}组件未就绪 · 检查 USB 组件 ›',
+                          style: TextStyle(color: link, fontSize: 12),
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
+          const SizedBox(height: 2),
+          _Port(
+            title: '共享本地 USB 设备',
+            icon: Icons.north_east_rounded,
+            value: share,
+            accent: accent,
+            change: locked ? null : () => change('usb', !share),
           ),
-        const SizedBox(height: 2),
-        _Port(
-          title: '共享本地 USB 设备',
-          icon: Icons.north_east_rounded,
-          value: share,
-          accent: accent,
-          change: locked ? null : () => change('usb', !share),
-        ),
-        rule(),
-        _Port(
-          title: '接收远端 USB 设备',
-          icon: Icons.south_west_rounded,
-          value: receive,
-          accent: accent,
-          change: locked ? null : () => change('usbReceive', !receive),
-        ),
+          rule(),
+          _Port(
+            title: '接收远端 USB 设备',
+            icon: Icons.south_west_rounded,
+            value: receive,
+            accent: accent,
+            change: locked ? null : () => change('usbReceive', !receive),
+          ),
+        ],
       ],
     );
   }
@@ -1273,7 +1307,7 @@ class _PanelState extends State<Panel> {
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 22),
         children: [
-          if (idle)
+          if (idle && !dev)
             Padding(
               padding: const EdgeInsets.only(bottom: 1),
               child: _Tabs(
@@ -1444,7 +1478,9 @@ class _PanelState extends State<Panel> {
                     ),
                     const SizedBox(height: 7),
                     Text(
-                      '先确认服务器身份，再选择长期绑定或临时协助。添加不会授予控制权。',
+                      dev
+                          ? '开发版需要单独绑定，添加服务器不会授予控制权。'
+                          : '先确认服务器身份，再选择长期绑定或临时协助。添加不会授予控制权。',
                       style: TextStyle(
                         color: muted,
                         height: 1.55,

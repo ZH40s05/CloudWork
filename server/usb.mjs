@@ -35,6 +35,7 @@ export function createUsbRouter({live,list,local,journal}={}){
   async function move(args){
     if(!validateUsb('usb_move',args))throw Error('USB/IP 流转参数无效')
     const source=endpoint(args.source),target=endpoint(args.target)
+    if(source?.handoff?.()||target?.handoff?.())throw Error('设备正在交接安装，请稍后重试')
     if(!source?.usb?.canExport||!target?.usb?.canImport)throw Error('USB/IP 源端不支持导出或目标端不支持导入，或端点未授权、已暂停或离线')
     if(source.usb.lifecycle!==1||target.usb.lifecycle!==1)throw Error('请先升级两端 CloudWork USB/IP 实现')
     if([...leases.values()].some(x=>x.source===args.source&&x.busid===args.busid))throw Error('设备已有 USB/IP 租约')
@@ -53,8 +54,10 @@ export function createUsbRouter({live,list,local,journal}={}){
       ends.opened.add(target);await target.usbCall({op:'import',leaseId:id,busid:args.busid},'attached')
       check();lease.state='attached';return {...lease}
     }catch(e){
-      if(participants.has(id))try{await release(id)}catch(cleanup){throw Error(e.message+'；'+cleanup.message)}
-      throw e
+      let failure=e.message
+      if(participants.has(id))try{await release(id)}catch(cleanup){failure+='；'+cleanup.message}
+      if(ends.exportError)failure+='；源端：'+ends.exportError
+      throw failure===e.message?e:Error(failure)
     }
   }
   async function release(leaseId){
@@ -76,6 +79,7 @@ export function createUsbRouter({live,list,local,journal}={}){
         p.cancelUsb?.(leaseId)
         if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
         const reply=await p.usbCall({op:'release',leaseId,verify:true,retry},'released')
+        if(p===ends?.source&&typeof reply?.exportError==='string')ends.exportError=reply.exportError.slice(0,512)
         if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
         if(verify&&reply?.confirmed!==true)throw Error('端点未提供恢复凭据，请核实本机状态：'+id)
         return id

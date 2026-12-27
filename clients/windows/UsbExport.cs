@@ -72,10 +72,12 @@ public static partial class UsbExport
     {
         public uint Offset, Length, ActualLength, Status;
     }
-    sealed class Dev
+    internal sealed class Dev
     {
         public string Id, Description, BusId, Path, Hub;
-        public bool Stub, Allowed;
+        public bool Stub, Physical;
+        public string Driver;
+        public string[] FunctionDrivers = new string[0];
         public ushort Bus, Port, Vendor, Product, Revision;
         public uint Speed;
         public byte DeviceClass, SubClass, Protocol, Configuration, Configurations, Interfaces;
@@ -233,7 +235,10 @@ public static partial class UsbExport
                         }))
                         continue;
                     device.Stub = g == VBOX_USB;
-                    device.Allowed = device.Stub || AllowedDevice(Prop(s, ref d, 4), d.DevInst);
+                    device.Physical = !device.Stub && PhysicalBus(d.DevInst);
+                    device.Driver = Prop(s, ref d, 4);
+                    if (String.Equals(device.Driver, "usbccgp", StringComparison.OrdinalIgnoreCase))
+                        device.FunctionDrivers = ChildDrivers(d.DevInst);
                     if (!ReadDevice(d.DevInst, device))
                         continue;
                     device.Description = String.Format(CultureInfo.InvariantCulture, "{0:X4}:{1:X4} {2}", device.Vendor,
@@ -252,10 +257,21 @@ public static partial class UsbExport
         }
         return r;
     }
-    public static string State()
+    // Pre-existing clients only forward Description. Keep the hint visible there too.
+    static string DescriptionForClient(Dev d)
     {
-        var devices = Devices().FindAll(d => d.Allowed).ConvertAll(d => new {
-            d.BusId, d.Description, InstanceId = d.Id, VendorId = d.Vendor, ProductId = d.Product,
+        if (d.Stub) return d.Description + " [VBoxUSB]";
+        string driver = d.FunctionDrivers.Length > 0 ? String.Join(", ", d.FunctionDrivers) : d.Driver;
+        string hint = Compatibility(d) == "known-driver" ? "已识别驱动" : "兼容性未验证";
+        return d.Description + " [" + (String.IsNullOrEmpty(driver) ? "" : driver + " · ") + hint + "]";
+    }
+    public static string State() { return State(Devices()); }
+    internal static string State(List<Dev> inventory)
+    {
+        var devices = inventory.FindAll(d => d.Stub || d.Physical).ConvertAll(d => new {
+            d.BusId, DeviceName = d.Description, Description = DescriptionForClient(d),
+            InstanceId = d.Id, VendorId = d.Vendor, ProductId = d.Product,
+            d.Driver, d.FunctionDrivers, d.Stub, d.DeviceClass, d.Interfaces, Compatibility = Compatibility(d),
             ClientIPAddress = Receipt.Busy(d.BusId) ? "127.0.0.1" : null
         });
         return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new { Devices = devices });
@@ -364,8 +380,9 @@ public static partial class UsbExport
             }
         }
     }
-    static void Fail(Stream s, uint status)
+    static void Fail(Stream s, uint status, Receipt receipt, string reason)
     {
+        receipt.ExportError = reason;
         byte[] b = new byte[8];
         b[0] = 1;
         b[1] = 17;
@@ -393,13 +410,13 @@ public static partial class UsbExport
             throw new InvalidDataException("Import busid mismatch");
         Export(stream, busid, bind, receipt);
     }
-    static void ServeStub(Stream stream, Dev d)
+    static void ServeStub(Stream stream, Dev d, Receipt receipt)
     {
         using (SafeFileHandle h = CreateFile(d.Path, 3, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero))
         {
             if (h.IsInvalid)
             {
-                Fail(stream, 1);
+                Fail(stream, 1, receipt, "VBoxUSB open: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
                 return;
             }
             byte[] ver = new byte[8];
@@ -407,14 +424,14 @@ public static partial class UsbExport
             // VBoxUSB ABI minimum is 5.0; minor versions are backwards compatible.
             if (FromBytes<UsbVersion>(ver).Major != 5)
             {
-                Fail(stream, 1);
+                Fail(stream, 1, receipt, "Unexpected VBoxUSB ABI version");
                 return;
             }
             byte[] ci = MarshalBytes(new Claim()), co = new byte[Marshal.SizeOf(typeof(Claim))];
             Ioctl(h, IOCTL_CLAIM, ci, co);
             if (!FromBytes<Claim>(co).Claimed)
             {
-                Fail(stream, 2);
+                Fail(stream, 2, receipt, "VBoxUSB device claim failed: " + d.BusId);
                 return;
             }
             try

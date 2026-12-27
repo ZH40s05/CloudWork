@@ -12,6 +12,16 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 
 sealed class Tray : ApplicationContext {
+    // The preflight executable also runs outside the install directory. Never infer
+    // which tray to stop from its path or a caller-controlled runtime option.
+#if CLOUDWORK_DEV
+    internal const string Product="CloudWorkDev", Title="CloudWork Dev";
+    const string WorkerChannel=" --dev";
+#else
+    internal const string Product="CloudWork", Title="CloudWork";
+    const string WorkerChannel="";
+#endif
+    const string EventPrefix=@"Local\"+Product+".", ExeName=Product+".exe";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     readonly string home = AppDomain.CurrentDomain.BaseDirectory;
     readonly ActivityDisplay activity=new ActivityDisplay();
@@ -36,12 +46,12 @@ sealed class Tray : ApplicationContext {
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
 
-    const string GuardName=@"Local\CloudWork.Guard";
-    const string ExtractName=@"Local\CloudWork.Extract";
-    const string OnlineEvent=@"Local\CloudWork.UpgradeOnline.";
-    const string AcceptedEvent=@"Local\CloudWork.UpgradeAccepted.";
+    const string GuardName=EventPrefix+"Guard";
+    const string ExtractName=EventPrefix+"Extract";
+    const string OnlineEvent=EventPrefix+"UpgradeOnline.";
+    const string AcceptedEvent=EventPrefix+"UpgradeAccepted.";
     static readonly string LocalData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-    static readonly string InstallRoot=Path.Combine(LocalData,"Programs","CloudWork");
+    static readonly string InstallRoot=Path.Combine(LocalData,"Programs",Product);
     static bool Locked(string name){
         Mutex other;
         if(!Mutex.TryOpenExisting(name,out other))return false;
@@ -64,13 +74,13 @@ sealed class Tray : ApplicationContext {
     }
     static bool ReconnectEnabled(string target){
         using(var key=Registry.CurrentUser.OpenSubKey(RunKey)){
-            string run=key==null?null:key.GetValue("CloudWork") as string;
+            string run=key==null?null:key.GetValue(Product) as string;
             return String.Equals(run,"\""+target+"\" --connect-cua",StringComparison.OrdinalIgnoreCase);
         }
     }
     static bool OriginalTray(string target,string original){
         return Plain(Path.GetDirectoryName(InstallRoot)) && Plain(InstallRoot) && Plain(target) &&
-            !Locked(@"Local\CloudWork.Tray") && Fingerprint(target)==original;
+            !Locked(EventPrefix+"Tray") && Fingerprint(target)==original;
     }
     // NSIS extracts this executable into its own temporary directory. A second,
     // read-only invocation checks the original identity while Extract is still held.
@@ -78,7 +88,7 @@ sealed class Tray : ApplicationContext {
     static int VerifyPrevious(string mode){
         try{
             if((mode!="10" && mode!="11") || !Locked(ExtractName) || Locked(GuardName) || !Plain(Receipt))return 1;
-            string target=Path.Combine(InstallRoot,"CloudWork.exe");
+            string target=Path.Combine(InstallRoot,ExeName);
             string[] proof=File.ReadAllLines(Receipt);
             if(proof.Length!=2 || proof[0]!=mode || !OriginalTray(target,proof[1]))return 1;
             return mode=="11" && !ReconnectEnabled(target)?1:0;
@@ -87,13 +97,13 @@ sealed class Tray : ApplicationContext {
     // Installer ABI: 0 absent, 10/11 stopped (offline/online), 20/21 stopped but
     // files still busy (restore only; never publish); 1 busy or ambiguous.
     static int PrepareUpgrade(bool installer){
-        string target=Path.Combine(InstallRoot,"CloudWork.exe");
+        string target=Path.Combine(InstallRoot,ExeName);
         string original=null;
         int mode=0;
         try {
             int session=Process.GetCurrentProcess().SessionId;
             if(session==0 || (installer && !Locked(ExtractName)))return 1;
-            foreach(var p in Process.GetProcessesByName("CloudWork"))using(p){
+            foreach(var p in Process.GetProcessesByName(Product))using(p){
                 try {
                     if(p.SessionId!=session || !String.Equals(p.MainModule.FileName,target,StringComparison.OrdinalIgnoreCase))continue;
                     if(mode!=0)return 1;
@@ -107,7 +117,7 @@ sealed class Tray : ApplicationContext {
                     // Legacy trays without an exit event require manual exit. Never kill by name.
                     using(var accepted=new EventWaitHandle(false,EventResetMode.ManualReset,AcceptedEvent+p.Id))
                     using(var online=new EventWaitHandle(false,EventResetMode.ManualReset,OnlineEvent+p.Id))
-                    using(var quit=EventWaitHandle.OpenExisting(@"Local\CloudWork.Upgrade."+p.Id)){
+                    using(var quit=EventWaitHandle.OpenExisting(EventPrefix+"Upgrade."+p.Id)){
                         accepted.Reset();online.Reset();quit.Set();
                         if(!p.WaitForExit(6000))return 1;
                         bool wasOnline=online.WaitOne(0);
@@ -125,7 +135,7 @@ sealed class Tray : ApplicationContext {
         }catch(Exception){return 1;}
     }
     static bool RuntimeFree(){
-        var files=new[]{"CloudWork.exe","node.exe","CloudWorkProbe.exe","CloudWorkCapture.exe","CloudWorkUsbHelper.exe",
+        var files=new[]{ExeName,"node.exe","CloudWorkProbe.exe","CloudWorkCapture.exe","CloudWorkUsbHelper.exe",
             "flutter_windows.dll",@"data\app.so",@"driver\cua-driver.exe",@"driver\cua-driver-uia.exe"};
         for(int attempt=0;attempt<100;attempt++){
             try {
@@ -152,10 +162,10 @@ sealed class Tray : ApplicationContext {
         }
     }
     static int InstallUpdate(string digest){
-        string root=InstallRoot, exe=Path.Combine(root,"CloudWork.exe");
+        string root=InstallRoot, exe=Path.Combine(root,ExeName);
         var staging=new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
         string dir=staging.FullName,setup=Path.Combine(dir,"setup.exe");
-        string data=Path.Combine(LocalData,"CloudWork"), updates=Path.Combine(data,"data","updates");
+        string data=Path.Combine(LocalData,Product), updates=Path.Combine(data,"data","updates");
         string backups=Path.Combine(data,"backups"), backup=Path.Combine(backups,staging.Name);
         Guid ticket;
         if(!staging.Name.StartsWith("upgrade-",StringComparison.Ordinal) || !Guid.TryParseExact(staging.Name.Substring(8),"D",out ticket) ||
@@ -167,7 +177,7 @@ sealed class Tray : ApplicationContext {
         // Retain the entire original tree outside the disposable download cache.
         string original=Fingerprint(Application.ExecutablePath);
         if(Fingerprint(exe)!=original || File.Exists(backup) || Directory.Exists(backup))return 1;
-        const string entry=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\CloudWork";
+        const string entry=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\"+Product;
         using(var key=Registry.CurrentUser.OpenSubKey(entry)) {
             string version=key==null?null:key.GetValue("DisplayVersion") as string;
             if(String.IsNullOrEmpty(version))return 1;
@@ -194,7 +204,7 @@ sealed class Tray : ApplicationContext {
                     string cert=Path.Combine(backup,"development-public.pem");
                     if(File.Exists(cert) && Plain(cert) && !File.Exists(Path.Combine(root,"development-public.pem")))
                         File.Copy(cert,Path.Combine(root,"development-public.pem"));
-                    string id=@"Local\CloudWork.Ready."+Guid.NewGuid().ToString("N");
+                    string id=EventPrefix+"Ready."+Guid.NewGuid().ToString("N");
                     using(var ready=new EventWaitHandle(false,EventResetMode.AutoReset,id)){
                         var start=new ProcessStartInfo(exe,args){UseShellExecute=false,WorkingDirectory=root};
                         start.EnvironmentVariables["CW_UPDATE_READY"]=id;
@@ -202,7 +212,7 @@ sealed class Tray : ApplicationContext {
                             if(!ready.WaitOne(45000) || child.WaitForExit(3000)){
                                 // Only ask our own candidate to stop. Do not stop a replacement by path.
                                 if(!child.HasExited){
-                                    using(var quit=EventWaitHandle.OpenExisting(@"Local\CloudWork.Upgrade."+child.Id))quit.Set();
+                                    using(var quit=EventWaitHandle.OpenExisting(EventPrefix+"Upgrade."+child.Id))quit.Set();
                                     if(!child.WaitForExit(6000))return 1;
                                 }
                                 throw new IOException();
@@ -210,9 +220,9 @@ sealed class Tray : ApplicationContext {
                         }
                     }
                 } catch {
-                    if(Locked(ExtractName) || Locked(@"Local\CloudWork.Tray"))return 1;
+                    if(Locked(ExtractName) || Locked(EventPrefix+"Tray"))return 1;
                     if(moved){
-                        string saved=Path.Combine(backup,"CloudWork.exe");
+                        string saved=Path.Combine(backup,ExeName);
                         if(!Plain(backup) || !Plain(saved) || Fingerprint(saved)!=original)return 1;
                         if(Directory.Exists(root)){
                             if(!Plain(root) || !RuntimeFree())return 1;
@@ -329,6 +339,11 @@ sealed class Tray : ApplicationContext {
     }
     [STAThread] static void Main() {
         var args=Environment.GetCommandLineArgs();
+#if CLOUDWORK_DEV
+        if(args.Length>1&&(args[1]=="--guard-update"||args[1].StartsWith("--receiver-",StringComparison.Ordinal))){
+            Environment.ExitCode=1;return;
+        }
+#endif
         if(args.Length==2&&(args[1]=="--receiver-check"||args[1]=="--receiver-admin"||args[1]=="--receiver-enable")){Environment.ExitCode=Receiver.Run(args[1]);return;}
         if(args.Length==2 && args[1]=="--prepare-upgrade"){Environment.ExitCode=PrepareUpgrade(true);return;}
         if(args.Length==3 && args[1]=="--verify-previous"){Environment.ExitCode=VerifyPrevious(args[2]);return;}
@@ -340,20 +355,20 @@ sealed class Tray : ApplicationContext {
         // Layered surfaces and Screen.Bounds must refer to physical pixels on mixed-DPI desktops.
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch(EntryPointNotFoundException) {}
         bool first;
-        using (var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CloudWork.ShowPanel"))
-        using (var mutex = new Mutex(true, @"Local\CloudWork.Tray", out first)) {
+        using (var signal=new EventWaitHandle(false,EventResetMode.AutoReset,EventPrefix+"ShowPanel"))
+        using (var mutex = new Mutex(true, EventPrefix+"Tray", out first)) {
             if (!first) { signal.Set(); return; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try {
                 var tray=new Tray();
                 tray.activation=ThreadPool.RegisterWaitForSingleObject(signal,(s,t)=>tray.Post(tray.Panel),null,Timeout.Infinite,false);
-                using(var quit=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CloudWork.Upgrade."+Process.GetCurrentProcess().Id)){
+                using(var quit=new EventWaitHandle(false,EventResetMode.AutoReset,EventPrefix+"Upgrade."+Process.GetCurrentProcess().Id)){
                     var watcher=ThreadPool.RegisterWaitForSingleObject(quit,(s,t)=>tray.Post(tray.UpgradeExit),null,Timeout.Infinite,false);
                     try{Application.Run(tray);}finally{watcher.Unregister(null);}
                 }
             }
-            catch (Exception e) { MessageBox.Show(e.Message, "CloudWork"); }
+            catch (Exception e) { MessageBox.Show(e.Message,Title); }
         }
     }
 
@@ -375,6 +390,11 @@ sealed class Tray : ApplicationContext {
             }
             g.DrawLine(pen,16,15,16,25);
             g.DrawLines(pen,new[]{new Point(12,19),new Point(16,15),new Point(20,19)});
+#if CLOUDWORK_DEV
+            // Mark the second tray without losing the connection-status color.
+            g.FillEllipse(Brushes.White,20,20,12,12);
+            g.FillEllipse(Brushes.DarkViolet,22,22,8,8);
+#endif
             var handle = bmp.GetHicon();
             try { using (var i = Icon.FromHandle(handle)) return (Icon)i.Clone(); }
             finally { DestroyIcon(handle); }
@@ -382,9 +402,89 @@ sealed class Tray : ApplicationContext {
     }
     void PaintStatus(string text, Color c) {
         var old = icon.Icon; icon.Icon = CloudIcon(c); if(old!=null) old.Dispose();
-        state.Text=text; icon.Text="CloudWork Client · "+text;
+        state.Text=text; icon.Text=Title+" · "+text;
     }
-    void Tell(string message) { icon.ShowBalloonTip(5000,"CloudWork",message,ToolTipIcon.Info); }
+    // WinForms keeps the tray message pump alive while this non-modal window is open.
+    // A synthetic click, accessibility Invoke or default Enter must never approve.
+    [StructLayout(LayoutKind.Sequential)] struct InputSource {public int Device,Origin;}
+    [DllImport("user32.dll")] static extern bool GetCurrentInputMessageSource(out InputSource input);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    static bool LocalPointer(Form form) {
+        try {
+            InputSource s;
+            return GetForegroundWindow()==form.Handle && GetCurrentInputMessageSource(out s) &&
+                s.Origin==1 && (s.Device==2 || s.Device==4 || s.Device==8);
+        } catch(EntryPointNotFoundException) { return false; }
+    }
+    Form accessPrompt;
+    string promptId;
+    void DismissAccess(){
+        var old=accessPrompt;accessPrompt=null;promptId=null;
+        if(old!=null)old.Close();
+    }
+    void ShowAccess(Dictionary<string,object> m){
+        string id=(string)m["requestId"], label=(string)m["label"];
+        int waitMs=Convert.ToInt32(m["waitMs"]);
+        if(exiting || mode!="online" || paused || temporary || waitMs<=0 || waitMs>120000 || id==promptId)return;
+        DismissAccess();promptId=id;
+        var form=accessPrompt=new Form {Text=Title+" · 权限申请",TopMost=true,ShowInTaskbar=true,
+            StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,
+            MaximizeBox=false,MinimizeBox=false,BackColor=Color.White,AutoScaleDimensions=new SizeF(96,96),
+            AutoScaleMode=AutoScaleMode.Dpi,ClientSize=new Size(474,384),Font=new Font("Microsoft YaHei UI",10)};
+        var ink=Color.FromArgb(28,39,60);var muted=Color.FromArgb(83,98,119);
+        form.Controls.Add(new Label {Text="AI 申请权限",Bounds=new Rectangle(24,18,285,32),
+            Font=new Font(form.Font.FontFamily,15,FontStyle.Bold),ForeColor=ink});
+        var remaining=new Label {Bounds=new Rectangle(300,22,150,24),TextAlign=ContentAlignment.MiddleRight,ForeColor=muted};
+        form.Controls.Add(remaining);
+        form.Controls.Add(new Label {Text="服务器："+(string)m["host"],Bounds=new Rectangle(25,55,423,23),
+            UseMnemonic=false,AutoEllipsis=true,ForeColor=muted});
+        form.Controls.Add(new Label {Text=label,ForeColor=Color.FromArgb(27,83,181),
+            Font=new Font(form.Font.FontFamily,12,FontStyle.Bold),Bounds=new Rectangle(24,90,430,32)});
+        form.Controls.Add(new Label {Text="用途（由 AI 填写）",Bounds=new Rectangle(25,129,425,23),ForeColor=muted});
+        form.Controls.Add(new TextBox {ReadOnly=true,Multiline=true,TabStop=false,Text=(string)m["reason"],
+            BackColor=Color.FromArgb(245,247,250),ForeColor=ink,Bounds=new Rectangle(25,155,424,82),
+            ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.FixedSingle});
+        var hint=new Label {Text="超时自动拒绝。若同意，该设备的已授权会话都可使用，直到你手动关闭权限。",
+            ForeColor=muted,Bounds=new Rectangle(25,248,425,55)};form.Controls.Add(hint);
+        var deny=new Button {Text="拒绝",TabIndex=0,Bounds=new Rectangle(25,317,122,43),UseVisualStyleBackColor=true};
+        string approve="按住 1 秒后松开 · 开启并保留";
+        var allow=new Button {Text=approve,TabStop=false,Bounds=new Rectangle(160,317,289,43),
+            BackColor=Color.FromArgb(31,95,220),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+        allow.FlatAppearance.BorderSize=0;form.Controls.Add(deny);form.Controls.Add(allow);
+        var elapsed=Stopwatch.StartNew();var hold=new Stopwatch();bool accepted=false;
+        var timer=new System.Windows.Forms.Timer {Interval=120};
+        Action tick=delegate {
+            int left=(int)Math.Ceiling((waitMs-elapsed.ElapsedMilliseconds)/1000.0);
+            if(left<=0){form.Close();return;}
+            remaining.Text="等待确认  "+(left/60)+":"+(left%60).ToString("00");
+            allow.Text=hold.IsRunning?(hold.ElapsedMilliseconds>=1000?"松开以确认":"请继续按住…"):approve;
+        };
+        timer.Tick+=delegate{tick();};
+        allow.MouseDown+=(s,e)=>{
+            hold.Reset();
+            if(e.Button==MouseButtons.Left && LocalPointer(form))hold.Start();
+        };
+        form.Deactivate+=delegate{hold.Reset();};
+        allow.MouseLeave+=delegate{hold.Reset();};
+        allow.MouseUp+=(s,e)=>{
+            accepted=hold.IsRunning && hold.ElapsedMilliseconds>=1000 && elapsed.ElapsedMilliseconds<waitMs &&
+                e.Button==MouseButtons.Left && allow.ClientRectangle.Contains(e.Location) && LocalPointer(form);
+            hold.Reset();
+            if(accepted)form.Close();
+            else hint.Text="请使用本机鼠标按住 1 秒后松开。若系统无法核实输入来源，请改在管理页确认。";
+        };
+        deny.Click+=delegate{form.Close();};form.CancelButton=deny;
+        form.FormClosed+=delegate{
+            timer.Dispose();
+            if(accessPrompt!=form)return;
+            accessPrompt=null;promptId=null;
+            Send(new {action="accessDecision",requestId=id,allow=accepted});
+        };
+        form.Shown+=delegate{form.Activate();SetForegroundWindow(form.Handle);deny.Focus();};
+        tick();timer.Start();form.Show();
+    }
+    void Tell(string message) { icon.ShowBalloonTip(5000,Title,message,ToolTipIcon.Info); }
     void Send(object data) {
         if(exiting) return;
         try { pipe.WriteLine(json.Serialize(data)); }
@@ -393,11 +493,11 @@ sealed class Tray : ApplicationContext {
     void Unattended(bool enabled) {
         try {
             using (var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
-                if(!enabled) key.DeleteValue("CloudWork",false);
-                else key.SetValue("CloudWork", "\""+Application.ExecutablePath+"\" --connect-cua");
+                if(!enabled) key.DeleteValue(Product,false);
+                else key.SetValue(Product, "\""+Application.ExecutablePath+"\" --connect-cua");
                 unattended=enabled;
             }
-        } catch(Exception e) { MessageBox.Show(e.Message,"CloudWork"); }
+        } catch(Exception e) { MessageBox.Show(e.Message,Title); }
     }
     void Post(Action a) {
         if(exiting) return;
@@ -443,6 +543,7 @@ sealed class Tray : ApplicationContext {
         menu.Items.Add(pause);menu.Items.Add(disconnect);menu.Items.Add(forget);
         menu.Opening+=delegate{servers.Enabled=ready;pair.Visible=pairing==null||!pairing.ContainsFocus;pause.Visible=pause.Enabled;disconnect.Visible=disconnect.Enabled;forget.Visible=forget.Enabled;};
         menu.Items.Add(new ToolStripSeparator());
+#if !CLOUDWORK_DEV
         menu.Items.Add("检查更新…",null,delegate{Send(new {action="update"});});
         silentUpdate.Click+=delegate{Send(new {action="silentUpdate",value=!silentUpdate.Checked});};
         menu.Items.Add(silentUpdate);
@@ -452,11 +553,12 @@ sealed class Tray : ApplicationContext {
         usbMenu.DropDownItems.Add("移除助手…",null,delegate{UsbAction("remove");});
         menu.Items.Add(usbMenu);
         menu.Opening+=delegate{usbMenu.Enabled=ready && !usbBusy;};
+#endif
         menu.Items.Add("桌面自检",null,delegate{DesktopCheck();});
         menu.Items.Add("退出",null,delegate{ ExitThread(); });
         icon.DoubleClick+=delegate{Panel();};
         forget.Click+=delegate{
-            if(MessageBox.Show("断开并移除本机配对？服务器上的设备记录和备注会保留。","CloudWork Client",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+            if(MessageBox.Show("断开并移除本机配对？服务器上的设备记录和备注会保留。",Title,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
                 {cancelRequested=true;Send(new {action="forget"});}
         };
         pair.Click+=delegate{Panel();};
@@ -476,6 +578,7 @@ sealed class Tray : ApplicationContext {
     }
     void WorkerLost(Process old) {
         if(exiting||old!=worker)return;
+        DismissAccess();
         desktopMenu.Enabled=false;
         previewWatching=false;
         usbBusy=false;
@@ -495,7 +598,7 @@ sealed class Tray : ApplicationContext {
     }
     void StartWorker() {
         var current=worker=new Process();
-        worker.StartInfo=new ProcessStartInfo(Path.Combine(home,"node.exe"),@"clients\windows\tray.mjs") {
+        worker.StartInfo=new ProcessStartInfo(Path.Combine(home,"node.exe"),@"clients\windows\tray.mjs"+WorkerChannel) {
             WorkingDirectory=home,CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=new UTF8Encoding(false)
         };
@@ -529,6 +632,7 @@ sealed class Tray : ApplicationContext {
                 pause.Enabled=mode=="paused"||mode=="online";disconnect.Enabled=mode!="offline";
                 ready=true;bound=(bool)m["bound"];
                 temporary=m.ContainsKey("temporary") && (bool)m["temporary"];
+                if(mode!="online"||paused||temporary||m.ContainsKey("allowAccessRequests")&&!(bool)m["allowAccessRequests"])DismissAccess();
                 int cleanupIssues=m.ContainsKey("usbCleanupIssues")?Convert.ToInt32(m["usbCleanupIssues"]):0;
                 if(cleanupIssues>0 && !usbCleanupNotified)Tell("USB 清理未确认，请打开面板检查本机设备状态。");
                 usbCleanupNotified=cleanupIssues>0;
@@ -564,6 +668,9 @@ sealed class Tray : ApplicationContext {
             case "probeResult":case "serverSaved":case "servers":case "address":case "invalidAddress":case "error":
                 if(window!=null)window.Push(line);
                 if((string)m["type"]=="error"&&(window==null||!window.PanelVisible))Tell((string)m["text"]);break;
+            case "accessPrompt":ShowAccess(m);break;
+            case "dismissAccess":if(promptId==(string)m["requestId"])DismissAccess();break;
+            case "accessNotice":Tell((string)m["text"]);break;
             case "updateAvailable":Tell((string)m["text"]+"。点击“检查更新”即可静默安装。");break;
             case "updateFailed":
             case "update":Tell((string)m["text"]);break;
@@ -604,12 +711,12 @@ sealed class Tray : ApplicationContext {
             case "disconnect":disconnect.PerformClick();break;
             case "acceptTrust":if(!temporary)Send(new {action="acceptTrust"});break;
             case "probe":case "trustServer":case "saveServer":
-            case "address":case "connect":case "permissions":case "discover":case "silentUpdate":case "update":case "pause":case "resume":Send(m);break;
+            case "address":case "connect":case "permissions":case "discover":case "allowAccessRequests":case "silentUpdate":case "update":case "pause":case "resume":Send(m);break;
         }
     }
     void DesktopCheck(){Process.Start(new ProcessStartInfo(Path.Combine(home,"clients","windows","CloudWork.cmd")){WorkingDirectory=home,UseShellExecute=true});}
     protected override void ExitThreadCore(){
-        if(exiting)return;exiting=true;
+        if(exiting)return;exiting=true;DismissAccess();
         if(activation!=null)activation.Unregister(null);
         if(pairing!=null)pairing.Dispose();activity.Dispose();icon.Visible=false;icon.Dispose();
         try{pipe.WriteLine(json.Serialize(new {action="quit"}));}catch(IOException){}
@@ -706,7 +813,7 @@ sealed class FlutterWindow : Form {
     sealed class Position {
         public string monitor;public int x,y,width,height;public bool maximized;
     }
-    static readonly string PositionFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CloudWork","data","window.json");
+    static readonly string PositionFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Tray.Product,"data","window.json");
     bool startMaximized,wasMaximized;
     bool? reportedMaximized;
     void LoadPosition(){
@@ -763,9 +870,15 @@ sealed class FlutterWindow : Form {
         var pos=Cursor.Position;ReleaseCapture();
         SendMessage(Handle,0xA1,new IntPtr(2),new IntPtr((pos.Y<<16)|(pos.X&65535))); // WM_NCLBUTTONDOWN / HTCAPTION
     }
+    // This is the taskbar/Alt+Tab window. Its identity must not depend on the
+    // separate, dynamically recolored notification-area icon.
+    readonly Icon panelIcon;
     public FlutterWindow(Action<Dictionary<string,object>> handler){
-        command=handler;callback=Receive;Text="CloudWork";StartPosition=FormStartPosition.Manual;
+        command=handler;callback=Receive;Text=Tray.Title;StartPosition=FormStartPosition.Manual;
         FormBorderStyle=FormBorderStyle.None;BackColor=Color.FromArgb(241,244,250);
+        ShowInTaskbar=true;ShowIcon=true;
+        panelIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Icon=panelIcon; // LoadPosition creates the HWND.
         LoadPosition();var parent=Handle;
         int round=2;DwmSetWindowAttribute(parent,33,ref round,sizeof(int)); // Windows 11; ignored on Windows 10.
         var data=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data");
@@ -861,6 +974,7 @@ sealed class FlutterWindow : Form {
             FlutterDesktopMessengerSetCallback(messenger,Channel,null,IntPtr.Zero);FlutterDesktopViewControllerDestroy(old);
         }
         base.Dispose(disposing);
+        if(disposing && panelIcon!=null)panelIcon.Dispose();
     }
 }
 

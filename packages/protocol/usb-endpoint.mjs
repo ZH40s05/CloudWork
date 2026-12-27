@@ -40,7 +40,20 @@ function legacyWindowsDevices(out){
   if(unparsed&&!devices.length)throw Error('无法解析 usbipd-win 设备列表')
   return devices
 }
-const isShared=d=>!!d.PersistedGuid||legacyShared.get(d)===true
+const isShared=d=>d.Stub===true||!!d.PersistedGuid||legacyShared.get(d)===true
+function windowsRow(d){
+  const row={busid:d.BusId,raw:d.DeviceName||d.Description||d.BusId,shared:isShared(d),attached:!!d.ClientIPAddress}
+  if(!['known-driver','unverified','shared'].includes(d.Compatibility))return row
+  row.compatibility=d.Compatibility
+  if(typeof d.Driver==='string'&&d.Driver)row.driver=d.Driver
+  if(Array.isArray(d.FunctionDrivers)&&d.FunctionDrivers.length)
+    row.functionDrivers=d.FunctionDrivers.filter(x=>typeof x==='string')
+  if([d.VendorId,d.ProductId].every(x=>Number.isInteger(x)&&x>=0&&x<=65535))
+    row.vidPid=[d.VendorId,d.ProductId].map(x=>x.toString(16).padStart(4,'0')).join(':')
+  if(Number.isInteger(d.DeviceClass))row.deviceClass=d.DeviceClass
+  if(Number.isInteger(d.Interfaces))row.interfaces=d.Interfaces
+  return row
+}
 function linuxDevices(out){
   return [...out.matchAll(/^\s*-?\s*busid(?:=|\s+)\s*([^\s#(]+)(?:[^\r\n]*?\(([0-9a-f]{4}:[0-9a-f]{4})\))?/gmi)]
     .filter(m=>validBusid(m[1])).map(m=>({busid:m[1],raw:m[0].trim(),...(m[2]?{vidPid:m[2]}:{})}))
@@ -132,11 +145,11 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   const exportSupported=descriptor.canExport
   let sharing=enabled===true,epoch=0,importEpoch=0
   // Failed leases keep their native context. Only a confirmed release is idempotent.
-  function confirmed(id){
-    completed.add(id)
-    if(completed.size>256)completed.delete(completed.values().next().value)
+  function confirmed(id,exportError){
+    completed.set(id,exportError)
+    if(completed.size>256)completed.delete(completed.keys().next().value)
   }
-  const completed=new Set()
+  const completed=new Map()
   let journal
   // Merge by UUID: cleanup on the previous connection can finish after reconnect.
   function history(){
@@ -157,7 +170,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     for(const row of history().values()){
       const {id,op,busid}=row
       if(!validLease(id))throw Error('USB/IP 恢复记录无效')
-      if(row.done===true){completed.add(id);continue}
+      if(row.done===true){confirmed(id);continue}
       if(!validBusid(busid)||!['export','import'].includes(op))throw Error('USB/IP 恢复记录无效')
       leases.set(id,{id,busid,message:{op},cancelled:true,restored:true,setup:Promise.resolve(),
         failure:Error('上次连接未确认清理，请核对本机状态')})
@@ -258,7 +271,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     try{
       if(verifyController&&allowReceive)await refreshController()
       if(!usable()||epoch!==current)return []
-      const devices=windows?(descriptor.canExport?(await state()).filter(d=>validBusid(d.BusId)).map(d=>({busid:d.BusId,raw:d.Description||d.BusId,shared:isShared(d),attached:!!d.ClientIPAddress})):[]):
+      const devices=windows?(descriptor.canExport?(await state()).filter(d=>validBusid(d.BusId)).map(windowsRow):[]):
          descriptor.platform==='linux'&&descriptor.client?linuxDevices((await call(descriptor.client,['list','--local'])).out):[]
       if(verifyController&&allowReceive&&!descriptor.canImport)devices.push({error:'USB/IP 接收主控未就绪'})
       return usable()&&epoch===current?devices:[]
@@ -400,7 +413,9 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   async function confirmExport(lease){
     if(windows){
       if(!lease.receipt)throw Error('没有导出回执，需在本机检查 USB 状态')
-      await runHelper(helper,['wait-release',lease.receipt]);return
+      const {out}=await runHelper(helper,['wait-release',lease.receipt])
+      if(out.startsWith('export-error:'))lease.exportError=out.slice('export-error:'.length).slice(0,512)
+      return
     }
     const {out}=await runHelper(helper,['cleanup-result',lease.busid,lease.id])
     const result=JSON.parse(out)
@@ -439,7 +454,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
         lease.nativeDone=true
       }
       remember(lease,true)
-      leases.delete(id);confirmed(id)
+      leases.delete(id);confirmed(id,lease.exportError)
       if(!leases.size)onLeases?.(false)
       return true
     })().catch(error=>{
@@ -475,7 +490,8 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
       try{
         if(!validLease(m.leaseId))throw Error('USB/IP 租约标识无效')
         await release(m.leaseId,m.retry!==false)
-        return reply(m,'released',m.verify===true?{confirmed:true}:{})
+        const exportError=completed.get(m.leaseId)
+        return reply(m,'released',m.verify===true?{confirmed:true,...(exportError?{exportError}:{})}:{})
       }
       catch(e){return reply(m,'error',{error:e.message})}
     }

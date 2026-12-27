@@ -5,6 +5,8 @@ const repo='ZH40s05/CloudWork'
 const page='https://github.com/'+repo+'/releases'
 const endpoint='/repos/'+repo+'/releases/latest'
 export const current=JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version
+// Device reports never include a v prefix, padding or a development label.
+export const clientVersion=x=>typeof x==='string'&&/^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}$/.test(x)?x:null
 const version=v=>{
   if(typeof v!=='string'||!/^v?\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(v)) throw Error('无效发行版本')
   return v.replace(/^v/,'').split('.').map(Number)
@@ -28,16 +30,23 @@ export async function stableRelease(request=fetch){
 export async function latest(request=fetch){return (await stableRelease(request)).tag_name}
 
 // Trust the digest from the official GitHub API, not a checksum adjacent to the download.
-export async function windowsInstaller(release,request=fetch){
+export function windowsAsset(release){
   const tag=release.tag_name
-  if(!newer(tag)||release.draft||release.prerelease)throw Error('不是新版正式发行')
+  if(typeof tag!=='string'||!tag.startsWith('v')||!clientVersion(tag.slice(1))||release.draft||release.prerelease)throw Error('不是有效的正式发行')
   const name=`CloudWork-Client-${tag.replace(/^v/,'')}-win-x64.exe`
   const asset=release.assets?.find(a=>a.name===name)
   const url=`https://github.com/${repo}/releases/download/${tag}/${name}`
   if(asset?.browser_download_url!==url||asset.state!=='uploaded'||!Number.isSafeInteger(asset.size)||
      asset.size<1||asset.size>200*1024*1024||!/^sha256:[0-9a-f]{64}$/.test(asset.digest))throw Error('缺少可信安装包')
-  const options={signal:AbortSignal.timeout(300000),redirect:'manual'}
-  let res=await request(url,options)
+  return asset
+}
+
+export async function windowsInstaller(release,request=fetch,cancel){
+  if(!newer(release.tag_name))throw Error('不是新版正式发行')
+  const asset=windowsAsset(release)
+  const timeout=AbortSignal.timeout(300000)
+  const options={signal:cancel?AbortSignal.any([timeout,cancel]):timeout,redirect:'manual'}
+  let res=await request(asset.browser_download_url,options)
   if(res.status===302){
     const next=new URL(res.headers.get('location'))
     await res.body?.cancel()

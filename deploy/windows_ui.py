@@ -3,13 +3,17 @@ import hashlib
 import json
 
 
-def check_ui(root, tray, runtime, stage):
+def check_ui(root, tray, runtime, stage, *, dev=False):
+    exe = "CloudWorkDev.exe" if dev else "CloudWork.exe"
+    if tray.name != exe:
+        raise ValueError(f"Wrong channel: expected {exe}")
     windows = root / "clients/windows"
     flutter = root / "clients/flutter"
-    check(tray.with_name("CloudWork.exe.inputs.json"), {
+    check(tray.with_name(exe + ".inputs.json"), {
         "Tray.cs": windows / "Tray.cs",
         "build-tray.ps1": windows / "build-tray.ps1",
-        "CloudWork.exe": stage / "CloudWork.exe",
+        "CloudWork.ico": windows / "CloudWork.ico",
+        exe: stage / exe,
     })
     check(runtime / "flutter.inputs.json", {
         "lib/main.dart": flutter / "lib/main.dart",

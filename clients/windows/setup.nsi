@@ -1,15 +1,26 @@
 Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
-Name "CloudWork Client ${VERSION}"
+!ifdef CLOUDWORK_DEV
+  !define App "CloudWorkDev"
+  !define Shortcut "CloudWork Dev"
+  !define Label "CloudWork Dev"
+!else
+  !define App "CloudWork"
+  !define Shortcut "CloudWork"
+  !define Label "CloudWork Client"
+!endif
+Name "${Label} ${VERSION}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\CloudWork"
+InstallDir "$LOCALAPPDATA\Programs\${App}"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
+!define MUI_ICON "CloudWork.ico"
+!define MUI_UNICON "CloudWork.ico"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\CloudWork.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${App}.exe"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -17,7 +28,7 @@ SetCompressorDictSize 32
 AllowSkipFiles off
 Var RestartTray
 Var ExtractLock
-!define Entry "Software\Microsoft\Windows\CurrentVersion\Uninstall\CloudWork"
+!define Entry "Software\Microsoft\Windows\CurrentVersion\Uninstall\${App}"
 Var Previous
 !define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -35,8 +46,8 @@ Var Previous
     DetailPrint "请从登录用户的交互桌面运行安装或卸载程序，不能在会话 0 中执行。"
     Abort
   session_ok:
-  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\CloudWork" 0 foreign
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\CloudWork.Extract") p .r0 ?e'
+  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\${App}" 0 foreign
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${App}.Extract") p .r0 ?e'
   Pop $1
   StrCpy $ExtractLock $0
   StrCmp $0 0 busy
@@ -45,7 +56,7 @@ Var Previous
     ReadEnvStr $0 CW_GUARDED_SETUP
     StrCmp $0 1 locked
   !endif
-  System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\CloudWork.Guard") p .r0 ?e'
+  System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\${App}.Guard") p .r0 ?e'
   Pop $1
   StrCmp $0 0 0 busy
   StrCmp $1 2 locked busy ; ERROR_FILE_NOT_FOUND
@@ -84,7 +95,7 @@ Var Previous
 
 !macro PrepareExisting operation
   ; Use our own preflight, never use the previous installation for preflight.
-  File /oname=PrepareUpgrade.exe "${STAGE}/CloudWork.exe"
+  File /oname=PrepareUpgrade.exe "${STAGE}/${App}.exe"
   DetailPrint "正在退出旧版 CloudWork 并等待文件释放…"
   ClearErrors
   ExecWait '"$PLUGINSDIR\PrepareUpgrade.exe" --prepare-upgrade' $RestartTray
@@ -126,8 +137,8 @@ Section
   System::Call 'kernel32::CopyFileW(w "$INSTDIR\development-public.pem", w "$PLUGINSDIR\payload\development-public.pem", i 1) i .r0'
   StrCmp $0 0 incomplete
   cert_done:
-  CreateDirectory "$LOCALAPPDATA\CloudWork\backups"
-  GetTempFileName $0 "$LOCALAPPDATA\CloudWork\backups"
+  CreateDirectory "$LOCALAPPDATA\${App}\backups"
+  GetTempFileName $0 "$LOCALAPPDATA\${App}\backups"
   IfErrors incomplete
   StrCpy $Previous "$0.previous"
   Delete "$0"
@@ -148,12 +159,15 @@ Section
   register:
   ClearErrors
   SetOutPath "$INSTDIR"
-  CreateShortcut "$SMPROGRAMS\CloudWork.lnk" "$INSTDIR\CloudWork.exe"
-  WriteRegStr HKCU "${Entry}" "DisplayName" "CloudWork Client"
+  CreateShortcut "$SMPROGRAMS\${Shortcut}.lnk" "$INSTDIR\${App}.exe" "" "$INSTDIR\${App}.exe" 0
+  WriteRegStr HKCU "${Entry}" "DisplayName" "${Label}"
   WriteRegStr HKCU "${Entry}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${Entry}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegStr HKCU "${Entry}" "DisplayIcon" "$INSTDIR\CloudWork.exe"
+  WriteRegStr HKCU "${Entry}" "DisplayIcon" "$INSTDIR\${App}.exe"
   IfErrors incomplete
+  ; Refresh only these shell items when an upgrade replaces a previously iconless executable.
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$INSTDIR\${App}.exe", p 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$SMPROGRAMS\${Shortcut}.lnk", p 0)'
   Goto done
   resume_old:
     ; Only after a failed move or a successful rollback, never a foreign directory.
@@ -167,10 +181,10 @@ Section
     StrCmp $0 0 0 incomplete
     System::Call 'kernel32::CloseHandle(p $ExtractLock)'
     StrCmp $RestartTray 11 0 +3
-      Exec '"$INSTDIR\CloudWork.exe" --connect-cua'
+      Exec '"$INSTDIR\${App}.exe" --connect-cua'
       Goto incomplete
     StrCmp $RestartTray 10 0 incomplete
-      Exec '"$INSTDIR\CloudWork.exe" --tray'
+      Exec '"$INSTDIR\${App}.exe" --tray'
   incomplete:
     SetErrorLevel 2
     MessageBox MB_OK|MB_ICONSTOP "安装未完成。请检查磁盘空间、临时目录所在卷及文件占用。如旧版已移出，备份位置：$Previous" /SD IDOK
@@ -179,13 +193,13 @@ Section
   System::Call 'kernel32::CloseHandle(p $ExtractLock)'
   SetErrorLevel 0
   StrCmp $RestartTray 11 0 +3
-    Exec '"$INSTDIR\CloudWork.exe" --connect-cua'
+    Exec '"$INSTDIR\${App}.exe" --connect-cua'
     Goto restored
   StrCmp $RestartTray 10 0 restored
     IfSilent 0 +3
-      Exec '"$INSTDIR\CloudWork.exe" --tray'
+      Exec '"$INSTDIR\${App}.exe" --tray'
       Goto restored
-    Exec '"$INSTDIR\CloudWork.exe"'
+    Exec '"$INSTDIR\${App}.exe"'
   restored:
 SectionEnd
 
@@ -233,12 +247,12 @@ Section "Uninstall"
   ; Generated only from this payload. Non-empty directories are retained.
   ClearErrors
   !include "${CLEANUP}"
-  IfFileExists "$INSTDIR\CloudWork.exe" busy
+  IfFileExists "$INSTDIR\${App}.exe" busy
   IfFileExists "$INSTDIR\node.exe" busy
-  ReadRegStr $0 HKCU "${RunKey}" "CloudWork"
-  StrCmp $0 '"$INSTDIR\CloudWork.exe" --connect-cua' 0 +2
-    DeleteRegValue HKCU "${RunKey}" "CloudWork"
-  Delete "$SMPROGRAMS\CloudWork.lnk"
+  ReadRegStr $0 HKCU "${RunKey}" "${App}"
+  StrCmp $0 '"$INSTDIR\${App}.exe" --connect-cua' 0 +2
+    DeleteRegValue HKCU "${RunKey}" "${App}"
+  Delete "$SMPROGRAMS\${Shortcut}.lnk"
   DeleteRegKey HKCU "${Entry}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

@@ -45,10 +45,10 @@ test('回滚：只恢复本次移走且摘要匹配的原程序，不清理用�
 test('预检已退出但运行时仍被占用：守卫不得移动目录，安装器只能只读复核原托盘',()=>{
   ordered(guard,'int mode=PrepareUpgrade(false)','bool blocked=mode==20 || mode==21','if(blocked)mode-=10',
     'if(mode!=10 && mode!=11)return 1','bool moved=false','if(blocked)throw new IOException()','Directory.Move(root,backup)',
-    'if(Locked(ExtractName) || Locked(@"Local\\CloudWork.Tray"))return 1','if(moved)','!OriginalTray(exe,original)',
+    'if(Locked(ExtractName) || Locked(EventPrefix+"Tray"))return 1','if(moved)','!OriginalTray(exe,original)',
     'mode==11 && !ReconnectEnabled(exe)','Process.Start(restart)')
   const verify=tray.slice(tray.indexOf('static bool OriginalTray('),tray.indexOf('static int PrepareUpgrade('))
-  ordered(verify,'Plain(Path.GetDirectoryName(InstallRoot))','Plain(InstallRoot)','Plain(target)','!Locked(@"Local\\CloudWork.Tray")',
+  ordered(verify,'Plain(Path.GetDirectoryName(InstallRoot))','Plain(InstallRoot)','Plain(target)','!Locked(EventPrefix+"Tray")',
     'Fingerprint(target)==original','static int VerifyPrevious(','!Locked(ExtractName) || Locked(GuardName)',
     'proof[0]!=mode','!OriginalTray(target,proof[1])','!ReconnectEnabled(target)')
   assert.doesNotMatch(verify,/Process\.Start|File\.Write|SetValue/)

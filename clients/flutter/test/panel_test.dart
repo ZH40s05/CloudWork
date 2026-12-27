@@ -4,6 +4,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
 
 void main() {
+  testWidgets('Dev 显示独立构建，不提供普通版升级和 USB 维护', (t) async {
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (_) async => null);
+    await t.pumpWidget(const CloudWork());
+    await bus.handlePlatformMessage(
+      bridge.name,
+      bridge.codec.encodeMessage({
+        'type': 'status',
+        'dev': true,
+        'devBuild': 'dev-test',
+        'version': '1.2.3',
+        'state': 'offline',
+        'bound': false,
+        'host': '',
+      }),
+      (_) {},
+    );
+    await t.pumpAndSettle();
+    expect(find.text('CloudWork Dev'), findsOneWidget);
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('dev-test'), findsOneWidget);
+    expect(find.text('自动静默更新'), findsNothing);
+    expect(find.text('检查更新'), findsNothing);
+    expect(find.text('检查 USB 组件'), findsNothing);
+    expect(find.text('允许 AI 申请更多权限'), findsOneWidget);
+  });
+
   testWidgets('控制面板不改变连接意愿，选服、暂停与开关传入宿主', (t) async {
     t.binding.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
@@ -67,6 +95,15 @@ void main() {
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'silentUpdate', 'value': false});
     await emit(status);
+    final ask = find.text('允许 AI 申请更多权限');
+    await t.ensureVisible(ask);
+    await t.tap(ask);
+    await t.pumpAndSettle();
+    expect(sent.last, {'action': 'allowAccessRequests', 'value': false});
+    await emit({...status, 'allowAccessRequests': false});
+    expect(find.textContaining('不接收弹窗'), findsOneWidget);
+    await t.tap(ask);
+    expect(sent.last, {'action': 'allowAccessRequests', 'value': true});
     final beforeEscape = sent.length;
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();

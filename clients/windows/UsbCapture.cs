@@ -137,18 +137,17 @@ public static partial class UsbExport
         internal readonly string Id = Guid.NewGuid().ToString("N");
         readonly string busid;
         bool done;
-        internal string Error;
-        string originalId;
+        internal string Error, ExportError;
+        Dev original;
 
         internal void Prepare(bool bind)
         {
             Dev device = Unique(busid);
-            if (device == null) throw new InvalidOperationException("USB device missing, unsafe or ambiguous");
             if (!bind && !device.Stub) throw new InvalidOperationException("USB device not shared (bind:false)");
-            originalId = device.Id;
+            original = device;
         }
 
-        internal bool Matches(string id) { return id == originalId; }
+        internal bool Matches(Dev d) { return d.Id == original.Id && d.Stub == original.Stub && SamePort(original, d); }
 
         internal Receipt(string busid)
         {
@@ -175,7 +174,7 @@ public static partial class UsbExport
             }
         }
 
-        internal static void Wait(string id)
+        internal static string Wait(string id)
         {
             lock (ById)
             {
@@ -189,6 +188,8 @@ public static partial class UsbExport
                     Monitor.Wait(ById, left);
                 }
                 if (item.Error != null) throw new InvalidOperationException(item.Error);
+                // A failed claim is not a failed cleanup. Older clients ignore success payloads.
+                return item.ExportError == null ? "" : "export-error:" + item.ExportError;
             }
         }
     }
@@ -201,7 +202,8 @@ public static partial class UsbExport
     static extern uint CM_Get_DevNode_Registry_PropertyW(uint node, uint property, out uint type,
                                                           StringBuilder service, ref uint size, uint flags);
 
-    internal static bool AllowedFunction(string service)
+    // A driver name is a compatibility hint, never a capture prerequisite.
+    static bool KnownFunction(string service)
     {
         return String.Equals(service, "usbser", StringComparison.OrdinalIgnoreCase) ||
                String.Equals(service, "winusb", StringComparison.OrdinalIgnoreCase) ||
@@ -219,12 +221,13 @@ public static partial class UsbExport
     }
 
     // Never turn a VHCI import into a new physical export, even via a downstream hub.
-    internal static bool HostController(string service)
+    internal static bool HostController(string service, string instance = "")
     {
         switch (service.ToLowerInvariant())
         {
             case "usbxhci": case "usbehci": case "usbohci": case "usbuhci": return true;
-            default: return false;
+            // Third-party controllers may not use the Microsoft service names.
+            default: return instance.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -235,29 +238,42 @@ public static partial class UsbExport
             uint parent;
             if (CM_Get_Parent(out parent, node, 0) != 0) return false;
             string service = NodeService(parent);
-            if (!service.StartsWith("USBHUB", StringComparison.OrdinalIgnoreCase)) return HostController(service);
+            if (!service.StartsWith("USBHUB", StringComparison.OrdinalIgnoreCase))
+            {
+                var instance = new StringBuilder(1024);
+                CM_Get_Device_IDW(parent, instance, (uint)instance.Capacity, 0);
+                return HostController(service, instance.ToString());
+            }
             node = parent;
         }
         return false;
     }
 
-    // Redirecting a composite device disconnects every function, not just its serial port.
-    static bool AllowedDevice(string service, uint node)
+    static string[] ChildDrivers(uint node)
     {
-        if (!PhysicalBus(node)) return false;
-        if (AllowedFunction(service)) return true;
         uint child;
-        if (!String.Equals(service, "usbccgp", StringComparison.OrdinalIgnoreCase) ||
-            CM_Get_Child(out child, node, 0) != 0) return false;
+        if (CM_Get_Child(out child, node, 0) != 0) return new string[0];
+        var names = new List<string>();
         for (;;)
         {
+            names.Add(NodeService(child));
             uint next;
-            if (!AllowedFunction(NodeService(child))) return false;
             uint result = CM_Get_Sibling(out next, child, 0);
-            if (result == 13) return true; // CR_NO_SUCH_DEVNODE
-            if (result != 0) return false;
+            if (result == 13) break; // CR_NO_SUCH_DEVNODE
+            if (result != 0) { names.Add(""); break; } // Partial information.
             child = next;
         }
+        return names.ToArray();
+    }
+
+    static string Compatibility(Dev device)
+    {
+        if (device.Stub) return "shared";
+        if (KnownFunction(device.Driver)) return "known-driver";
+        if (String.Equals(device.Driver, "usbccgp", StringComparison.OrdinalIgnoreCase) &&
+            device.FunctionDrivers.Length > 0 && Array.TrueForAll(device.FunctionDrivers, KnownFunction))
+            return "known-driver";
+        return "unverified";
     }
 
     static List<Dev> Devices()
@@ -269,14 +285,18 @@ public static partial class UsbExport
     }
 
     // VBoxUSBMon has a port field but cannot reliably distinguish Windows hub numbers.
-    static Dev Unique(string busid)
+    static Dev Unique(string busid) { return Unique(Devices(), busid); }
+
+    internal static Dev Unique(List<Dev> all, string busid)
     {
-        var all = Devices();
         var matches = all.FindAll(x => x.BusId == busid);
-        if (matches.Count != 1) return null;
+        if (matches.Count == 0) throw new InvalidOperationException("USB device no longer present: " + busid);
+        if (matches.Count != 1) throw new InvalidOperationException("Ambiguous USB busid: " + busid);
         Dev d = matches[0];
-        if (!d.Stub && (!d.Allowed || all.Exists(x => x != d && x.Port == d.Port &&
-            x.Vendor == d.Vendor && x.Product == d.Product))) return null;
+        if (!d.Stub && !d.Physical) throw new InvalidOperationException("Not a physical USB port: " + busid);
+        if (!d.Stub && all.Exists(x => x != d && x.Port == d.Port &&
+            x.Vendor == d.Vendor && x.Product == d.Product))
+            throw new InvalidOperationException("Ambiguous USB capture: same VID/PID and port on multiple hubs: " + busid);
         return d;
     }
 
@@ -298,10 +318,10 @@ public static partial class UsbExport
         return filter;
     }
 
-    static void Cycle(Dev d, SafeFileHandle monitor)
+    static void Cycle(Dev d, SafeFileHandle monitor, ref bool cycleAttempted)
     {
         Dev now = Unique(d.BusId);
-        if (now == null || now.Stub || now.Id != d.Id || !SamePort(d, now))
+        if (now.Stub || now.Id != d.Id || !SamePort(d, now))
             throw new InvalidOperationException("USB device changed before capture");
         using (var hub = CreateFile(d.Hub, 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
         {
@@ -314,6 +334,7 @@ public static partial class UsbExport
                 throw new InvalidOperationException("VBoxUSBMon rejected capture filter");
             byte[] cycle = new byte[8];
             BitConverter.GetBytes(d.Port).CopyTo(cycle, 0);
+            cycleAttempted = true; // Even a failed reset may have touched the physical port.
             if (!DeviceIoControl(hub, 0x220444, cycle, 8, cycle, 8, out n, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "USB hub cycle port");
         }
@@ -332,7 +353,7 @@ public static partial class UsbExport
         {
             Thread.Sleep(100);
             Dev found = Enumerate(stub ? VBOX_USB : NativeUsb).Find(x => SamePort(original, x) &&
-                (stub || (x.Id == original.Id && x.Allowed)));
+                (stub || (x.Id == original.Id && x.Physical)));
             if (found != null) return found;
         } while (clock.ElapsedMilliseconds < timeout);
         return null;
@@ -342,27 +363,42 @@ public static partial class UsbExport
     {
         try
         {
-            Dev d = Unique(busid);
-            if (d == null || !receipt.Matches(d.Id) || (!d.Stub && !bind)) { Fail(stream, 4); return; }
-            if (d.Stub) { ServeStub(stream, d); return; }
+            Dev d;
+            try { d = Unique(busid); }
+            catch (InvalidOperationException e) { Fail(stream, 4, receipt, e.Message); return; }
+            if (!receipt.Matches(d) || (!d.Stub && !bind))
+            {
+                Fail(stream, 4, receipt, "USB device changed before capture: " + busid);
+                return;
+            }
+            if (d.Stub) { ServeStub(stream, d, receipt); return; }
             using (UsbCaptureDrivers.Acquire())
             {
-                bool cycled = false;
+                bool cycleAttempted = false;
                 try
                 {
                     using (var monitor = CreateFile(@"\\.\VBoxUSBMon", 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                     {
                         if (monitor.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-                        Cycle(d, monitor);
-                        cycled = true;
+                        try { Cycle(d, monitor, ref cycleAttempted); }
+                        catch (InvalidOperationException e) { Fail(stream, 4, receipt, e.Message); return; }
+                        catch (Win32Exception e)
+                        {
+                            Fail(stream, 1, receipt, e.Message + " (Win32 " + e.NativeErrorCode + ")");
+                            return;
+                        }
                         Dev stub = WaitFor(d, true, 5000);
-                        if (stub == null) { Fail(stream, 4); return; }
-                        ServeStub(stream, stub);
+                        if (stub == null)
+                        {
+                            Fail(stream, 4, receipt, "VBoxUSB capture timed out: " + busid);
+                            return;
+                        }
+                        ServeStub(stream, stub, receipt);
                     }
                 }
                 finally
                 {
-                    if (cycled && WaitFor(d, false, 3500) == null)
+                    if (cycleAttempted && WaitFor(d, false, 3500) == null)
                         throw new InvalidOperationException("USB native device did not return: " + busid);
                 }
             }

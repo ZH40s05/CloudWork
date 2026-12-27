@@ -55,13 +55,16 @@ test('默认仅提示，开启后检查并静默安装，关闭可取消进行�
   const root=mkdtempSync(join(realpathSync(tmpdir()),'cw-silent-'))
   t.after(()=>{assert.equal(realpathSync(root),root);rmSync(root,{recursive:true})})
   const events=[],installed=[],tick=()=>new Promise(resolve=>setImmediate(resolve))
+  let tag='v9.0.0'
   const make=(downloadInstaller=async()=>42, idle=()=>true)=>controller(root,m=>events.push(m),{
-    query:async()=>({tag_name:'v9.0.0'}),idle,downloadInstaller,install:async(_,b)=>installed.push(b)})
+    query:async()=>({tag_name:tag}),idle,downloadInstaller,install:async(_,b)=>installed.push(b)})
   const toggle=(ctl,value)=>ctl.command({action:'silentUpdate',value})
   const ctl=make();ctl.status();assert.equal(events.pop().silentUpdate,false)
   await ctl.checkUpdates(true);assert.equal(events.pop().type,'updateAvailable');assert.deepEqual(installed,[])
   await toggle(ctl,true);await tick();assert.deepEqual(installed,[42])
   make().status();assert.equal(events.pop().silentUpdate,true)
+  // The same release is suppressed automatically across rollback/restart.
+  await make().checkUpdates(true,true);assert.deepEqual(installed,[42]);tag='v9.0.1'
   let finish;const other=make(()=>new Promise(resolve=>{finish=resolve}))
   const attempt=other.checkUpdates(true,true);await tick();await toggle(other,false);finish(11);await attempt
   make().status();assert.equal(events.pop().silentUpdate,false);assert.deepEqual(installed,[42])
@@ -175,4 +178,32 @@ test('Windows helper source has no external host process or global filter path',
   assert.match(helper,/SetupCopyOEMInfW\(Path.Combine\(driverDir, "VBoxUSB.inf"/)
   assert.doesNotMatch(helper,/Directory.GetFiles\(dir\)\)/)
   assert.match(helper,/if \(!TryAcquireInstallMutex\(out mutex, 0\)\) return 7/)
+})
+
+test('Windows 图标：程序和安装卸载器共用多尺寸图标，主窗口与托盘分别管理',()=>{
+  const read=file=>readFileSync(new URL('./clients/windows/'+file,import.meta.url))
+  const ico=read('CloudWork.ico'),sizes=new Set()
+  assert.equal(ico.readUInt32LE(0),0x10000)
+  for(let i=0;i<ico.readUInt16LE(4);i++){
+    const p=6+16*i,n=ico[p]||256,bytes=ico.readUInt32LE(p+8),offset=ico.readUInt32LE(p+12)
+    assert.equal(ico[p],ico[p+1]);assert.equal(ico.readUInt16LE(p+6),32)
+    assert.ok(offset>=6+16*ico.readUInt16LE(4)&&bytes>40&&offset+bytes<=ico.length)
+    if(ico.readUInt32LE(offset)===40){
+      assert.equal(ico.readInt32LE(offset+4),n);assert.equal(ico.readInt32LE(offset+8),2*n)
+      assert.ok(bytes>=40+n*n*4+Math.ceil(n/32)*4*n)
+    }else{
+      assert.equal(ico.readUInt32BE(offset),0x89504e47)
+      assert.equal(ico.readUInt32BE(offset+16),n);assert.equal(ico.readUInt32BE(offset+20),n)
+    }
+    sizes.add(n)
+  }
+  for(const size of [16,20,24,32,40,48,64,96,128,256])assert.ok(sizes.has(size))
+  assert.ok(read('build-tray.ps1').toString().includes('/win32icon:CloudWork.ico'))
+  const setup=read('setup.nsi').toString(),tray=read('Tray.cs').toString()
+  for(const kind of ['MUI_ICON','MUI_UNICON'])assert.ok(setup.includes('!define '+kind+' "CloudWork.ico"'))
+  assert.ok(setup.includes('CreateShortcut "$SMPROGRAMS\\${Shortcut}.lnk" "$INSTDIR\\${App}.exe" "" "$INSTDIR\\${App}.exe" 0'))
+  const panel=tray.slice(tray.indexOf('public FlutterWindow('),tray.indexOf('void ResizeView('))
+  assert.match(panel,/ShowInTaskbar=true/);assert.match(panel,/ExtractAssociatedIcon[(]Application.ExecutablePath[)]/)
+  assert.ok(panel.includes('Icon=panelIcon;')&&panel.indexOf('Icon=panelIcon;')<panel.indexOf('LoadPosition();'))
+  assert.ok(tray.includes('icon.Icon = CloudIcon(c)')&&tray.includes('ShowInTaskbar=false'))
 })

@@ -5,14 +5,16 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {copyFileSync} from 'node:fs'
 import {createInterface} from 'node:readline'
 import {join} from 'node:path'
-import {existsSync, readFileSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
+import metadata from '../../package.json' with {type:'json'}
+import {existsSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
 import {deviceAddress,inspectServer} from '../../packages/client-core/server-trust.mjs'
 import {startDevice,deviceEndpoint} from '../../packages/client-core/device.mjs'
+import {accessLabels} from '../../packages/protocol/policy.mjs'
 import {maintainUsb,prepareReceiver} from './usb-maintenance.mjs'
 import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
 import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
 import {discover} from '../../packages/client-core/discovery.mjs'
-import {current as clientVersion,latest,newer,updateMessage,stableRelease,windowsInstaller} from '../../packages/update.mjs'
+import {current as clientVersion,latest,newer,updateMessage,stableRelease,windowsAsset,windowsInstaller} from '../../packages/update.mjs'
 
 // Only send risk and native target IDs over the private tray pipe, never input text.
 export function activityFor({name,arguments:a}){
@@ -145,6 +147,23 @@ export function updateChecker(root,send,query=latest,now=Date.now,apply=async()=
   }
 }
 
+// A leftover journal can outlive the original transport or even a process crash.
+function unfinishedUsb(root){
+  const dir=join(root,'device')
+  if(!existsSync(dir))return false
+  try{
+    for(const name of readdirSync(dir)){
+      if(!name.toLowerCase().startsWith('usb-recovery-'))continue
+      if(!name.endsWith('.json'))return true
+      const rows=JSON.parse(readFileSync(join(dir,name),'utf8'))
+      // The USB journal also retains the last 256 *completed* lease receipts.
+      if(!Array.isArray(rows)||rows.length>256||rows.some(row=>row?.done!==true||Object.keys(row).length!==2||
+        typeof row.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id)))return true
+    }
+    return false
+  }catch{return true}
+}
+
 async function launchInstaller(root,bytes){
   if(process.platform!=='win32')throw Error('仅支持 Windows')
   const dir=join(root,'updates','upgrade-'+randomUUID())
@@ -162,32 +181,112 @@ async function launchInstaller(root,bytes){
 }
 
 export function controller(root,send,{retryMs=1000,start=startDevice,scan=discover,query=stableRelease,downloadInstaller=windowsInstaller,install=launchInstaller,idle,
+  dev=metadata.dev===true,devBuild=metadata.build??'dev',
   maintenance=maintainUsb,prepare=prepareReceiver,platform=process.platform,app=join(import.meta.dirname,'..','..'),exists=existsSync,now=Date.now}={}){
   const win32=platform==='win32'
   const reader=win32?desktopReader(join(app,'CloudWorkCapture.exe')):null
   const activity=activityTracker(send,{reader})
   let session, closing=false, maintaining=false, installing=false, download, generation=0
+  let nextNotice=0
   let pauses=0,desktopChanges=0
   const usbBusy=new Set()
-  const occupied=()=>maintaining||changing||usbBusy.size>0||session?.preview?.viewers>0
+  const occupied=()=>maintaining||changing||!!session?.prompt||usbBusy.size>0||session?.preview?.viewers>0
   function trackLeases(socketKey,active){
     if(usbBusy.has(socketKey)===active)return
     if(active)usbBusy.add(socketKey);else usbBusy.delete(socketKey)
     status()
   }
+  const askFile=join(root,'access-requests.json')
+  let allowAccessRequests=true
+  try{allowAccessRequests=JSON.parse(readFileSync(askFile,'utf8')).enabled===true}
+  catch(e){allowAccessRequests=e.code==='ENOENT'}
   const settings=join(root,'update-settings.json')
   let silentUpdate=false
-  try{silentUpdate=JSON.parse(readFileSync(settings,'utf8')).silentUpdate===true}catch{}
-  const checkUpdates=updateChecker(root,send,query,now,async (release,automatic)=>{
+  if(!dev)try{silentUpdate=JSON.parse(readFileSync(settings,'utf8')).silentUpdate===true}catch{}
+  // Admin requests and local checks share a single installer lock. A one-off
+  // task never changes the user's preference for scheduled updates.
+  const attemptFile=join(root,'update-attempt.json')
+  function recentAttempt(tag){
+    try{
+      const row=JSON.parse(readFileSync(attemptFile,'utf8'))
+      return row.from===clientVersion&&row.to===tag&&now()-row.at<86400000
+    }catch(e){return e.code!=='ENOENT'}
+  }
+  function rememberAttempt(tag){
+    mkdirSync(root,{recursive:true})
+    writeFileSync(attemptFile+'.tmp',JSON.stringify({from:clientVersion,to:tag,at:now()}),{mode:0o600,flush:true})
+    renameSync(attemptFile+'.tmp',attemptFile)
+  }
+  function cancelPush(){
+    const job=download
+    if(!job?.remote||installing)return
+    download=undefined;job.abort.abort();job.confirm?.('cancel');job.report('cancelled')
+  }
+  function authorize(job){
+    return new Promise(resolve=>{
+      const timeout=setTimeout(()=>job.confirm?.('timeout'),10000)
+      job.confirm=decision=>{clearTimeout(timeout);job.confirm=null;resolve(decision)}
+      job.report('ready')
+    })
+  }
+  let lastPush=-Infinity
+  async function push(s,current,id,target,report){
+    const connected=()=>current()&&!closing&&!s.temporary&&s.state==='online'&&!s.paused&&prefs.master&&prefs.ssh&&s.socket?.readyState===1
+    if(download||installing||now()-lastPush<30000)return report('busy')
+    if(!connected())return report('cancelled')
+    const job=download={remote:true,id,abort:new AbortController(),report}
+    const active=()=>download===job&&connected()
+    const free=()=>!occupied()&&(idle??activity.idle)(60000)
+    let failure='source'
+    try{
+      if(saved()!==s.address||!s.address.startsWith('wss://'))return report('cancelled')
+      if(unfinishedUsb(root))return report('cleanup')
+      const tag='v'+target
+      if(recentAttempt(tag))return report('retry')
+      lastPush=now()
+      const expires=now()+9*60000
+      report('checking')
+      const release=await query()
+      if(!active())return
+      if(release.tag_name!==tag||release.draft!==false||release.prerelease!==false||!newer(tag))return report('source')
+      windowsAsset(release)
+      failure='download';report('downloading')
+      const bytes=await downloadInstaller(release,undefined,job.abort.signal)
+      let waiting=false
+      while(active()&&now()<expires){
+        if(free()){
+          if(unfinishedUsb(root))return report('cleanup')
+          const answer=await authorize(job)
+          if(!active())return
+          if(answer==='timeout'||now()>=expires)return report('timeout')
+          if(answer==='cancel')return report('cancelled')
+          if(answer==='install'){
+            // Activity may have started between the request and the reply.
+            if(!free()||saved()!==s.address)return report('busy')
+            if(unfinishedUsb(root))return report('cleanup')
+            failure='guard';rememberAttempt(tag);installing=true
+            await install(root,bytes)
+            return
+          }
+        }
+        if(!waiting){report('waiting');waiting=true}
+        await delay(1000,undefined,{signal:job.abort.signal})
+      }
+      if(download===job)report(active()?'timeout':'cancelled')
+    }catch{
+      if(download===job){installing=false;report(failure)}
+    }finally{if(download===job)download=undefined}
+  }
+  const checkUpdates=dev?async()=>false:updateChecker(root,send,query,now,async (release,automatic)=>{
     if(closing)return true
     if(download||installing){
       if(!automatic){
-        if(download)download.manual=true
+        if(download&&!download.remote)download.manual=true
         send({type:'update',text:'已有更新任务，空闲时将静默安装。'})
       }
       return true
     }
-    if(automatic&&!silentUpdate)return false
+    if(automatic&&(!silentUpdate||recentAttempt(release.tag_name)))return false
     const job=download={manual:!automatic,ticket:generation}
     const allowed=()=>!closing&&(job.manual||job.ticket===generation)
     try{
@@ -196,6 +295,8 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       let notified=false
       while(allowed()){
         if(!occupied()&&(!session||!session.temporary&&session.state==='online')&&(idle??activity.idle)(job.manual?0:60000)){
+          if(unfinishedUsb(root)){send({type:'updateFailed',text:'USB 清理未确认，未安装。'});return true}
+          rememberAttempt(release.tag_name)
           installing=true
           await install(root,bytes)
           return true
@@ -232,6 +333,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       if(!prefs.cua)prefs.foreground=false
     }catch{for(const key of Object.keys(prefs))prefs[key]=false;manualOnly=true}
   }
+  if(dev)prefs.usb=prefs.usbReceive=false
   function savePrefs(next,manual=manualOnly){
     try{
       mkdirSync(root,{recursive:true})
@@ -357,6 +459,30 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       return reply({state:'invalid',text})
     }finally{pendingChecks.delete(check)}
   }
+  function setRequests(value,remote=false){
+    if(typeof value!=='boolean'||installing||changing)throw Error('暂时无法修改询问设置')
+    if(remote&&(session?.temporary||!prefs.master||!prefs.ssh))throw Error('需要本机确认连接授权')
+    try{
+      mkdirSync(root,{recursive:true})
+      writeFileSync(askFile+'.tmp',JSON.stringify({enabled:value}),{mode:0o600})
+      renameSync(askFile+'.tmp',askFile)
+    }catch{status();throw Error('未能保存权限申请设置')}
+    allowAccessRequests=value
+    if(!value)answer(session,session?.prompt?.requestId,false)
+    if(!remote)session?.socket?.reportPolicy?.()
+    status()
+  }
+  function dismiss(s,id){
+    if(!s?.prompt||s.prompt.requestId!==id)return
+    clearTimeout(s.prompt.timer);delete s.prompt
+    send({type:'dismissAccess',requestId:id});send({type:'upgradeBusy',value:occupied()})
+  }
+  function answer(s,id,allow){
+    if(!s?.prompt||s!==session||s.prompt.requestId!==id)return
+    const approve=allow&&allowAccessRequests&&s.prompt.until>now()&&!changing&&!installing
+    dismiss(s,id)
+    if(s.state==='online'&&!s.paused)s.socket?.accessDecision?.(id,approve)
+  }
   function previewReady(s){
     const p=s?.policy??prefs
     return !!(s?.preview?.supported&&s.state==='online'&&!s.paused&&p.master&&p.ssh&&
@@ -367,7 +493,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     let url='',damaged=false
     try{url=temporary?session.address:saved()}catch{damaged=true}
     const p=session?.policy??prefs
-    send({type:'status',version:clientVersion,silentUpdate,upgradeBusy:occupied(),state:session?.state||'offline',host:url,temporary,
+    send({type:'status',...dev?{dev:true,devBuild}:{},version:clientVersion,silentUpdate,allowAccessRequests,upgradeBusy:occupied(),state:session?.state||'offline',host:url,temporary,
       preview:previewReady(session)?{...session.preview}:undefined,
       cleanupNotice:session?.cleanupIssues>0,
       policyV:2,mode:modeOf(p),usbExportReady:session?.usbExportReady??null,usbReady:session?.usbReady??null,
@@ -379,12 +505,13 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     bindingWarning=damaged
   }
   function disconnect(){
-    activity.reset()
-    const old=session;session=null;clearTimeout(old?.timer)
+    cancelPush();activity.reset()
+    const old=session;session=null;clearTimeout(old?.timer);dismiss(old,old?.prompt?.requestId)
     if(!old?.temporary||!old.socket?.endAssistance?.())old?.socket?.terminate()
     status()
   }
   async function connect({url,replaceUrl,restore=false,paused=false,password,temporary=false,mode='full',usb=false,usbReceive=false}){
+    if(dev&&temporary)throw Error('开发版仅支持独立长期配对')
     if(maintaining||installing)throw Error('组件维护期间不能连接')
     if(session) throw Error('请先断开当前设备')
     const manual=serverAddress(url)
@@ -402,7 +529,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     let delay=retryMs
     function lost(_paired,code){
       if(session!==s)return
-      s.preview=null
+      cancelPush();s.preview=null;dismiss(s,s.prompt?.requestId)
       activity.reset()
       const terminal=['PAIR_FAILED','CW_IDENTITY_CHANGED','CW_INCOMPATIBLE','CW_BINDING','EPROTO'].includes(code)||certificateError(code)
       if(temporary||!restore||s.error||terminal){
@@ -417,6 +544,29 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     }
     const handlers=current=>({
       current,policy,paused:()=>s.paused,
+      prompts:!win32||temporary?undefined:{
+        enabled:()=>allowAccessRequests,
+        dismiss:id=>{if(current())dismiss(s,id)},
+        show({requestId,reason,capability,timeoutSeconds}){
+          if(!current()||s.state!=='online'||s.paused||!allowAccessRequests||s.prompt||installing||changing||now()<nextNotice)return
+          nextNotice=now()+60000
+          const waitMs=timeoutSeconds*1000
+          s.prompt={requestId,until:now()+waitMs,timer:setTimeout(()=>answer(s,requestId,false),waitMs).unref()}
+          send({type:'upgradeBusy',value:true})
+          send({type:'accessPrompt',requestId,label:accessLabels[capability],reason,host:s.address,waitMs})
+        }
+      },
+      accessNotice:!win32||temporary?undefined:(label,reason)=>{
+        if(!allowAccessRequests||!current()||s.state!=='online'||s.paused||installing||changing||now()<nextNotice)return
+        nextNotice=now()+60000
+        send({type:'accessNotice',text:'AI 申请：'+label+'。请在托盘或管理页核对，忽略不会更改权限。\nAI 填写的用途：'+reason})
+      },
+      updates:win32&&!dev&&!temporary?{
+        start(id,target,report){void push(s,current,id,target,report)},
+        commit(id,decision){
+          if(current()&&download?.remote&&download.id===id)download.confirm?.(decision)
+        }
+      }:null,
       restrict(limit){
         if(temporary||!current())return
         const next={...prefs}
@@ -459,6 +609,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       closed(...args){if(current())lost(...args)},begin:activity.begin,
       setPermission(key,value){
         if(!current()||s.socket?.readyState!==1)throw Error('连接已结束')
+        if(key==='allowAccessRequests')return setRequests(value,true)
         return changePermission(key,value,true)
       },
       foregroundAllowed(){const p=policy();return p.master && p.cua && p.foreground},
@@ -475,7 +626,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       if(session!==s)return
       let options
       // The endpoint reads the privileged helper's pipe from the environment when it starts.
-      if(win32&&process.env.CW_USB_HELPER===undefined)process.env.CW_USB_HELPER=USB_HELPER_PIPE
+      if(win32&&!dev&&process.env.CW_USB_HELPER===undefined)process.env.CW_USB_HELPER=USB_HELPER_PIPE
       try{
         const p=policy()
         const key={}
@@ -488,7 +639,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
           preview.viewers=!error&&previewAllowed()&&Number.isSafeInteger(viewers)&&viewers>0?Math.min(viewers,9999):0
           status()
         }
-        options={dir:join(root,'device'),manual,restore,temporary,replaceUrl,serverPin:pinFor(manual),
+        options={dir:join(root,'device'),...dev?{dev:true,devBuild}:{},manual,restore,temporary,replaceUrl,serverPin:pinFor(manual),
           checkService:!restore&&history.some(r=>r.url===manual),
           password:enrolling&&!restore?password:undefined,
           cua:p.cua,usbEnabled:p.usb,usbReceiveEnabled:p.usbReceive,ui:{...handlers(current),previewAllowed,previewStatus,usbBusy:active=>trackLeases(key,active)}}
@@ -502,6 +653,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }
   let changing=false
   async function changePermission(key,value,remote=false){
+    if(dev&&['usb','usbReceive'].includes(key))throw Error('开发版不接管 USB')
     const s=session,socket=s?.socket,p=s?.policy??prefs
     if(changing)throw Error('权限正在修改，请稍后再试')
     if(s?.temporary&&remote)throw Error('临时协助权限只能在本机修改')
@@ -560,6 +712,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }
   async function command(m){
     if(closing)return
+    if(dev&&['silentUpdate','update','usbComponent'].includes(m.action))throw Error('开发版不安装正式版或维护 USB 组件')
     switch(m.action){
       case 'usbComponent':{
         const report=text=>send({type:'usbComponent',text})
@@ -573,6 +726,8 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         break
       }
       case 'painted':activity.painted(m.id,m.edge);break
+      case 'allowAccessRequests':return setRequests(m.value)
+      case 'accessDecision':return answer(session,m.requestId,m.allow===true)
       case 'permissions':return changePermission(m.key,m.value)
       case 'acceptTrust':{
         if(session?.temporary||changing||session&&!['online','paused'].includes(session.state))throw Error('当前不能确认长期授权')
@@ -616,7 +771,8 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       }
       case 'pause':
         if(session?.state==='online'){
-          pauses++;session.paused=true;session.state='paused'
+          cancelPush();pauses++;session.paused=true;session.state='paused'
+          dismiss(session,session.prompt?.requestId)
           if(session.preview)session.preview.viewers=0
           session.socket?.cancelSSH?.();session.socket?.cancelCalls?.();session.socket?.refreshUsb?.();session.socket?.reportPolicy?.();status()
         }
@@ -670,7 +826,11 @@ export async function servePanel(input,ctl,send){
 if(import.meta.main){
   process.env.CW_DRIVER=join(import.meta.dirname,'..','..','driver','cua-driver.exe')
   const send=m=>process.stdout.write(JSON.stringify(m)+'\n')
-  const root=join(process.env.LOCALAPPDATA,'CloudWork','data')
+  const dev=metadata.dev===true
+  const product=dev?'CloudWorkDev':'CloudWork'
+  if((process.argv[2]==='--dev')!==dev)throw Error('启动器与客户端通道不一致')
+  if(dev)delete process.env.CW_USB_HELPER
+  const root=join(process.env.LOCALAPPDATA,product,'data')
   const ctl=controller(root,send)
   // Old verified directories can contain a complete user installation. Never prune by name.
   const input=createInterface({input:process.stdin,crlfDelay:Infinity})
@@ -681,14 +841,16 @@ if(import.meta.main){
     const state=quitRequested?null:ctl.recoveryState()
     void ctl.command({action:'quit'})
     if(process.platform==='win32'&&state)setTimeout(()=>recoverTray(root,state,Date.now(),arg=>{
-      const tray=join(import.meta.dirname,'..','..','CloudWork.exe')
+      const tray=join(import.meta.dirname,'..','..',product+'.exe')
       spawnProcess(tray,[arg],{detached:true,stdio:'ignore'}).unref()
     }),750)
     setTimeout(()=>process.exit(),1200).unref()
   })
   ctl.status()
   const automatic=()=>void ctl.checkUpdates(true)
-  setTimeout(automatic,12000).unref()
-  setInterval(automatic,3600000).unref()
+  if(!dev){
+    setTimeout(automatic,12000).unref()
+    setInterval(automatic,3600000).unref()
+  }
   await servePanel(input,ctl,send)
 }

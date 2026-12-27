@@ -22,6 +22,13 @@ function renderUsb(box,id=null){
   const devices=h=>Array.isArray(h?.usb?.devices)?h.usb.devices:[]
   const valid=d=>typeof d?.busid==='string'&&/^[A-Za-z0-9_.:-]{1,64}$/.test(d.busid)
   const desc=d=>typeof d?.raw==='string'&&d.raw.trim()?clean(d.raw.slice(0,220)):'USB 设备'
+  function driverHint(d){
+    if(!['known-driver','unverified'].includes(d.compatibility))return ''
+    const hint=d.compatibility==='known-driver'?'已识别驱动':'兼容性未验证'
+    const names=Array.isArray(d.functionDrivers)&&d.functionDrivers.length?d.functionDrivers:[d.driver]
+    const drivers=names.filter(x=>typeof x==='string'&&x).join(', ')
+    return ' · '+(drivers?clean(drivers.slice(0,160))+' · ':'')+hint
+  }
   const leases=()=>new Map(rows.flatMap(h=>h.leases||[]).map(l=>[l.leaseId,l]))
   function notice(text,problem=false){
     status.classList.toggle('danger',problem);status.textContent=text
@@ -130,7 +137,7 @@ function renderUsb(box,id=null){
           const lease=all.find(l=>l.source===h.id&&l.busid===d.busid)
           const reason=lease?'流转至 '+label(lease.target):d.attached?'已被占用':!targets.length?'暂无可接收的其他主机':d.shared===true?'已共享':d.shared===false?'需绑定':'共享状态未知'
           const button=lease||d.attached||!targets.length?null:btn(incoming?'接收到此主机':'流转',()=>move(h,d,targets))
-          group.append(line(desc(d),'端口 '+d.busid+' · '+reason,button))
+          group.append(line(desc(d),'端口 '+d.busid+' · '+reason+driverHint(d),button))
         }
       }
       content.append(group)

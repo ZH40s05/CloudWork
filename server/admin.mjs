@@ -86,7 +86,7 @@ export function adminAuth(dir,config,now,json){
     }
     if(!['/login','/setup','/password'].includes(req.url)){
       if(!valid())return json(res,{},401)
-      return action(data,valid)
+      return action(data,valid,id)
     }
     const first=req.url==='/setup',change=req.url==='/password'
     if(first!==!state||(change&&!valid()))return json(res,{error:'状态已变更，请刷新页面'},403)

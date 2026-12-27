@@ -17,6 +17,24 @@ test('USB/IP 帧带租约标识并保持二进制载荷',()=>{
   const id='123e4567-e89b-12d3-a456-426614174000',payload=Buffer.from([0,1,2,255]),packet=frame(id,payload),decoded=unframe(packet)
   assert.equal(decoded.leaseId,id);assert.deepEqual(decoded.payload,payload);assert.equal(unframe(Buffer.from('bad')),null)
 })
+test('USB/IP 未验证驱动直接流转，接管失败返回源端原因，确认清理后仍可尝试',async()=>{
+  const requests=[],usb={canExport:true,canImport:true,lifecycle:1},args={source:'a',target:'b',busid:'3-8'}
+  let reject=true
+  const a={usbEnabled:true,usb,async usbCall(m){
+    requests.push(m)
+    if(m.op==='list')return {devices:[{busid:'3-8',driver:'unknown',compatibility:'unverified'}]}
+    if(m.op==='release')return {confirmed:true,...(reject?{exportError:'VBoxUSB capture timed out'}:{})}
+  }}
+  const b={usbEnabled:true,usb,async usbCall(m){if(m.op==='import'&&reject)throw Error('attach failed')}}
+  const live=new Map([['a',a],['b',b]])
+  const router=createUsbRouter({live,list:()=>[{id:'a'},{id:'b'}]})
+  assert.equal((await router.inventory())[1].usb.devices[0].compatibility,'unverified')
+  await assert.rejects(router.move(args),/attach failed.*VBoxUSB capture timed out/)
+  assert.equal(router.leases.size,0);assert.equal(requests[1].bind,true)
+  reject=false
+  const result=await router.move(args);assert.equal(result.state,'attached');await router.release(result.leaseId)
+  assert.deepEqual(requests.map(r=>r.op),['list','export','release','export','release'])
+})
 test('USB/IP 设备互斥、同目标多设备、双向中继与回收',async()=>{
   const sent=[], releases=[]
   const make=id=>({usbEnabled:true,usb:{lifecycle:1,canExport:true,canImport:true},socket:{readyState:1,send:data=>sent.push([id,data])},

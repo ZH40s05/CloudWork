@@ -309,7 +309,12 @@ test('托盘：默认离线、连接即执行、暂停和恢复、断开和重�
   const cmd=(action,args={})=>ctl.command({action,...args})
   const c=new Client({name:'tray-test',version:'1'})
   const h=hub(join(dir,'test-server'))
-  t.after(async()=>{h.ws.close();h.edge.close();h.web.close();await c.close();await cmd('quit');assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})})
+  t.after(async()=>{
+    await c.close();await cmd('quit')
+    for(const s of h.ws.clients)s.terminate()
+    await Promise.all([h.ws,h.web,h.edge].map(s=>new Promise(resolve=>s.close(resolve))))
+    assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})
+  })
   ctl.status();assert.deepEqual(states,['offline'])
   assert.equal(existsSync(join(dir,'local-hub')),false)
   for(const server of [h.edge,h.web]){server.listen(0,'127.0.0.1');await once(server,'listening')}

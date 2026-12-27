@@ -59,7 +59,7 @@ export function previewRouter({live,now,json,management}){
   const remoteHosts=new Set(management?[management.bind,management.dns,management.alias].filter(Boolean)
     .map(host=>host+(management.port===443?'':':'+management.port)):[])
   function trusted(p){
-    return live.get(p.id)===p.peer&&open(p.peer.socket)&&p.peer.enabled&&p.peer.policy.ssh&&now()<p.until
+    return live.get(p.id)===p.peer&&open(p.peer.socket)&&p.peer.enabled&&p.peer.policy.ssh&&!p.peer.handoff?.()&&now()<p.until
   }
   function describe(peer,budget){
     const p=peer?.preview

@@ -58,6 +58,11 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 .join-modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:18px 28px;margin-top:16px}.join-modes>div{display:grid;grid-template-rows:auto 1fr auto;justify-items:start}.join-modes strong{display:flex;gap:7px;align-items:center}.join-modes p{margin:5px 0 11px}.join-modes strong svg{color:var(--accent)}
 #keys .server-check{margin-top:13px;padding:13px 15px;border-radius:10px;background:var(--sub)}.server-check>p:first-child{margin:0}.server-check button{min-width:96px;background:var(--bg)}.server-check button:hover{background:var(--hover)}
 .server-check code{display:block;margin-top:4px;font:600 16px/1.5 ui-monospace,Consolas,monospace;color:var(--accent);overflow-wrap:normal;text-wrap:balance;user-select:all}
+.update-status{margin-top:12px;padding:9px 12px;border-radius:9px;background:var(--sub);font-variant-numeric:tabular-nums}.update-id{display:block;overflow-wrap:anywhere;user-select:all}
+.device-head .actions{max-width:100%}@media(max-width:630px){.device-head>.grow{flex-basis:100%}.device-head>.actions{margin-top:5px}}
+#access-inbox:not([hidden]){display:grid;gap:10px;margin-bottom:20px}
+.ask-line{border:1px solid var(--line);border-inline-start:3px solid var(--blue);border-radius:12px;background:var(--sub);padding:15px 17px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.ask-info{min-width:0;flex:1 1 310px;overflow-wrap:anywhere;line-height:1.65}.ask-info strong{display:block}.ask-info small,.ask-info time{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}.ask-info small{margin-inline-start:10px}.ask-reason{display:block;overflow-wrap:anywhere;font-size:13px}.ask-line .actions{margin-left:auto}
 /*%%VIEW_STYLES%%*/
 .host-card{position:relative;user-select:none}.host-card .grip{display:grid;place-items:center;flex:none;cursor:grab;touch-action:none;color:var(--muted);border-radius:6px}.grip:before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.45px,transparent 1.65px) 0 0/6px 6px}.grip:hover,.moving .grip{color:var(--blue);background:var(--hover)}.host-card.moving{cursor:grabbing;opacity:.62}.host-card.drop-target{outline:2px solid var(--blue);outline-offset:2px;background:var(--hover)}
 .host-card .fleet-top{padding-right:26px}.host-card .grip{position:absolute;right:7px;top:7px;width:32px;height:36px;z-index:1}
@@ -92,6 +97,7 @@ dialog{background:var(--bg);color:var(--text);border:none;border-radius:16px;box
 <main><header><button class="mini" id="reopen" data-icon="rail" aria-label="展开侧栏"></button><div class="crumb"><button hidden id="back" aria-label="返回设备总览">设备总览</button><span id="section">设备总览</span><strong id="crumbName" class="truncate"></strong></div><button class="primary" data-icon="create" id="add">接入设备</button></header>
 <div class="workspace wide">
 <output id="notice" role="status"></output>
+<div id="access-inbox" aria-label="AI 权限申请" aria-live="polite" hidden></div>
 <section id="devices"><div id="fleet">
 <div class="fleet-header"><h1>设备总览<span id="fleetCount"></span></h1><small id="fleetSync"></small></div>
 <div class="fleet-legend" id="fleetLegend"></div>
@@ -133,7 +139,7 @@ window.addEventListener('pageshow',e=>{if(remote&&e.persisted)location.reload()}
 window.addEventListener('pagehide',()=>{if(dialog.open)dialog.close()})
 async function api(path,data={}){
   const unconfirmed=()=>Object.assign(Error('连接中断，无法确认结果。请刷新状态后再操作。'),{unconfirmed:true})
-  const timed=path==='assist'||path==='keys'||(path==='server-name'&&data.name===undefined)
+  const timed=path==='access-requests'||path==='dev-access'||path==='client-update'||path==='assist'||path==='keys'||(path==='server-name'&&data.name===undefined)
   const signal=timed?globalThis.AbortSignal?.timeout?.(15000):undefined
   let res
   try{res=await fetch('/'+path,{method:'POST',headers:{'X-CloudWork':admin,'Content-Type':'application/json'},body:JSON.stringify(data),redirect:'error',signal})}
@@ -141,6 +147,7 @@ async function api(path,data={}){
   if(remote&&res.status===401){location.replace('/');throw Error('登录已过期')}
   const reply=await res.json().catch(()=>null)
   if((path==='assist'||(path==='keys'&&data.action))&&(!reply||res.status>=500))throw unconfirmed()
+  if(path==='client-update'&&data.action==='apply'&&!reply)throw unconfirmed()
   if(!res.ok||!reply)throw Error(reply?.error||(res.status===403?'管理授权无效，请重新打开管理页面。':'请求失败，请刷新后重试。'))
   return reply
 }
@@ -184,6 +191,7 @@ function field(title,name,attrs={},tag='input'){
 function promptFor(title,items,action,save,danger=false){
   if(dialog.open||busy)return
   message();el('#heading').textContent=title;fields.replaceChildren(...items);error.textContent=''
+  submit.hidden=false
   submit.textContent=action;submit.className=danger?'danger solid':'primary';cancel.textContent='取消'
   form.onsubmit=async e=>{
     e.preventDefault();if(busy)return
@@ -363,12 +371,137 @@ function permissions(device,box){
     const ready=key==='usb'?device.usbExportReady:device.usbReady
     if(input.checked&&ready===false&&online&&!paused)usb.append(node('small','readiness warn',key==='usb'?'USB 共享组件未就绪':'USB 接收组件未就绪'))
   }
-  box.append(desktop,node('strong','usb-heading','USB 重定向'),usb,hint)
+  if(typeof device.allowAccessRequests==='boolean'){
+    const group=node('div','group usb-group'),label=node('label','switch','允许 AI 申请更多权限'),input=node('input')
+    input.type='checkbox';input.setAttribute('role','switch');input.dataset.key='allowAccessRequests'
+    input.checked=device.allowAccessRequests;input.disabled=locked||saving
+    input.onchange=()=>{const value=input.checked;input.checked=!value;save('allowAccessRequests',value)}
+    label.append(input);group.append(label)
+    group.append(node('small','readiness','与客户端设置同步。关闭后拒绝待答复申请，不改变已开放的权限。'))
+    box.append(group)
+  }
+  if(device.dev)box.append(desktop,node('small','hint','开发版不接管本机 USB。'),hint)
+  else box.append(desktop,node('strong','usb-heading','USB 重定向'),usb,hint)
 }
 function remaining(clock){
   const seconds=Math.max(0,Math.ceil((Number(clock.dataset.end)-Date.now())/1000))
   clock.textContent=seconds?'剩余 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):'已到期'
 }
+// Upgrade jobs are independent of connectivity and the device's remote controls.
+const updateStages={
+  queued:['等待升级','服务器已受理，等待客户端处理。'],
+  checking:['正在检查','正在核对官方版本和安装条件。'],
+  downloading:['正在下载','正在获取并校验安装包，设备仍可使用。'],
+  waiting:['等待安装','等待空闲，请先结束远程操作和观看，归还 USB 设备。'],
+  installing:['正在安装','客户端将重启，连接会短暂中断。'],
+  reconnecting:['等待重连','等待客户端重新连接并核验实际版本。'],
+  succeeded:['升级成功','客户端已重新连接，版本核验通过。'],
+  failed:['升级失败','请检查设备状态和网络后重新预览。'],
+  unknown:['结果待核实','请核实设备上的版本和安装状态，不要重复提交。']
+}
+const updateLabel=state=>Object.hasOwn(updateStages,state)?updateStages[state]:updateStages.unknown
+const updateVersion=v=>typeof v==='string'&&/^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}$/.test(v)
+function updateBlocker(d){
+  if(d.awaitingUpdate)return d.awaitingUpdate
+  if(d.clientUpdate&&!['succeeded','failed','unknown'].includes(d.clientUpdate.state))return '已有升级任务。'
+  if(d.temporary)return '临时协助不支持静默升级。'
+  if(!d.online)return '设备上线后才能静默升级。'
+  if(d.paused)return '请先在设备上解除暂停。'
+  if(!d.access?.master||!d.access.ssh)return '静默升级需要已授权的远程访问和 SSH。'
+  if(!updateVersion(d.health?.version)||!['native','legacy'].includes(d.updateMode))return '此客户端不支持安全静默升级，请在本机更新。'
+  return ''
+}
+function updateControl(box,actions,d){
+  // The static demo has neither updateMode nor a real administrator API.
+  if(!Object.hasOwn(d,'updateMode'))return
+  const status=node('p','update-status'),button=btn('静默升级',()=>previewUpdate(d.id))
+  status.id='update-status';status.setAttribute('role','status')
+  button.setAttribute('aria-describedby',status.id);button.setAttribute('aria-haspopup','dialog')
+  actions.append(button);box.append(status)
+  box.showUpdate=row=>{
+    const reason=updateBlocker(row),job=row.clientUpdate
+    button.disabled=!!reason;button.title=reason||'查看可用正式版，确认后静默安装'
+    let text=reason
+    if(job&&!row.awaitingUpdate){
+      const [label,hint]=updateLabel(job.state)
+      text=label+' · v'+job.from+' → v'+job.target+'。'+(job.reason||hint)
+    }
+    status.hidden=!text;status.classList.toggle('warn',['failed','unknown'].includes(job?.state))
+    if(text!==status.textContent)status.textContent=text
+  }
+  box.showUpdate(d)
+}
+async function previewUpdate(id){
+  const current=()=>view==='devices'&&selected===id&&devices.find(row=>row.id===id)
+  const d=current()
+  if(!d||updateBlocker(d)||dialog.open||busy||saving)return
+  const expires=Date.now()+120000,host=node('div'),body=node('div','stack')
+  host.append(node('bdi','',d.name),node('small','update-id','设备 ID：'+id))
+  body.setAttribute('role','status');body.append('正在核实 GitHub 正式版并检查设备占用…')
+  let ticket,timer
+  const sameDevice=()=>{
+    const row=current()
+    return row&&!updateBlocker(row)&&row.name===d.name&&row.updateMode===d.updateMode&&row.health.version===d.health.version
+  }
+  const stale='设备或连接状态已改变，请刷新后重新预览。',expired='确认已过期，请关闭后重新预览。'
+  function closeOnly(problem=''){
+    clearTimeout(timer);ticket=null;submit.hidden=true;cancel.textContent='关闭';error.textContent=problem
+    form.onsubmit=e=>e.preventDefault()
+    queueMicrotask(()=>{if(dialog.open)cancel.focus()})
+  }
+  promptFor('静默升级客户端',[host,body],'确认静默升级',async()=>{
+    if(!ticket)return
+    if(Date.now()>=expires)return ()=>closeOnly(expired)
+    if(!sameDevice())return ()=>closeOnly(stale)
+    const confirmation=ticket;ticket=null;clearTimeout(timer)
+    try{
+      const result=await api('client-update',{action:'apply',id,confirmation})
+      if(result?.ok!==true)throw Error('无法确认是否已受理。')
+      return ()=>{dialog.close();checkResult('已受理，正在读取升级进度…')}
+    }catch(e){
+      // A timeout is not a rejection. Never submit an old ticket twice.
+      return ()=>{closeOnly(e.message+' 请核实设备状态，勿重复提交。');checkResult()}
+    }
+  },true)
+  function checkResult(hint='正在核对受理结果，请勿重复提交。'){
+    const row=current()
+    if(row){row.awaitingUpdate=hint;renderDetail()}
+    refresh(true) // Only /list reports the outcome, never the acknowledgement.
+  }
+  submit.hidden=true
+  const active=form.onsubmit
+  dialog.addEventListener('close',()=>{clearTimeout(timer);ticket=null},{once:true})
+  try{
+    const plan=await api('client-update',{action:'preview',id})
+    if(!dialog.open||form.onsubmit!==active)return
+    if(!sameDevice()||plan.id!==id||plan.name!==d.name||plan.from!==d.health.version||plan.mode!==d.updateMode)throw Error(stale)
+    if(!updateVersion(plan.target))throw Error('无法核实目标版本，请稍后再试。')
+    body.replaceChildren(node('strong','','v'+plan.from+' → v'+plan.target+' · GitHub 正式版'))
+    if(plan.reason){body.append(node('p','',plan.reason));closeOnly();return}
+    if(plan.target.localeCompare(plan.from,'en',{numeric:true})<=0||typeof plan.confirmation!=='string'||!plan.confirmation.trim())
+      throw Error('未获得有效的升级确认，请刷新后重新预览。')
+    if(Date.now()>=expires)throw Error(expired)
+    body.append(node('p','',plan.mode==='legacy'?'兼容升级将短时使用已授权的 SSH 通道。':'通过客户端内置更新器升级。'),
+      node('div','','确认后将在这台电脑上静默安装，无需本机用户操作，不改变自动更新设置。'),
+      node('p','warn','安装时客户端会重启并短暂断开。重新连接并核验版本后才算成功。'),
+      node('small','','本次确认 2 分钟内有效。'))
+    if(plan.mode==='legacy'&&plan.target==='0.5.8')body.append(node('p','','此旧版先通过已核实的 0.5.8 安装包升级，重连后可再次检查最新版。'))
+    ticket=plan.confirmation;submit.hidden=false
+    timer=setTimeout(()=>{if(dialog.open&&form.onsubmit===active)closeOnly(expired)},expires-Date.now())
+  }catch(e){
+    if(!dialog.open||form.onsubmit!==active)return
+    body.replaceChildren();closeOnly(e.unconfirmed?'查询超时或网络中断，未发送安装请求。':e.message)
+  }
+}
+function devControl(actions,d){
+  const visible=!d.devVisible,action=visible?'向 MCP 开放':'对 MCP 隐藏'
+  const note=visible?'持有普通 MCP 统一令牌的使用方将能看到开发版，并按本机授权操作。':'开发版将从普通 MCP 消失，已选中的会话和单机令牌失效。已执行的操作无法撤回。'
+  actions.append(btn(action,()=>promptFor(action,['开发版 · '+d.name,note,'不影响同机普通版或管理员访问。'],action,async()=>{
+    await api('dev-access',{id:d.id,visible})
+    await refresh()
+  },visible)))
+}
+function deviceLabel(d){return d.dev?'Dev · '+d.name:d.name}
 function deviceCard(d){
   const {id,name,note,access,online,paused,temporary,capabilities=[]}=d
   const [state,tone]=!online?['离线','']:paused?['已暂停','warn']:!access?['读取权限中','warn']:!access.master?['访问已关闭','warn']:access.ssh===false?['SSH 已关闭','warn']:['已连接','ok']
@@ -378,14 +511,18 @@ function deviceCard(d){
     box.classList.add('guest');title.append(node('span','chip guest-tag','临时协助'))
     if(d.expiresAt){const clock=node('time');clock.dataset.end=d.expiresAt;remaining(clock);title.append(clock)}
   }
-  const summary=[d.health?.version?'v'+d.health.version:'',note||d.enrollmentName].filter(Boolean)
+  if(d.dev)title.append(node('span','chip guest-tag',d.devVisible?'开发版 · MCP 已开放':'开发版 · MCP 隐藏'))
+  const summary=[d.devBuild,d.health?.version?'v'+d.health.version:'',note||d.enrollmentName].filter(Boolean)
   const subtitle=node('p','subtitle',summary.join('　·　'))
   if(online){const sync=node('span','sync');subtitle.append(summary.length?'　·　':'',sync);syncText(sync)}
   info.append(title,subtitle);top.append(info,actions);box.append(top)
+  actions.append(btn('观看与控制',()=>renderPreview(devices.find(row=>row.id===id)||d),'watch-open'))
+  if(d.dev)devControl(actions,d)
+  else updateControl(box,actions,d)
   const tabs=node('nav','tabs'),pane=node('div','pane')
   tabs.setAttribute('aria-label','设备详情')
   for(const [key,text] of [['overview','概览'],['performance','性能'],['network','网络'],['access','控制权限'],['usb','USB 设备'],['info','连接信息'],['token','单机令牌']]){
-    if(temporary&&key==='token')continue
+    if(temporary&&key==='token'||d.dev&&(key==='usb'||key==='token'&&!d.devVisible))continue
     const button=btn(text,()=>{if(tab===key)return;tab=key;if(!temporary)remember('tab-'+id,key);renderDetail(true)})
     button.dataset.tab=key;button.setAttribute('aria-pressed',String(key===tab));tabs.append(button)
   }
@@ -421,12 +558,23 @@ function deviceCard(d){
       await api('api/v1/preview/grant',{id,revoke:true});return ()=>{dialog.close();message('已撤销预览令牌',true)}
     }),'danger'))
     pane.append(tools)
+    pane.append(node('strong','','权限申请插件令牌'),node('p','','仅能读取询问开关、申请权限和查询或取消自己的申请，不能操控、审批或修改设置。同名重签、撤销、隐藏设备或重启服务即失效。'))
+    const pluginKey=action=>{
+      const issue=action==='issue',title=issue?'签发申请令牌':'撤销申请令牌'
+      promptFor(title,[field('插件标识','slot',{value:'default',maxLength:32,pattern:'[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,31}'}),
+        '仅针对「'+name+'」。此前同名插件的令牌和待办将失效。'],issue?'签发':'撤销',async({slot})=>{
+          const reply=await api('api/v1/access-requests/grant',{id,slot,action})
+          if(issue)return ()=>secret(name+' · '+slot+' · 权限申请令牌',reply.token)
+          return ()=>{dialog.close();message('申请令牌已撤销',true)}
+        },!issue)
+    }
+    const pluginBar=node('div','pv-bar')
+    pluginBar.append(btn('签发申请令牌',()=>pluginKey('issue')),btn('撤销申请令牌',()=>pluginKey('revoke'),'danger'));pane.append(pluginBar)
     pane.append(node('strong','','单机 MCP 令牌'),node('p','','仅允许访问当前设备。重新签发后旧令牌立即失效，服务重启后需重新签发。'))
     pane.append(btn('签发单机令牌',()=>promptFor('签发单机令牌',['仅允许访问「'+name+'」。原单机令牌会立即失效。'],'签发',async()=>{
       const {token}=await api('grant',{id});return ()=>secret(name+' · 单机 Bearer 令牌',token)
     }),'primary'))
   }
-  actions.append(btn('观看与控制',()=>renderPreview(devices.find(row=>row.id===id)||d),'watch-open'))
   if(!temporary){
     actions.append(btn('编辑',()=>promptFor('编辑设备',[field('名称','name',{value:name,maxLength:60}),
       field('备注','note',{value:note||'',maxLength:500,rows:3,required:false},'textarea')
@@ -478,11 +626,11 @@ search.oninput=()=>renderRail()
 search.onkeydown=e=>{if(e.key==='Enter')el('aside [data-device]')?.click()}
 el('#add').onclick=()=>switchView('keys')
 function renderRail(){
-  const key=JSON.stringify([selected,view,search.value,devices.map(d=>[d.id,d.name,d.note,d.enrollmentName,d.online,d.paused,d.temporary])])
+  const key=JSON.stringify([selected,view,search.value,devices.map(d=>[d.id,d.name,d.note,d.enrollmentName,d.online,d.paused,d.temporary,d.dev])])
   if(key===railKey)return
   railKey=key
   const term=search.value.trim().toLowerCase(),rank=d=>d.online?0:1
-  const visible=devices.filter(d=>[d.name,d.id,d.note,d.enrollmentName].some(s=>s?.toLowerCase().includes(term))).sort((a,b)=>rank(a)-rank(b))
+  const visible=devices.filter(d=>[deviceLabel(d),d.id,d.note,d.enrollmentName].some(s=>s?.toLowerCase().includes(term))).sort((a,b)=>rank(a)-rank(b))
   if(sort.value==='manual'){const order=positions();visible.sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity))}
   const focus=document.activeElement.dataset.device
   for(const section of ['list','guests']){
@@ -491,7 +639,7 @@ function renderRail(){
     const cards=rows.map(d=>{
       const item=btn('',()=>openDevice(d.id),(d.online?d.paused?'paused':'online':'offline')+(d.temporary?' guest':''))
       item.dataset.device=d.id;item.title=d.name;item.setAttribute('aria-current',String(d.id===selected&&view==='devices'))
-      item.append(node('i','dot'),node('span','truncate',d.name));return item
+      item.append(node('i','dot'),node('span','truncate',deviceLabel(d)));return item
     })
     replaceCards(list,cards)
     if(!rows.length&&section==='list'&&!visible.length)list.append(node('p','caption',term?'未找到设备':'暂无设备'))
@@ -615,13 +763,13 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   const {online,paused,access,temporary,capabilities=[]}=d
   const live=state==='live',top=card.firstChild,subtitle=top.querySelector('small')
   card.classList.toggle('idle',!live);card.classList.toggle('guest',!!temporary)
-  top.querySelector('strong').textContent=d.name
+  top.querySelector('strong').textContent=deviceLabel(d)
   let hint=!online?'离线，等待重新连接':paused?'已暂停上报':!access?'正在读取权限':!access.master?'访问已关闭':delayed?'数据已过期':!sample?'暂无监控数据':''
   if(sample&&available(sample.uptime)){
     const minutes=Math.floor(sample.uptime/60)
     hint='运行 '+(minutes>=1440?Math.floor(minutes/1440)+' 天 '+Math.floor(minutes/60)%24+' 小时':minutes>=60?Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟':minutes+' 分钟')
   }
-  const facts=[os,hint].filter(Boolean)
+  const facts=[d.dev?(d.devVisible?'MCP 已开放':'MCP 隐藏'):'',os,hint].filter(Boolean)
   const note=d.note||(!os&&d.enrollmentName)
   subtitle.replaceChildren(...facts.map(value=>node('span','',value)))
   if(note)subtitle.append(node('span','fleet-note',note))
@@ -638,6 +786,7 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   rates.forEach((text,i)=>card.children[2].children[i].lastChild.textContent=text)
   const tags=card.lastChild;tags.replaceChildren()
   if(temporary)tags.append(node('span','guest-tag','临时协助'))
+  if(d.clientUpdate)tags.append(node('span','chip',updateLabel(d.clientUpdate.state)[0]))
   if(live&&access?.master){
     const chips=[]
     if(capabilities.includes('ssh'))chips.push('SSH')
@@ -658,7 +807,7 @@ function renderFleet(){
   const all=devices.map(summarize),term=query.value.trim().toLowerCase(),key=sort.value
   const visible=all.filter(({d,os,state,alert})=>{
     if(filter.value!=='all'&&!(filter.value==='guest'?d.temporary:filter.value==='alert'?alert:state===filter.value))return false
-    return !term||[d.name,d.id,d.note,d.enrollmentName,os].some(s=>s?.toLowerCase().includes(term))
+    return !term||[deviceLabel(d),d.id,d.note,d.enrollmentName,os].some(s=>s?.toLowerCase().includes(term))
   })
   const rank={live:0,paused:1,offline:2}
   const order=positions()
@@ -718,15 +867,15 @@ function renderDetail(slide=false){
   fleet.hidden=!summary;detail.hidden=!d
   if(!summary)leaveCovers()
   el('#section').hidden=!!d;el('#back').hidden=!d
-  el('#crumbName').textContent=d?d.name:view==='settings'?el('#title').textContent:''
+  el('#crumbName').textContent=d?deviceLabel(d):view==='settings'?el('#title').textContent:''
   el('#crumbName').previousElementSibling.toggleAttribute('hidden',!el('#crumbName').textContent)
   if(!d){detailKey='';detail.replaceChildren();renderFleet();return}
-  if(d.temporary&&tab==='token')tab='overview'
+  if(d.temporary&&tab==='token'||d.dev&&(tab==='usb'||tab==='token'&&!d.devVisible))tab='overview'
   // The live metric and USB panels own their refresh timers. Don't detach them on every /list.
   const metrics=['overview','performance','network'].includes(tab)
-  const key=JSON.stringify([d.id,tab,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,metrics&&!!d.monitor?.sample,d.policyV,
-    tab==='access'?[d.access,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version,d.access?.ssh])
-  if(key===detailKey)return
+  const key=JSON.stringify([d.id,tab,d.dev,d.devVisible,d.devBuild,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,metrics&&!!d.monitor?.sample,d.policyV,
+    tab==='access'?[d.access,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version,d.access?.ssh])
+  if(key===detailKey){detail.firstChild?.showUpdate?.(d);return}
   detailKey=key
   if(opened?.trigger.id==='more')closeMenu()
   const box=deviceCard(d);replaceCards(detail,[box])
@@ -743,7 +892,56 @@ function renderDetail(slide=false){
     animate(pane,[{opacity:0,transform:'translateY(5px)'},{opacity:1,transform:'none'}],220)
   }
 }
+// Requests are data from MCP clients. Never turn their text into links or actions.
+let inboxKey=''
+function renderRequests(){
+  const box=el('#access-inbox'),rows=devices.filter(d=>d.accessRequest)
+  const key=JSON.stringify(rows.map(d=>[d.id,deviceLabel(d),d.accessRequest]))
+  if(key===inboxKey)return
+  inboxKey=key;box.replaceChildren();box.hidden=!rows.length
+  for(const d of rows){
+    const {id,requestId,capability,label,state,source,expiresAt,reason}=d.accessRequest
+    const name=deviceLabel(d),title=node('strong','','AI 申请 · '+label)
+    const line=node('div','ask-line'),note=node('div','ask-info'),actions=node('div','actions')
+    const who=source==='plugin'?'插件 · '+d.accessRequest.plugin:source==='session'?'统一 MCP':'单机 MCP',clock=node('time')
+    clock.dataset.end=expiresAt;remaining(clock);clock.title='等待答复，超时自动拒绝'
+    note.append(title,node('bdi','',name),node('small','',who+' · '),clock)
+    const why=()=>node('bdi','ask-reason','AI 填写的用途：'+reason)
+    const act=async action=>{
+      const result=await api('access-requests',{action,requestId,id,capability,...action==='approve'?{persist:true}:{}})
+      message(action==='deny'?'已拒绝本次申请。':result.ready?'客户端已确认权限。':'权限已开启，工具或组件尚未就绪。',true)
+      refresh()
+    }
+    const review=()=>{
+      if(dialog.open||busy)return
+      const countdown=node('time')
+      const update=()=>{
+        const left=Math.ceil((expiresAt-Date.now())/1000)
+        countdown.textContent='等待答复 · '+Math.max(0,left)+' 秒后自动拒绝'
+        if(left<=0&&dialog.open&&fields.contains(countdown)&&!busy){
+          dialog.close();message('答复超时，已自动拒绝。');refresh()
+        }
+      }
+      const warning={cua:'可查看窗口并在后台操作，不开放前台输入。',foreground:'可查看全屏、启动程序、激活窗口和控制键鼠。',
+        usb:'允许向其他设备共享本机 USB。不会立即流转或安装驱动。',usbReceive:'允许接收其他设备共享的 USB。不会立即流转或安装驱动。'}
+      promptFor('开启'+label+'？',[node('strong','','设备：'+name),who+' · 设备 ID：'+id,why(),warning[capability],countdown,
+        '这是设备级设置，并非只对本次申请有效。所有已获该设备访问权的会话都可能使用，直至手动关闭。请独立核对用途。'],
+        '开启并保留',()=>act('approve'),true)
+      const timer=setInterval(update,250)
+      dialog.addEventListener('close',()=>clearInterval(timer),{once:true});update()
+    }
+    const deny=btn('拒绝',async()=>{
+      deny.disabled=allow.disabled=true
+      try{await act('deny')}catch(e){message(e.message);refresh()}
+      finally{deny.disabled=allow.disabled=false}
+    },'ghost'),allow=btn('查看申请',review,'primary')
+    if(state==='pending')actions.append(deny,allow)
+    else actions.append(node('small','','正在等待设备确认…'))
+    note.append(why());line.append(note,actions);box.append(line)
+  }
+}
 function renderDevices(){
+  renderRequests()
   pruneCovers(devices)
   if(selected&&!devices.some(d=>d.id===selected))selected=''
   renderRail();renderDetail()
@@ -913,10 +1111,12 @@ async function refresh(force=false){
 el('#refresh').onclick=()=>{message();refresh(true);el('#usb > div, #detail .pane > div')?.refreshUsb?.()}
 queueMicrotask(()=>switchView(preference('view','devices',['devices','usb','keys','settings'])))
 function tick(){
-  if(document.hidden||view!=='devices')return
+  if(document.hidden)return
+  el('#access-inbox').querySelectorAll('time').forEach(remaining)
+  if(view!=='devices')return
   if(!selected&&synced&&Date.now()-synced>15000&&!fleetSync.textContent.startsWith('同步延迟'))renderFleet()
   const sync=el('.sync');if(sync)syncText(sync)
-  document.querySelectorAll('time[data-end]').forEach(remaining)
+  el('#devices').querySelectorAll('time[data-end]').forEach(remaining)
 }
 let timer
 function visibility(){

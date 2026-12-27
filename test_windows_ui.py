@@ -22,7 +22,7 @@ class BuildTests(unittest.TestCase):
                 check_ui(root, tray, root, root)
             with self.assertRaises(FileNotFoundError):
                 verify()
-            groups = [(windows, "CloudWork.exe.inputs.json", ["Tray.cs", "build-tray.ps1"], "CloudWork.exe", tray),
+            groups = [(windows, "CloudWork.exe.inputs.json", ["Tray.cs", "build-tray.ps1", "CloudWork.ico"], "CloudWork.exe", tray),
                       (flutter, "flutter.inputs.json", ["build.ps1", "lib/main.dart", "pubspec.lock", "pubspec.yaml"],
                        "build/runtime/data/app.so", root / "data/app.so")]
             for base, manifest, sources, name, output in groups:
@@ -33,7 +33,18 @@ class BuildTests(unittest.TestCase):
                 hashes = {key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in files.items()}
                 (root / manifest).write_text(json.dumps(hashes))
             verify()
-            for path in [tray, windows / "Tray.cs", flutter / "lib/main.dart", root / "data/app.so"]:
+            with self.assertRaisesRegex(ValueError, "Wrong channel"):
+                check_ui(root, tray, root, root, dev=True)
+            dev = root / "CloudWorkDev.exe"
+            dev.write_bytes(b"isolated")
+            with self.assertRaisesRegex(ValueError, "Wrong channel"):
+                check_ui(root, dev, root, root)
+            manifest = json.loads((root / "CloudWork.exe.inputs.json").read_text())
+            del manifest["CloudWork.exe"]
+            manifest[dev.name] = hashlib.sha256(dev.read_bytes()).hexdigest()
+            (root / "CloudWorkDev.exe.inputs.json").write_text(json.dumps(manifest))
+            check_ui(root, dev, root, root, dev=True)
+            for path in [tray, windows / "Tray.cs", windows / "CloudWork.ico", flutter / "lib/main.dart", root / "data/app.so"]:
                 original = path.read_bytes()
                 path.write_text("stale")
                 with self.assertRaisesRegex(ValueError, "Stale UI build"):

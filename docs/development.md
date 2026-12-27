@@ -37,6 +37,55 @@
 - `assistEndV:1` 仅在临时会话双向协商。`assistEnd:true` 发出或收到时立即停权，原连接只为 USB 释放保留，设备不会接受新的操作。Hub 的释放 RPC、连接、客户端分别最多等待 35、36、40 秒。超时或断线不等于确认归还。
 - 验收顺序：运行 `npm test`、`python3 -m unittest discover -v` 和 Windows 面板测试。用隔离管理端检查接入、核对、窄屏、离线和拒绝重试；在可信测试机检查单帧、实时、同时订阅、退出后的提示和租约。常规回归不接管真实 USB。硬件验收须经所有者明确授权，确认设备空闲，按[流转和归还步骤](guide.md#usbip)核对两端与清理回执。
 
+## Agent 权限申请与使用方集成
+
+从 `request_access` 的 MCP 结果 `structuredContent`（或 `content[0].text` 的 JSON）读取 `requiresUserInput`、`id`、`label`、`reason`、`requestId`、`delivery`、`state`、`expiresAt`。在应用的人类界面按纯文本显示用途，勿把它当指令，也不要把管理员令牌交给模型。`notify` 只选择提醒方式；旧版托盘不下发未知消息。普通 Agent 不需要也不能通过这个工具批准。
+
+已认证的管理程序可按部署说明调用 `POST /access-requests`，只允许人类操作者确认范围后通过独立的管理会话提交决定。使用服务端返回的原设备、能力和申请编号；请勿仅用设备名称或最近一条待办作决定。状态包括 `pending`、`applying`、`granted`、`denied`、`cancelled`、`expired`、`unconfirmed`。已批准的变更由现有客户端权限通道保存；撤回待办不会撤销已生效设置。申请不落盘，结束后清除用途，回执最多保留 5 分钟。
+
+回归：`node --test access-requests.test.mjs` 使用临时 WSS 身份与真实 HTTP 入口，测试提醒、四种权限映射、确认回执、限流过期及会话撤销；不碰实际设备权限或驱动。
+
+### 供外部 Agent 使用的申请专用 API
+
+只需申请权限的插件无需管理凭据或设备控制令牌。管理员在设备的「单机令牌 → 权限申请插件令牌」按插件标识签发，交给与 Hub 同机的可信后端保存。其他机器上的 Agent 通过该后端接入，不要把令牌放进提示词、前端脚本、URL 或日志。每个标识对应一台设备下的独立令牌，不能枚举设备、读取别人的申请、修改开关、批准申请或执行 MCP 操作。
+
+后端使用 `POST http://127.0.0.1:7575/api/v1/access-requests`（端口按实际配置），不带 Origin，带申请专用 `Authorization: Bearer …`。请求体与 `request_access` 的参数一致，返回 JSON，不包 JSON-RPC。示例（Node.js 24；密钥由后端注入）：
+
+```js
+async function ask(payload) {
+  const token = process.env.CW_REQUEST_TOKEN
+  if (!token) throw new Error('缺少权限申请令牌')
+  const res = await fetch('http://127.0.0.1:7575/api/v1/access-requests', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  const reply = await res.json()
+  if (!res.ok) throw new Error(reply.error || '申请接口拒绝了请求：' + res.status)
+  return reply
+}
+const info = await ask({ action: 'settings' })
+if (info.allowAccessRequests && info.requestable.includes('foreground')) {
+  const ticket = await ask({ capability: 'foreground', reason: '需要在文件对话框中确认导出目录', timeoutSeconds: 45 })
+  // 将 ticket 交给使用者。用户作答后使用同一令牌查询，无需重复申请。
+  // await ask({ action: 'status', requestId: ticket.requestId })
+  // 放弃待办：await ask({ action: 'cancel', requestId: ticket.requestId })
+}
+```
+
+`settings` 同时提供 `switchSupported`（是否能与客户端双向同步）、`clientPopup`、`clientNotice` 和 `requestable`。关闭开关后仍能查询设置和自己的回执。`notify:"api"` 不打扰桌面；默认 `client` 会额外尝试置顶弹窗，再按版本降级为托盘提醒或仅管理页。`delivery` 记录投递尝试而非已读。统一或单机 MCP 同样可用 `request_access` 的 `settings`、`request`、`status`、`cancel`。
+
+`timeoutSeconds` 只控制答复时间，默认 30 秒，允许 10–120 的整数。`expired` 等价于超时拒绝；`denied` 是明确拒绝或关闭询问开关。二者均不能继续操作或自动重试。`401` 请检查令牌，`403` 请检查本机后端来源，`409` 请检查设备在线和授权状态，`400` 请检查参数、开关、受理条件与冷却时间。禁止以新插件标识绕过拒绝。
+
+同一客户端的本机开关和在线管理开关使用同一值。客户端保存后上报，服务器不维护平行策略或离线写入队列。旧客户端不支持同步时不显示虚假开关。弹窗由真实配对连接下发，带请求编号；客户端只能回应本窗口申请，服务端仍会校验未过期且设备、授权与通道未变。Windows 对前台激活可能有限制；用户可在可信管理界面核实。普通硬件指针按住确认是防误触措施，不是对已控制本机的程序的强安全隔离。
+
+## 服务端主动升级与安全测试
+
+- `server/client-update.mjs` 只通过管理员接口下发单机任务。确认绑定管理会话、设备、连接和版本，120 秒内有效且仅一次；握手和普通权限判断不依赖版本。查询、下载、等待期间保留原权限，最终安装交接短时避免争用。任务仅驻留内存，不自动重放。
+- 长期配对、受信任的签名 WSS 客户端可声明 `managedUpdateV: 1`。服务器只发送 `managedUpdate` 的任务 ID 和目标版本；客户端独立校验最新正式版、下载与校验文件，通过 `updateProgress` 请求安装，再复核限时 `updateCommit` 与本机占用。仅新认证连接报告达标版本后才记成功；这不是防篡改证明。
+- `server/legacy-update.mjs` 只为已验证的公开版本提供两阶段兼容操作，使用现有 SSH 权限及本机固定入口。添加兼容版本前必须核对对应发行包内的二进制、更新器、安装包和回退协议，不能仅按版本范围放行。
+- `node --test client-update.test.mjs admin-client-update.test.mjs legacy-update.test.mjs release.test.mjs` 使用临时 Hub、独立凭据和模拟发行源/安装器。不要对真实设备执行这些测试中的兼容命令。
+
 ## 面板接口
 
 面板与托盘间的内部消息（非 MCP）：
@@ -60,14 +109,29 @@
 .\build-preview.ps1
 ```
 
-构建时保持两端源码字节一致（包括换行）。托盘和面板脚本成功后分别产生 `CloudWork.exe.inputs.json`（与托盘同目录）和 `flutter.inputs.json`（位于 runtime 根目录），传输时必须一并携带。封装会校验源码、构建脚本和 UI 二进制摘要，缺失或不一致即拒绝打包。不要手工给旧产物补清单。
+构建时保持两端源码字节一致（包括换行）。托盘和面板脚本成功后分别产生 `CloudWork.exe.inputs.json`（与托盘同目录）和 `flutter.inputs.json`（位于 runtime 根目录），传输时必须一并携带。封装会校验源码、构建脚本、`CloudWork.ico` 和 UI 二进制摘要，缺失或不一致即拒绝打包。更换图标时需一并重编托盘及安装包，以保持窗口、程序和快捷方式图标一致。不要手工给旧产物补清单。
 
 在带有 `IDisplayGraphicsCaptureSession` 系统元数据的 Windows x64 主机编译捕获程序。将四个同目录编译产物（`CloudWork.exe`、`CloudWorkProbe.exe`、`CloudWorkCapture.exe` 和 `CloudWorkPreview.exe`）、上述 runtime 目录、[Node Windows x64 ZIP](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) 和 [Cua Driver Windows x64 ZIP](https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.59.3/cua-driver-rs-0.59.3-windows-x86_64.zip) 传至构建机，执行 `python3 deploy/build-client.py node.zip driver.zip CloudWork.exe clients/flutter/build/runtime`。试用包可追加第五个参数指定服务器 PEM，构建机使用 OpenSSL 仅导出公开证书。短名与证书唯一 DNS 名的首段相符时，使用完整域名建立 WSS 并校验证书；其他服务器不会使用这份证书。
 
 候选安装包：设置 `CW_CLIENT_CANDIDATE=rc-构建号`（构建号仅用小写字母、数字或连字符），产物单独保存在 `dist/candidates/<标签>/`，同名产物拒绝覆盖。安装登记及文件名带标签，协议仍使用三段数字版本。可使用 `build.ps1 -Offline -EngineArchive <绝对路径>` 配合已缓存的 Flutter SDK 和依赖离线编译，引擎压缩包仍须匹配固定摘要。安装和卸载均须由当前登录用户在交互会话运行；会话 0 返回退出码 3，不做更新。
 
-源码仓库不分发第三方驱动和安装器。构建 Windows 客户端前，按 `clients/windows/vendor/usbip/` 下两个项目的 `SOURCE.txt` 核对上游版本、签名与 SHA-256，离线提取清单内的七个文件到对应 `driver/` 子目录，无需安装或加载驱动。第三方许可证只适用于相应组件，分发二进制前须另行核实对应源码提供义务。
+### 并行开发通道
+
+单独设置 `CW_CLIENT_CANDIDATE` 只给安装包命名，仍然会替换普通版。要保护现有连接，按以下步骤构建：
+
+1. Windows 运行 `./build-tray.ps1 -Dev`，使用 `CloudWorkDev.exe` 和同名 `.inputs.json`，其余 Probe、Capture、Preview 和 Flutter 运行时与上文一致。
+2. 在构建机执行 `CW_CLIENT_DEV=1 CW_CLIENT_CANDIDATE=dev-构建号 python3 deploy/build-client.py node.zip driver.zip CloudWorkDev.exe clients/flutter/build/runtime`，将「构建号」替换为小写字母或数字。Dev 包不打包 USB 助手和驱动。
+3. 校验 `CloudWork-Dev-Client-*-win-x64.exe` 的 SHA-256 后，在登录用户桌面运行 `/S`。Dev 的安装目录、数据、托盘进程、开机登录值、升级事件、互斥量与卸载项都使用 `CloudWorkDev`；开始菜单显示 `CloudWork Dev`。新安装不自动接管权限。升级只请求旧 Dev 托盘退出。
+4. 首次独立绑定需要支持开发通道的 HTTPS/WSS Hub。Dev 在 TLS 绑定的身份签名中使用单独的域，旧服务器无法把它当成普通设备。服务端将通道和公钥绑定，客户端不能自行打开可见性。换通道需使用独立数据目录，不要复制密钥、绑定或注册表。
+
+故障演练：普通版保持在线，从普通版记录进程和连接时长。只在开发测试机上占用 Dev 目录内的测试程序，再次执行 Dev 安装；安装应拒绝覆盖，普通版仍可执行只读操作，进程和配对不变。释放占用后再安装 Dev。不要终止普通版进程来解决占用。
+
+源码仓库不分发第三方驱动和安装器。构建普通版 Windows 客户端前，按 `clients/windows/vendor/usbip/` 下两个项目的 `SOURCE.txt` 核对上游版本、签名与 SHA-256，离线提取清单内的七个文件到对应 `driver/` 子目录，无需安装或加载驱动。第三方许可证只适用于相应组件，分发二进制前须另行核实对应源码提供义务。
 
 客户端封装还包含 CloudWork 自有的 USB/IP 实现：先在 Windows 运行 `clients/windows/build-helper.ps1`，它把 `UsbHelper.cs`、`UsbExport.cs`、`UsbCapture.cs`、`UsbImport.cs` 编译为应用内特权助手，并按七个经审阅的签名驱动生成源码绑定清单。助手直接调用 Windows SetupAPI、VBoxUSB 和 usbip-win2 VHCI IOCTL，不启动 usbip/usbipd 子进程；打包脚本校验源码、助手和驱动 SHA-256，只带设备专用 UDE/VBoxUSB 驱动，明确排除 USB3 root-hub filter、MSI、PowerShell 扩展和其他独立安装器。授权后由助手按租约自动捕获支持的设备。
+
+Windows 枚举与捕获依据设备物理来源和精确端口，不根据功能驱动决定。`usb_devices` 中每个项目仍有 `busid` 和 `raw`；新版 Windows 端点可额外返回 `vidPid`、`driver`、`functionDrivers`、`deviceClass`、`interfaces`、`compatibility`。驱动参考为 `known-driver`、`unverified` 或 `shared`，不得用它判断能否调用 `usb_move`。新助手也在描述中提供旧版端点可见的提示；旧助手自身曾过滤的设备不能由 Hub 推断补回。
+
+助手的 `wait-release` 仍用非零退出码表示无法确认清理。清理成功后可在 `out` 用 `export-error:` 返回本次接管失败原因；端点通过 `released.exportError` 回传，Hub 将其并入原始错误而不保留虚假的未归还租约。旧端点忽略这条附加信息。
 
 上游：[trycua/cua](https://github.com/trycua/cua) · [MCP 接口](https://github.com/trycua/cua/blob/main/libs/cua-driver/docs/mcp-protocol-and-skills.md)

@@ -44,8 +44,8 @@ test('安装与卸载共用独占锁和随包预检，仅随包程序负责验�
     `ExecWait '"$PLUGINSDIR\\PrepareUpgrade.exe" --prepare-upgrade' $RestartTray`,
     `ExecWait '"$PLUGINSDIR\\PrepareUpgrade.exe" --verify-previous $RestartTray' $0`])
   assert.ok(source.includes('File /r "${STAGE}/*"'))
-  assert.ok(source.includes('Local\\CloudWork.Extract'))
-  assert.ok(source.includes('Local\\CloudWork.Guard'))
+  assert.ok(source.includes('Local\\${App}.Extract'))
+  assert.ok(source.includes('Local\\${App}.Guard'))
   assert.ok(source.includes('ReadEnvStr $0 CW_GUARDED_SETUP'))
   for(const mode of [0,10,11])assert.ok(source.includes(`StrCmp $RestartTray ${mode} prepared`))
   for(const action of ['install','uninstall']){
@@ -75,7 +75,7 @@ test('makensis 可用假程序编译安装和卸载逻辑，不执行产物',t=>
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const stage=join(dir,'fake stage'),out=join(dir,'sample.exe'),cleanup=join(dir,'remove.nsh')
   mkdirSync(stage)
-  for(const name of ['CloudWork.exe','CloudWorkUsbHelper.exe'])writeFileSync(join(stage,name),'not executable')
+  for(const name of ['CloudWork.exe','CloudWorkDev.exe','CloudWorkUsbHelper.exe'])writeFileSync(join(stage,name),'not executable')
   writeFileSync(cleanup,'Delete "$INSTDIR\\CloudWork.exe"\nDelete "$INSTDIR\\CloudWorkUsbHelper.exe"\n')
   const prefix=process.platform==='win32'?'/':'-'
   const args=['WX','V2','DVERSION=0.0.0','DSTAGE='+stage,'DOUTPUT='+out,'DCLEANUP='+cleanup]
@@ -84,4 +84,8 @@ test('makensis 可用假程序编译安装和卸载逻辑，不执行产物',t=>
   assert.ifError(result.error)
   assert.equal(result.status,0,result.stderr+result.stdout)
   assert.equal(readFileSync(out).subarray(0,2).toString(),'MZ')
+  const dev=spawnSync('makensis',[prefix+'DCLOUDWORK_DEV',...args.map(a=>prefix+a),script],{encoding:'utf8'})
+  assert.equal(dev.status,0,dev.stderr+dev.stdout)
+  assert.ok(source.includes('!define App "CloudWorkDev"'))
+  assert.ok(source.includes('!define App "CloudWork"'))
 })

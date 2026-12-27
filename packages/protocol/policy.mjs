@@ -9,6 +9,15 @@ export function heartbeat(socket,interval=20000){
   socket.once('close',()=>clearInterval(timer))
 }
 
+// These are requests for existing switches, not new execution channels.
+export const accessLabels=Object.freeze({cua:'后台桌面控制',foreground:'完整桌面控制（含前台）',
+  usb:'共享本机 USB 设备',usbReceive:'接收远端 USB 设备'})
+export const validWait=n=>Number.isInteger(n)&&n>=10&&n<=120
+export const validAccessId=id=>typeof id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
+export const validReason=value=>typeof value==='string'&&value.length<=120&&!!value.trim()&&
+  !/[\p{C}\p{Zl}\p{Zp}]/u.test(value)
+export const accessEnabled=(policy,key)=>key==='foreground'?policy.cua&&policy.foreground:policy[key]===true
+
 export const allowed=new Set(['list_apps','list_windows','get_window_state','run_steps',
   'verify_state','launch_app','bring_to_front','set_window_frame','invoke_menu','get_desktop_state','zoom','get_guide'])
 export const channel=name=>name==='project_task'?'tasks':name==='ssh_exec'?'ssh':'cua'

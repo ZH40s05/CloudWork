@@ -812,8 +812,7 @@ sealed class HelperService : ServiceBase {
                 return new Reply { Out = "{\"helper\":true,\"builtin\":true,\"protocol\":2}" };
             if (n == 1 && argv[0] == "state") return new Reply { Out = UsbExport.State() };
             if (n == 2 && argv[0] == "wait-release") {
-                UsbExport.Receipt.Wait(argv[1]);
-                return new Reply();
+                return new Reply { Out = UsbExport.Receipt.Wait(argv[1]) };
             }
             if (n == 1 && argv[0] == "port") return new Reply { Out = UsbImport.Ports() };
             if (n == 3 && argv[0] == "export" && BusId(argv[1]) && (argv[2] == "bind" || argv[2] == "shared")) {

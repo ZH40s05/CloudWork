@@ -76,6 +76,35 @@ test('Linux 旧助手在导出前被拒绝，其他租约回执不能清除异�
   assert.match(sent.at(-1).usb.error,/回执不匹配/);assert.equal(manager.descriptor.orphaned.length,1)
   receipt=id;await manager.receive(request('release'));assert.equal(manager.descriptor.orphaned.length,0)
 })
+test('Windows 驱动仅供参考，陌生驱动和混合接口可直接请求流转，不泄露原始实例号',async t=>{
+  const token='8'.repeat(32),devices=[
+    {BusId:busid,InstanceId:'USB-private',DeviceName:'Mixed',Description:'Mixed [compat]',VendorId:0x9fb,ProductId:0x6010,
+      Driver:'usbccgp',FunctionDrivers:['WinUSB','HidUsb'],Compatibility:'unverified',DeviceClass:0,Interfaces:2},
+    {BusId:'1-4',InstanceId:'USB-2',Description:'Future',Driver:'FutureDevice',Compatibility:'unverified'},
+    {BusId:'1-5',InstanceId:'USB-3',Description:'Serial',Driver:'usbser',Compatibility:'known-driver'},
+    {BusId:'1-6',InstanceId:'USB-4',Description:'Captured',Stub:true,Compatibility:'shared',ClientIPAddress:'127.0.0.1'},
+    {BusId:'2-1',InstanceId:'USB-5',Description:'Legacy'}
+  ]
+  const {path,seen}=await helper(t,([cmd])=>({code:0,out:({state:JSON.stringify({Devices:devices}),port:'',
+    export:'capture:'+token,'wait-release':'export-error:VBoxUSB claim failed'})[cmd]}))
+  const {manager,sent}=endpoint({platform:'win32',helper:path})
+  const list=await manager.list()
+  assert.equal(list.length,devices.length)
+  assert.deepEqual(list[0],{busid,raw:'Mixed',vidPid:'09fb:6010',driver:'usbccgp',functionDrivers:['WinUSB','HidUsb'],
+    compatibility:'unverified',deviceClass:0,interfaces:2,shared:false,attached:false})
+  assert.equal(list[1].driver,'FutureDevice');assert.equal(list[2].compatibility,'known-driver')
+  assert.equal(list[3].shared,true);assert.equal(list[3].attached,true)
+  assert.deepEqual(list[4],{busid:'2-1',raw:'Legacy',shared:false,attached:false})
+  assert.deepEqual(seen,[['port'],['state']])
+  await manager.receive(request('export'));await manager.receive(request('release',{verify:true}))
+  assert.deepEqual(seen.slice(2),[['export',busid,'bind'],['wait-release',token]])
+  assert.equal(sent.at(-1).usb.confirmed,true);assert.equal(sent.at(-1).usb.exportError,'VBoxUSB claim failed')
+  assert.deepEqual(manager.descriptor.orphaned,[])
+  await manager.receive(request('release',{verify:true}));assert.equal(sent.at(-1).usb.exportError,'VBoxUSB claim failed')
+  await manager.receive(request('export',{busid:'1-4',leaseId:other}))
+  assert.equal(sent.at(-1).usb.op,'ready');assert.deepEqual(seen.at(-1),['export','1-4','bind'])
+  await manager.receive(request('release',{leaseId:other}))
+})
 test('Windows 明确拒绝导出不遗留异常；不完整的成功响应不能证明归还',async t=>{
   let refuse=true
   const {path}=await helper(t,()=>refuse?{code:1,err:'not shared'}:{code:0,out:''})

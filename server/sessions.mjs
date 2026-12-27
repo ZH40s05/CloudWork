@@ -8,6 +8,7 @@ import {validate} from '../packages/protocol/policy.mjs'
 import {validateUsb} from '../packages/protocol/usb.mjs'
 import cuaTools from './cua-0.59.3.json' with {type:'json'}
 import {sshTool} from '../packages/protocol/ssh.mjs'
+import {accessTool} from './access-requests.mjs'
 
 // Keep tools/list stable even before selection. Never publish one device's task
 // names or descriptions as the shared schema for a different device.
@@ -27,12 +28,13 @@ const text=value=>({content:[{type:'text',text:JSON.stringify(value)}]})
 const lifetime=30*60*1000
 const sessionLimit=64
 const fingerprint=(key,id)=>createHmac('sha256',key).update(id).digest('hex')
-export function sessionRouter({list,live,authorized,usb,checkpoint,clientKey,now=Date.now}) {
+export function sessionRouter({list,live,authorized,usb,requests,checkpoint,clientKey,now=Date.now}) {
   const sessions=new Map(),initializing=new Set()
-  const tools=[...navigation,...(usb?.tools||[]),...cuaTools,sshTool,taskTool]
+  const tools=[...navigation,...(requests?[accessTool]:[]),...(usb?.tools||[]),...cuaTools,sshTool,taskTool]
   function remove(s) {
     clearTimeout(s.timer)
     initializing.delete(s)
+    requests?.forgetOwner(s)
     sessions.delete(s.id)
     // SDK close drops pending JSON promises without ending their HTTP responses.
     for(const [res,server] of s.posts){
@@ -104,18 +106,20 @@ export function sessionRouter({list,live,authorized,usb,checkpoint,clientKey,now
           if(initializing.delete(s) && authorized(key)){s.id=fingerprint(key,sid);sessions.set(s.id,s)}
         }})
       if(!s.resumed)Object.assign(s,{server,transport})
-      const selected=()=>{const peer=live.get(s.target);return peer?.enabled?peer:undefined}
+      const selected=()=>{const peer=live.get(s.target);return peer?.enabled&&(!peer.dev||peer.devVisible===true)?peer:undefined}
       server.setRequestHandler(ListToolsRequestSchema,()=>({tools}))
       server.setRequestHandler(CallToolRequestSchema,async({params})=>{
         if(!authorized(key) || sessions.get(s.id)!==s) throw Error('会话已过期')
         if(params.name==='devices') return text(list().map(d=>({...d,selected:!!selected() && s.target===d.id})))
         if(params.name==='select_device'){
           if(s.active) throw Error('请求进行中，暂时无法切换设备')
+          if(s.target!==params.arguments?.id)requests?.forgetOwner(s)
           s.target=params.arguments?.id
           const candidate=selected()
           if(!candidate){s.target=undefined;throw Error('设备离线、已移除或未开放访问，请重新选机')}
           const task=candidate.tools.find(t=>t.name==='project_task')
-          return text({id:s.target,tools:[...(usb?.tools||[]),...candidate.tools].map(t=>t.name),
+          const ask=requests?.supported(candidate)?[accessTool]:[]
+          return text({id:s.target,...requests?.describe(candidate),tools:[...ask,...(usb?.tools||[]),...candidate.tools].map(t=>t.name),
             ...(task?{tasks:{names:task.inputSchema?.properties?.task?.enum,description:task.description}}:{})})
          }
          if(usb?.tools?.some(t=>t.name===params.name)){
@@ -125,11 +129,16 @@ export function sessionRouter({list,live,authorized,usb,checkpoint,clientKey,now
          }
          const peer=selected()
         if(!peer) throw Error('先用 select_device 选择在线电脑')
+        if(requests&&params.name===accessTool.name)return requests.call(s.target,peer,s,params.arguments)
         const call={name:params.name,arguments:params.arguments||{}}
-        if(!peer.tools.some(t=>t.name===call.name))throw Error('所选设备未启用该能力，请核对设备和权限')
+        if(!peer.tools.some(t=>t.name===call.name))throw Error('所选设备未启用该能力，请核对设备和权限'+(requests?.eligible(peer)?'；需要时可用 request_access 申请未开放的桌面或 USB 权限':''))
         if(!validate(call))throw Error('请求格式或大小不符合要求，未执行')
         s.active=(s.active||0)+1
-        try {return await peer.call(call)} finally {s.active--}
+        try {
+          const result=await peer.call(call)
+          if(peer.dev && selected()!==peer)throw Error('授权已变更，操作可能已执行，结果已丢弃，勿重放。')
+          return result
+        } finally {s.active--}
       })
       try{await server.connect(transport)}catch(e){if(!s.resumed)remove(s);throw e}
       if(s.resumed){
@@ -145,5 +154,6 @@ export function sessionRouter({list,live,authorized,usb,checkpoint,clientKey,now
       if(!s.id || req.method==='DELETE') remove(s)
     }
   }
-  return {route,clear,shutdown}
+  function deselect(id){for(const s of sessions.values())if(s.target===id)s.target=undefined}
+  return {route,clear,shutdown,deselect}
 }
