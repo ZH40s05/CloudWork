@@ -4,6 +4,205 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
 
 void main() {
+  testWidgets('长期控制：主开关首次引导，配置后直连启停，断线仍可撤回', (t) async {
+    t.view.physicalSize = const Size(414, 460);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    const online = {
+      'type': 'status',
+      'state': 'online',
+      'host': 'wss://sample.lan:7576/device',
+      'bound': true,
+      'cua': false,
+      'preview': {'supported': true},
+    };
+    const ext = {
+      'type': 'browser',
+      'target': 'edge',
+      'enabled': false,
+      'ready': false,
+      'help': 'edge://extensions/',
+      'path': '/app/extension',
+      'selected': 'B',
+      'profiles': [
+        {'id': 'B', 'name': 'Edge · B'},
+      ],
+    };
+    final toggle = find.text('操作浏览器');
+    await t.pumpWidget(const CloudWork());
+    await emit(online);
+    expect(sent.last, {'action': 'browser', 'op': 'status'});
+    await emit({
+      'type': 'browser',
+      'target': '',
+      'enabled': false,
+      'profiles': [],
+    });
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(find.text('接收远端 USB 设备').hitTestable(), findsOneWidget);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(find.text('准备安装'), findsOneWidget);
+    expect(
+      sent.where((m) => m['op'] == 'enable' || m['op'] == 'install'),
+      isEmpty,
+    );
+    await emit(ext);
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    expect(find.text('暂停控制'), findsOneWidget);
+    expect(find.text('Edge · 已连接'), findsOneWidget);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(sent.last, {'action': 'browser', 'op': 'enable', 'value': true});
+    await emit({...ext, 'enabled': true, 'ready': true});
+    await t.tap(find.text('Edge · 已连接'));
+    await t.pumpAndSettle();
+    expect(find.text('Edge · B'), findsOneWidget);
+    expect(sent.where((m) => m['op'] == 'enable').length, 1);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await emit({...online, 'state': 'paused'});
+    expect(find.text('Edge · 已暂停'), findsOneWidget);
+    await emit({...ext, 'enabled': true, 'profiles': []});
+    expect(find.text('Edge · 等待连接'), findsOneWidget);
+    await t.tap(toggle);
+    expect(sent.last, {'action': 'browser', 'op': 'enable', 'value': false});
+    await emit(ext);
+    expect(sent.where((m) => m['action'] == 'permissions'), isEmpty);
+    await emit({...online, 'temporary': true});
+    expect(toggle, findsNothing);
+    await emit({...online, 'dev': true});
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(find.text('USB 重定向'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('浏览器设置：先选目标再准备，安装不自动授予控制', (t) async {
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    await t.pumpWidget(const CloudWork());
+    await emit({'type': 'status', 'state': 'offline', 'host': '', 'dev': true});
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('浏览器扩展'));
+    await t.pumpAndSettle();
+    expect(sent.last, {'action': 'browser', 'op': 'status'});
+    await t.tap(find.text('Google Chrome').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Microsoft Edge').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('准备安装'));
+    expect(sent.last, {'action': 'browser', 'op': 'install', 'target': 'edge'});
+    await emit({
+      'type': 'browser',
+      'target': 'edge',
+      'enabled': false,
+      'ready': false,
+      'path': '/extension',
+      'help': 'edge://extensions/',
+    });
+    expect(find.text('Microsoft Edge · 等待扩展连接'), findsOneWidget);
+    await t.tap(find.text('允许 Agent 操作浏览器'));
+    await t.pumpAndSettle();
+    expect(sent.last, {'action': 'browser', 'op': 'enable', 'value': true});
+    await emit({
+      'type': 'browser',
+      'target': 'edge',
+      'enabled': true,
+      'ready': true,
+      'path': '/extension',
+      'help': 'edge://extensions/',
+      'selected': 'A',
+      'profiles': [
+        {'id': 'A', 'name': 'Edge · A'},
+      ],
+    });
+    expect(find.text('Edge · A'), findsOneWidget);
+  });
+
+  testWidgets('Unix 桌面：登录启动、授权提示和未启用组件', (t) async {
+    final sent = <dynamic>[];
+    final bus = t.binding.defaultBinaryMessenger;
+    bus.setMockDecodedMessageHandler(bridge, (m) async {
+      sent.add(m);
+      return null;
+    });
+    Future<void> emit(Message data) async {
+      await bus.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    await t.pumpWidget(const CloudWork());
+    await emit({
+      'type': 'info',
+      'machine': 'Tux',
+      'portable': true,
+      'usbAvailable': false,
+      'canUpdate': false,
+    });
+    await emit({
+      'type': 'status',
+      'state': 'online',
+      'host': 'wss://example.com',
+      'bound': true,
+    });
+    expect(find.text('共享本地 USB 设备'), findsNothing);
+    await emit({
+      'type': 'accessPrompt',
+      'label': '完整控制',
+      'requestId': 'prompt1',
+      'host': 'example.com',
+      'reason': '协助',
+    });
+    await t.tap(find.text('拒绝'));
+    await t.pumpAndSettle();
+    expect(sent.last, {
+      'action': 'accessDecision',
+      'requestId': 'prompt1',
+      'allow': false,
+    });
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
+    expect(find.text('自动静默更新'), findsNothing);
+    expect(find.text('退出 CloudWork'), findsOneWidget);
+    await t.tap(find.text('登录时启动'));
+    expect(sent.last, {'action': 'login', 'value': true});
+  });
+
   testWidgets('Dev 显示独立构建，不提供普通版升级和 USB 维护', (t) async {
     final bus = t.binding.defaultBinaryMessenger;
     bus.setMockDecodedMessageHandler(bridge, (_) async => null);
@@ -639,6 +838,7 @@ void main() {
     await t.pumpAndSettle();
     expect(sent.map((e) => e['action']), [
       'ready',
+      'browser',
       'maximize',
       'maximize',
       'maximize',

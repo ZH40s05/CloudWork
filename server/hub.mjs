@@ -1,6 +1,7 @@
 import {enrollment} from './enrollment.mjs'
 import {clientUpdates} from './client-update.mjs'
 import {validChange,policyOf,requestPermission,confirmPermission} from './permissions.mjs'
+import {browserTools,isBrowser} from '../packages/protocol/browser.mjs'
 import {sshCall} from './ssh.mjs'
 import {sshTool} from '../packages/protocol/ssh.mjs'
 import metadata from '../package.json' with {type:'json'}
@@ -121,6 +122,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
     if(wasSharing&&!peer.usb?.canExport)usb.disconnected(peer,'send')
     if(wasReceiving&&!peer.usb?.canImport)usb.disconnected(peer,'receive')
     peer.enabled=!peer.paused&&!peer.restrict&&access.master===true
+    if(!peer.enabled)peer.browserReady=false
     peer.monitor?.enable(peer.enabled&&access.ssh===true)
     if(!peer.enabled||!access.ssh)preview.disable(peer.preview)
     else if(peer.preview?.input&&(!access.cua||!access.foreground))preview.prune()
@@ -129,6 +131,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
     if(!peer.enabled||peer.policy?.ssh===false)peer.ssh?.stop('SSH 权限已撤销，执行可能已部分完成')
     // Legacy configured commands follow the master switch. Retain explicit old denials.
     peer.tools=peer.enabled?peer.offered.filter(t=>{
+      if(isBrowser(t.name))return peer.browserReady===true
       if(t.name==='project_task')return !peer.temporary&&!peer.tasksBlocked&&access.tasks!==false
       if(t.name==='ssh_exec')return peer.policy?.ssh!==false
       return access.cua===true
@@ -153,7 +156,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       const capabilities=[...new Set([...(peer?.tools.map(t=>channel(t.name))||[]),...(peer?.usbEnabled&&!peer.usbPaused?['usb']:[])])]
       const summary={id,name,note,online:!!peer,capabilities,...d.dev?{dev:true}:{},...d.temporary?{temporary:true,expiresAt:d.expiresAt}:{}}
       if(!adminView)return [{...summary,...requests.describe(peer)}]
-      return [{...summary,accessRequest:inbox.get(id),allowAccessRequests:peer?.clientPopup?peer.allowAccessRequests:undefined,
+      return [{...summary,available:peer?.browserV?{browser:true}:undefined,accessRequest:inbox.get(id),allowAccessRequests:peer?.clientPopup?peer.allowAccessRequests:undefined,
         access,managed,policyV:peer?.policyV??0,paused:!!peer?.paused,
         ...d.dev?{devVisible:published(d),devBuild:peer?.devBuild}:{},
         updateMode:updates.mode(peer),clientUpdate:updates.describe(id),
@@ -252,6 +255,10 @@ export function hub(dir, tls, now=Date.now, management=null) {
       peer.policyV=msg.policy===undefined?0:msg.policyV===2?2:1
       const legacyGuest=temporary&&peer.policyV!==2
       peer.accessRequests=!!(!temporary&&peer.policyV===2&&msg.publicKey&&req.socket.encrypted)
+      // Never accept a device-provided browser schema, even on a desktop refresh.
+      if(peer.accessRequests&&msg.browserV===1){
+        peer.browserV=1;tools.push(...browserTools)
+      }
       peer.clientNotice=peer.accessRequests&&msg.accessNoticeV===1
       peer.clientPopup=peer.accessRequests&&msg.accessPromptV===1
       peer.allowAccessRequests=!peer.clientPopup||msg.allowAccessRequests===true
@@ -288,6 +295,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       }
       socket.send(JSON.stringify({paired:id,dev:peer.dev||undefined,refreshDesktop:true,issued,policyV:peer.policyV||1,restrict,
         assistEndV:peer.assistEndV,
+        browserV:peer.browserV,
         monitorV:peer.monitor?1:undefined,
         previewV:peer.preview?1:undefined,
         temporary,expiresAt:device.expiresAt,serverName:peer.names?peer.sent:undefined}))
@@ -351,6 +359,12 @@ export function hub(dir, tls, now=Date.now, management=null) {
             return
           }
           if(peer.assistEndV===1&&msg.assistEnd===true)return endAssistance()
+          if(msg.browser!==undefined){
+            if(!peer.browserV||raw.length>128||Object.keys(msg).length!==1||typeof msg.browser?.ready!=='boolean')throw Error()
+            peer.browserReady=msg.browser.ready&&peer.enabled
+            peer.browserActionsV=msg.browser.actionsV===2?2:1
+            applyAccess(peer);return
+          }
           if(msg.policy!==undefined){
             if(!peer.managed||typeof msg.paused!=='boolean')throw Error()
             const policy=policyOf(msg.policy,peer.temporary&&peer.policyV!==2)

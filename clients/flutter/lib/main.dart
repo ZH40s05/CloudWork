@@ -68,7 +68,7 @@ class Panel extends StatefulWidget {
   State<Panel> createState() => _PanelState();
 }
 
-enum _Screen { servers, manual, verify, authorize, session, settings }
+enum _Screen { servers, manual, verify, authorize, session, settings, browser }
 
 class _PanelState extends State<Panel> {
   final address = TextEditingController();
@@ -80,7 +80,12 @@ class _PanelState extends State<Panel> {
   bool maximized = false;
   bool previewReady = false;
   int viewers = 0;
-  bool get tight => previewReady && MediaQuery.sizeOf(context).height < 475;
+  bool get tight {
+    final height = MediaQuery.sizeOf(context).height;
+    return (previewReady && height < 475) ||
+        (showBrowser && showUsb && height < 510);
+  }
+
   String guestMode = 'full';
   bool? shareReady, receiveReady;
   int usbCleanupIssues = 0;
@@ -98,11 +103,19 @@ class _PanelState extends State<Panel> {
   bool get idle => mode == 'offline';
 
   _Screen screen = _Screen.servers, beforeSettings = _Screen.servers;
+  _Screen beforeBrowser = _Screen.settings;
   String mode = 'starting', machine = '', chosen = '', error = '';
   bool get paired => bound && chosen == pairedUrl;
   bool get replacing => bound && !paired && !assisting;
   String version = '', devBuild = '';
   bool dev = false;
+  bool canPreview = true;
+  bool portable = false, usbAvailable = true, login = false, canUpdate = true;
+  bool get showUsb => !dev && usbAvailable;
+  Message browser = {};
+  String preferredBrowser = 'chrome';
+  String? pendingRequest;
+  BuildContext? promptContext;
   bool allowAccessRequests = true,
       silentUpdate = false,
       foreground = false,
@@ -233,6 +246,12 @@ class _PanelState extends State<Panel> {
     setState(() {
       if (screen == _Screen.verify && fromManual) {
         editAddress();
+      } else if (screen == _Screen.browser) {
+        if (beforeBrowser == _Screen.session && idle) {
+          navigate(_Screen.servers, refresh: true);
+        } else {
+          screen = beforeBrowser;
+        }
       } else if (screen == _Screen.settings) {
         screen = idle ? _Screen.servers : beforeSettings;
         checkRows();
@@ -329,10 +348,63 @@ class _PanelState extends State<Panel> {
     navigate(_Screen.authorize);
   }
 
+  Future<void> accessPrompt(Message m) async {
+    final id = m['requestId'] as String;
+    if (pendingRequest != null) return;
+    pendingRequest = id;
+    final answer = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        promptContext = ctx;
+        return AlertDialog(
+          title: Text('申请：${m["label"]}'),
+          scrollable: true,
+          content: Text(
+            '服务器：${m["host"]}\n\n对方填写的用途：${m["reason"]}\n\n允许后将持续生效，直到你手动关闭。超时不授权。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('拒绝'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('允许'),
+            ),
+          ],
+        );
+      },
+    );
+    promptContext = null;
+    if (mounted && id == pendingRequest) {
+      pendingRequest = null;
+      send('accessDecision', {'requestId': id, 'allow': answer == true});
+    }
+  }
+
   Future<dynamic> receive(dynamic data) async {
     if (!mounted) return null;
     final m = Message.from(data);
     if (m['type'] == 'pulse') return null;
+    if (portable && m['type'] == 'accessPrompt') {
+      unawaited(accessPrompt(m));
+      return null;
+    }
+    if (m['type'] == 'dismissAccess' && m['requestId'] == pendingRequest) {
+      pendingRequest = null;
+      final ctx = promptContext;
+      if (ctx != null && ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) {
+        Navigator.pop(ctx, false);
+      }
+      return null;
+    }
+    if (m['type'] == 'notice') {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(m['text'])));
+      return null;
+    }
     setState(() {
       switch (m['type']) {
         case 'window':
@@ -353,6 +425,8 @@ class _PanelState extends State<Panel> {
           final wasIdle = idle;
           mode = m['state'];
           temporary = m['temporary'] == true || approving;
+          // The tray may have connected an extension before this panel was opened.
+          if (!temporary && (first || previous)) browserAction('status');
           pin = approving ? m['pin'] as String? ?? '' : '';
           expiresAt = temporary ? m['expiresAt'] as int? ?? 0 : 0;
           master = m['master'] != false;
@@ -395,8 +469,19 @@ class _PanelState extends State<Panel> {
             checkRows();
           }
           if (m['cleanupNotice'] != true && screen == _Screen.session) reset();
+        case 'browser':
+          if (browser['target'] != m['target'] &&
+              browsers.containsKey(m['target'])) {
+            preferredBrowser = m['target'];
+          }
+          browser = m;
         case 'info':
           machine = m['machine'];
+          portable = m['portable'] == true;
+          canPreview = m['canPreview'] != false;
+          usbAvailable = m['usbAvailable'] != false;
+          login = m['login'] == true;
+          canUpdate = m['canUpdate'] != false;
         case 'pick':
           servers();
         case 'hidden':
@@ -781,6 +866,223 @@ class _PanelState extends State<Panel> {
     action: const SizedBox.shrink(),
   );
 
+  static const browsers = {
+    'chrome': 'Google Chrome',
+    'edge': 'Microsoft Edge',
+    'chromium': 'Chromium',
+    'brave': 'Brave',
+  };
+  void browserAction(String op, [Message args = const {}]) =>
+      send('browser', {'op': op, ...args});
+
+  bool get showBrowser => !guest && browser.isNotEmpty;
+  bool get browserEnabled => browser['enabled'] == true;
+  bool get browserConfigured => browsers.containsKey(browser['target']);
+  bool get browserConnected => (browser['profiles'] as List? ?? const []).any(
+    (p) => p['id'] == browser['selected'],
+  );
+
+  String get browserSummary {
+    if (!browserConfigured) return '配置扩展';
+    final name = switch (browser['target']) {
+      'chrome' => 'Chrome',
+      'edge' => 'Edge',
+      _ => browsers[browser['target']]!,
+    };
+    if ((browser['error'] ?? '').isNotEmpty) return '$name · 查看问题';
+    if (!browserConnected) return '$name · 等待连接';
+    if (browserEnabled && mode == 'paused') return '$name · 已暂停';
+    return '$name · 已连接';
+  }
+
+  void openBrowser() {
+    setState(() {
+      beforeBrowser = screen;
+      if (browserConfigured) preferredBrowser = browser['target'];
+      screen = _Screen.browser;
+    });
+    browserAction('status');
+  }
+
+  void toggleBrowser(bool value) {
+    if (value && !browserConfigured) {
+      openBrowser();
+      return;
+    }
+    browserAction('enable', {'value': value});
+  }
+
+  Widget browserLink({bool settings = false}) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Text(
+          settings && !browserConfigured ? '浏览器扩展' : browserSummary,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, color: link),
+        ),
+      ),
+      Icon(Icons.chevron_right_rounded, size: 16, color: link),
+    ],
+  );
+
+  Widget browserSettings() {
+    final target = browser['target'] ?? '';
+    final configured = browserConfigured;
+    final linked = browser['ready'] == true;
+    final profiles = (browser['profiles'] as List?) ?? [];
+    final selected = browser['selected'] ?? '';
+    final connected = browserConnected;
+    final same = target == preferredBrowser;
+    final String problem = browser['error'] ?? '';
+    Widget location(String title, String value, String op) => ListTile(
+      title: Text(title),
+      subtitle: SelectableText(value, style: const TextStyle(fontSize: 12)),
+      onTap: () => browserAction(op),
+      trailing: IconButton(
+        tooltip: '复制$title',
+        icon: symbol(Icons.copy_outlined),
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: value));
+          if (mounted)
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('已复制$title')));
+        },
+      ),
+    );
+    return panel(pageBar('浏览器扩展'), [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(22, 2, 22, 20),
+          children: [
+            noteLabel('目标浏览器'),
+            card([
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: preferredBrowser,
+                        items: [
+                          for (final b in browsers.entries)
+                            DropdownMenuItem(
+                              value: b.key,
+                              child: Text(b.value),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => preferredBrowser = v);
+                        },
+                      ),
+                    ),
+                    if (!same) ...[
+                      Text(
+                        configured
+                            ? '更换后会停用原浏览器的连接。'
+                            : '在当前用户下准备本机连接和扩展目录，最后一步需在浏览器确认。',
+                        style: TextStyle(color: muted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 10),
+                      FilledButton(
+                        onPressed: () => browserAction('install', {
+                          'target': preferredBrowser,
+                        }),
+                        child: Text(configured ? '切换并准备扩展' : '准备安装'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ]),
+            if (problem.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(problem, style: TextStyle(color: colors.error)),
+              ),
+            if (configured) ...[
+              noteLabel(
+                '${browsers[target]} · ${connected ? '扩展已连接' : '等待扩展连接'}',
+              ),
+              card([
+                SwitchListTile(
+                  title: const Text('允许 Agent 操作浏览器'),
+                  subtitle: Text(
+                    linked
+                        ? (mode == 'online'
+                              ? '已授权本机扩展，仅限共享标签。'
+                              : '已连接本机扩展，等待恢复设备连接。')
+                        : '与桌面权限分开。开启后可新建网页，并操作你共享的标签。',
+                  ),
+                  value: browserEnabled,
+                  onChanged: toggleBrowser,
+                ),
+                if (profiles.isNotEmpty) ...[
+                  rule(),
+                  for (final p in profiles)
+                    ListTile(
+                      title: Text(p['name']),
+                      trailing: Icon(
+                        p['id'] == selected
+                            ? Icons.check_circle
+                            : Icons.circle_outlined,
+                        color: p['id'] == selected ? colors.primary : muted,
+                      ),
+                      onTap: () => browserAction('profile', {'id': p['id']}),
+                    ),
+                ],
+              ]),
+              noteLabel('安装步骤'),
+              card([
+                location('① 打开扩展页', browser['help'], 'open'),
+                rule(),
+                const ListTile(
+                  title: Text('② 开启开发者模式'),
+                  subtitle: Text('选择「加载已解压的扩展程序」，在目录选择框粘贴下方路径。'),
+                ),
+                rule(),
+                location('③ 打开扩展目录', browser['path'], 'reveal'),
+              ]),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 12, 6, 6),
+                child: Text(
+                  '在普通网页点击扩展图标即可共享，再点一次撤回。移出分组也会停止共享。扩展能读取共享网页中的登录内容，请只共享必要的页面。',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+              ),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  if (same)
+                    TextButton(
+                      onPressed: () =>
+                          browserAction('install', {'target': target}),
+                      child: const Text('重新准备并关闭授权'),
+                    ),
+                  TextButton(
+                    onPressed: () => browserAction('remove'),
+                    child: Text(
+                      '移除本机连接',
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                '移除连接会立刻停止共享。卸载扩展请在浏览器内操作。',
+                style: TextStyle(color: muted, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ]);
+  }
+
   Widget settings() => panel(pageBar('设置'), [
     Expanded(
       child: ListView(
@@ -797,16 +1099,48 @@ class _PanelState extends State<Panel> {
           ] else ...[
             noteLabel('应用更新'),
             card([
-              SwitchListTile(
-                title: const Text('自动静默更新'),
-                value: silentUpdate,
-                onChanged: (value) => send('silentUpdate', {'value': value}),
-              ),
-              rule(),
+              if (canUpdate) ...[
+                SwitchListTile(
+                  title: const Text('自动静默更新'),
+                  value: silentUpdate,
+                  onChanged: (value) => send('silentUpdate', {'value': value}),
+                ),
+                rule(),
+              ],
               ListTile(
                 title: const Text('检查更新'),
                 trailing: Text('v$version'),
                 onTap: () => send('update'),
+              ),
+            ]),
+          ],
+          if (portable) ...[
+            noteLabel('系统集成'),
+            card([
+              SwitchListTile(
+                title: const Text('登录时启动'),
+                subtitle: const Text('恢复上次未断开的连接，保留暂停状态。'),
+                value: login,
+                onChanged: (value) => send('login', {'value': value}),
+              ),
+              rule(),
+              ListTile(
+                title: const Text('退出 CloudWork'),
+                onTap: () => send('quit'),
+              ),
+            ]),
+          ],
+          if (!temporary) ...[
+            noteLabel('独立控制'),
+            card([
+              ListTile(
+                title: const Text('操作浏览器'),
+                subtitle: browserLink(settings: true),
+                onTap: openBrowser,
+                trailing: Switch(
+                  value: browserEnabled,
+                  onChanged: toggleBrowser,
+                ),
               ),
             ]),
           ],
@@ -827,7 +1161,7 @@ class _PanelState extends State<Panel> {
           noteLabel('诊断'),
           card([
             ListTile(title: const Text('桌面自检'), onTap: () => send('check')),
-            if (!dev) ...[
+            if (showUsb) ...[
               rule(),
               ListTile(
                 title: const Text('检查 USB 组件'),
@@ -952,7 +1286,8 @@ class _PanelState extends State<Panel> {
     final hint = restricted
         ? '旧授权仍有效，需在本机确认后切换。'
         : switch (desktop) {
-            'terminal' => '可执行终端命令并查看主屏，不启用桌面操作。',
+            'terminal' =>
+              canPreview ? '可执行终端命令并查看主屏，不启用桌面操作。' : '可执行终端命令，不启用桌面操作。',
             'full' => '可操作前台键鼠和后台窗口，含 SSH 终端。',
             _ => '可操作后台窗口，含 SSH 终端。应用仍可能弹窗。',
           };
@@ -1013,16 +1348,34 @@ class _PanelState extends State<Panel> {
               style: TextStyle(color: colors.error, fontSize: 12),
             ),
           ),
-        SizedBox(
-          height: idle
-              ? 6
-              : tight
-              ? 6
-              : previewReady
-              ? 12
-              : 24,
-        ),
-        if (!dev) ...[
+        if (showBrowser) ...[
+          SizedBox(height: idle || tight ? 2 : 10),
+          _Port(
+            title: '操作浏览器',
+            icon: Icons.language_rounded,
+            value: browserEnabled,
+            accent: accent,
+            change: locked && !browserEnabled
+                ? null
+                : () => toggleBrowser(!browserEnabled),
+            detail: InkWell(
+              key: const ValueKey('browserSettingsLink'),
+              onTap: openBrowser,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: browserLink(),
+              ),
+            ),
+          ),
+        ],
+        if (showUsb) ...[
+          SizedBox(
+            height: idle || tight
+                ? 6
+                : showBrowser || previewReady
+                ? 12
+                : 24,
+          ),
           if (!idle || bound || draft || chosen.isEmpty)
             Row(
               children: [
@@ -1091,11 +1444,15 @@ class _PanelState extends State<Panel> {
         : restricted
         ? '旧版本的访问限制已保留。'
         : live
-        ? '断开后将取消登录自启'
+        ? (portable ? '断开后不会自动重连' : '断开后将取消登录自启')
         : draft
-        ? '仅向可信方提供协助码，对方可用你的身份执行 SSH 命令，也可查看主屏。\n$_monitorNotice'
+        ? portable
+              ? '仅将协助码交给可信方。对方能以当前用户身份执行命令${canPreview ? '、查看主屏' : ''}。\n$_monitorNotice'
+              : '仅向可信方提供协助码，对方可用你的身份执行 SSH 命令，也可查看主屏。\n$_monitorNotice'
         : waiting
         ? '正在建立安全连接…'
+        : portable
+        ? '将授权以当前用户身份执行 SSH 命令${canPreview ? '和查看主屏' : ''}。登录启动可在设置中修改。\n$_monitorNotice'
         : '连接将授权当前用户的 SSH 命令执行权和主屏查看，并开启自启。\n$_monitorNotice';
     final notice = error.isNotEmpty
         ? error
@@ -1174,7 +1531,9 @@ class _PanelState extends State<Panel> {
                 Expanded(
                   child: _Press(
                     child: Tooltip(
-                      message: temporary ? '结束后不自动重连' : '断开后将取消登录自启',
+                      message: temporary || portable
+                          ? '断开后不会自动重连'
+                          : '断开后将取消登录自启',
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
                           side: BorderSide(color: colors.outlineVariant),
@@ -1356,7 +1715,7 @@ class _PanelState extends State<Panel> {
                     ? "完整控制"
                     : desktop == "terminal"
                     ? "仅终端"
-                    : "后台控制"}权限，${usb ? "共享本地 USB" : "不共享本地 USB"}，${usbReceive ? "接收远端 USB" : "不接收远端 USB"}。绑定成功后可调整。',
+                    : "后台控制"}权限${showUsb ? '，${usb ? "共享本地 USB" : "不共享本地 USB"}，${usbReceive ? "接收远端 USB" : "不接收远端 USB"}' : ''}。绑定成功后可调整。',
                 icon: Icons.verified_user_outlined,
               )
             else
@@ -2041,6 +2400,7 @@ class _PanelState extends State<Panel> {
                 _Screen.manual => manual(),
                 _Screen.verify => verification(),
                 _Screen.settings => settings(),
+                _Screen.browser => browserSettings(),
                 _Screen.authorize || _Screen.session => connection(),
               },
             ),
@@ -2170,7 +2530,9 @@ class _Port extends StatelessWidget {
     required this.value,
     required this.accent,
     required this.change,
+    this.detail,
   });
+  final Widget? detail;
   final String title;
   final IconData icon;
   final bool value;
@@ -2201,6 +2563,11 @@ class _Port extends StatelessWidget {
                   ),
                 ),
               ),
+              if (detail != null)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 162),
+                  child: detail!,
+                ),
               AnimatedContainer(
                 duration: motion(context, 220),
                 width: 34,

@@ -72,6 +72,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
     socket.send(JSON.stringify({policy,paused,ack,error,allowAccessRequests:control.prompts?.enabled()}))
     // Advertise only after the Hub has applied resume or restored trust.
     control.preview?.refresh()
+    socket.refreshBrowser?.()
     control.monitorActive?.(!paused&&policy.master&&policy.ssh)
   }
    socket.on('message',async (raw,isBinary)=>{
@@ -177,11 +178,12 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       if(socket.readyState!==WebSocket.OPEN) return
       // Decide before painting a foreground warning; check again at dispatch in case
       // the local user tightened permissions while the tray was painting.
-      const preview=begin && driver.preview?driver.preview(params):params
+      const browser=lane==='browser'
+      const preview=!browser&&begin&&driver.preview?driver.preview(params):params
       const started=revision(lane)
       const unchanged=()=>!ctrl.signal.aborted && isActive(lane) && revision(lane)===started
-      const allowedNow=()=>socket.readyState===WebSocket.OPEN && unchanged() &&
-        driver.tools.some(t=>t.name===params.name) && (!driver.preview||!!driver.preview(params))
+      const offered=()=>browser?!!control.browser:driver.tools.some(t=>t.name===params.name) && (!driver.preview||!!driver.preview(params))
+      const allowedNow=()=>socket.readyState===WebSocket.OPEN && unchanged() && offered()
       const end=preview && begin && isActive(lane) ? await begin(preview,allowedNow) : undefined
       try{
         if(socket.readyState!==WebSocket.OPEN)return
@@ -189,9 +191,9 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
         const error=text=>({isError:true,content:[{type:'text',text}]})
         if(!unchanged())result=error('设备已暂停或断开')
         else if(!preview)result=backgroundDenied()
-        else if(!driver.tools.some(t=>t.name===params.name))result=error('本机未开启此能力')
+        else if(!offered())result=error('本机未开启此能力')
         else try{
-          result=await driver.client.callTool(params,undefined,{signal:ctrl.signal})
+          result=browser?await control.browser.callTool(params,{signal:ctrl.signal}):await driver.client.callTool(params,undefined,{signal:ctrl.signal})
           if(!allowedNow())result=error('权限已改变，操作可能已执行，结果已丢弃，请勿重放。')
           else if(params.name==='get_desktop_state' && end?.mapDesktop)result=end.mapDesktop(result)
         }
@@ -437,12 +439,15 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const updates=!dev&&!temporary&&sshExec&&policy&&ui?.updates?ui.updates:null
   const accessNotice=sshExec&&!temporary&&policy&&ui?.accessNotice
   const prompts=sshExec&&!temporary&&policy?ui?.prompts:undefined
+  const browser=sshExec&&!temporary&&policy?ui?.browser:null
+  let negotiatedBrowser=false
   if(prompts)socket.accessDecision=(requestId,allow)=>{
     if(independent&&isActive('ssh')&&validAccessId(requestId))socket.send(JSON.stringify({accessDecision:{requestId,allow}}))
   }
   const hello={...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     accessPromptV:prompts?1:undefined,allowAccessRequests:prompts?.enabled(),
     accessNoticeV:accessNotice?1:undefined,previewV:preview?1:undefined,
+    browserV:browser?1:undefined,
     previewSnapshotV:preview?1:undefined,
     previewInputV:preview?1:undefined,
     previewTouchV:preview?1:undefined,
@@ -491,12 +496,26 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       usb.restoreJournal(join(dir,'usb-recovery-'+scope+'.json'))
     }
     paired=true
+    if(independent&&browser&&msg.browserV===1){
+      negotiatedBrowser=true
+      let reported
+      socket.refreshBrowser=()=>{
+        if(socket.readyState!==WebSocket.OPEN||!ui.current())return
+        const status=browser.status(),ready=isActive('browser')&&status.ready
+        const actionsV=ready?status.actionsV||1:0
+        if(actionsV===reported)return
+        if(!ready)socket.cancelCalls('browser')
+        browser.activate(ready);reported=actionsV
+        socket.send(JSON.stringify({browser:{ready,actionsV}}))
+      }
+    }
     if(ui)ui.paired(address.href,label,expiresAt)
     else console.log('设备已连接，已启用的操作直接执行，Ctrl+C 断开。')
     preview?.paired(independent&&msg.previewV===1)
     if(!dev){advertiseUsb();usb.onReadinessChange(advertiseUsb)}
   },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
     preview,ending:()=>ending,endAssistance,
+    get browser(){return negotiatedBrowser?browser:null},
     get updates(){return independent?updates:null},
     monitorActive,monitorDetail(processes){
       if(!monitor||!canReport())return

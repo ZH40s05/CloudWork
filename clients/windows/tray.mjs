@@ -9,6 +9,7 @@ import metadata from '../../package.json' with {type:'json'}
 import {existsSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, renameSync} from 'node:fs'
 import {deviceAddress,inspectServer} from '../../packages/client-core/server-trust.mjs'
 import {startDevice,deviceEndpoint} from '../../packages/client-core/device.mjs'
+import {createBrowserBridge} from '../../packages/browser-bridge/index.mjs'
 import {accessLabels} from '../../packages/protocol/policy.mjs'
 import {maintainUsb,prepareReceiver} from './usb-maintenance.mjs'
 import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
@@ -18,6 +19,7 @@ import {current as clientVersion,latest,newer,updateMessage,stableRelease,window
 
 // Only send risk and native target IDs over the private tray pipe, never input text.
 export function activityFor({name,arguments:a}){
+  if(name.startsWith('browser_'))return {mode:'background'}
   if(['ssh_exec','project_task','list_apps','list_windows','get_guide'].includes(name))return {mode:'background'}
   if(name==='get_desktop_state')return {mode:'foreground',desktopRead:true}
   if(['bring_to_front','set_window_frame','launch_app'].includes(name))return {mode:'foreground'}
@@ -187,6 +189,10 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   const reader=win32?desktopReader(join(app,'CloudWorkCapture.exe')):null
   const activity=activityTracker(send,{reader})
   let session, closing=false, maintaining=false, installing=false, download, generation=0
+  const browser=createBrowserBridge({root,dev,onChange:m=>{
+    session?.socket?.refreshBrowser?.()
+    if(!closing)send(m)
+  }})
   let nextNotice=0
   let pauses=0,desktopChanges=0
   const usbBusy=new Set()
@@ -505,6 +511,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     bindingWarning=damaged
   }
   function disconnect(){
+    browser.activate(false)
     cancelPush();activity.reset()
     const old=session;session=null;clearTimeout(old?.timer);dismiss(old,old?.prompt?.requestId)
     if(!old?.temporary||!old.socket?.endAssistance?.())old?.socket?.terminate()
@@ -520,6 +527,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     if(!temporary&&manualOnly&&restore)return status()
     if(replaceUrl&&history.length>=64&&!history.some(r=>r.url===replaceUrl||r.url===manual))throw Error(fullList)
     const enrolling=!temporary&&!restore&&(!!replaceUrl||!saved())
+    if(replaceUrl&&browser.status().enabled)await browser.command({op:'enable',value:false})
     const oldPin=replaceUrl?pinFor(replaceUrl):undefined
     const s={state:'connecting',address:manual,paused,temporary}
     if(temporary)s.policy={...defaults,...desktop(mode),usb:usb===true,usbReceive:usbReceive===true}
@@ -529,6 +537,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     let delay=retryMs
     function lost(_paired,code){
       if(session!==s)return
+      browser.activate(false)
       cancelPush();s.preview=null;dismiss(s,s.prompt?.requestId)
       activity.reset()
       const terminal=['PAIR_FAILED','CW_IDENTITY_CHANGED','CW_INCOMPATIBLE','CW_BINDING','EPROTO'].includes(code)||certificateError(code)
@@ -544,6 +553,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     }
     const handlers=current=>({
       current,policy,paused:()=>s.paused,
+      browser:temporary?undefined:browser,
       prompts:!win32||temporary?undefined:{
         enabled:()=>allowAccessRequests,
         dismiss:id=>{if(current())dismiss(s,id)},
@@ -617,6 +627,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       isActive(lane){
         const p=policy()
         if(installing||!current()||s.state!=='online'||!p.master)return false
+        if(lane==='browser')return !temporary&&browser.status().ready
         if(temporary&&lane==='tasks')return false
         if(lane==='usb')return p.usb||p.usbReceive
         return lane===undefined||lane==='tasks'||p[lane]===true
@@ -714,6 +725,9 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     if(closing)return
     if(dev&&['silentUpdate','update','usbComponent'].includes(m.action))throw Error('开发版不安装正式版或维护 USB 组件')
     switch(m.action){
+      case 'browser':
+        if(session?.temporary&&m.op!=='status')throw Error('临时协助不支持浏览器授权')
+        return browser.command(m)
       case 'usbComponent':{
         const report=text=>send({type:'usbComponent',text})
         if(!win32||maintaining||installing)return report('当前不能维护 USB 组件。')
@@ -746,6 +760,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         if(!url || (m.url && m.url!==url))throw Error('配对状态已改变')
         invalidate(url);updateHistory(url,m.action==='switch',undefined,pinFor(url))
         if(session)disconnect()
+        if(browser.status().enabled)await browser.command({op:'enable',value:false})
         rmSync(join(root,'ssh-server.json'),{force:true})
         rmSync(join(root,'device','device.json'),{force:true})
         cacheLabel('','')
@@ -789,7 +804,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         break
       }
       case 'update':return checkUpdates()
-      case 'quit':closing=true;disconnect();break
+      case 'quit':closing=true;disconnect();browser.close();break
     }
   }
   return {command,status,checkUpdates,recoveryState:()=>closing||installing||session?.temporary?null:session?.paused?'paused':session?.state}

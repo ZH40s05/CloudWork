@@ -328,6 +328,7 @@ function permissions(device,box){
   if(legacy)notes.push('旧版客户端仅供查看，请升级后修改。')
   if(blocked)notes.push('已保留旧版限制：'+(!access.master?'远程访问':'SSH')+'已关闭。请在设备上确认授权。')
   if(paused)notes.push('已暂停，需在设备上恢复。')
+  if(device.available?.browser)notes.push(device.capabilities?.includes('browser')?'浏览器已连接，仅限共享标签页。':'浏览器未连接。仅可在设备本机设置中开启。')
   hint.append(icon('lock'),notes.join(' ')||'仅设备本机可暂停或恢复控制。')
   if(notes.length)hint.classList.add('warn')
   async function save(key,value){
@@ -538,7 +539,7 @@ function deviceCard(d){
     fact('连接状态',healthText(d.health)||state)
     const available=node('div','row')
     if(online&&!paused&&access?.master){
-      const labels={cua:'CUA 桌面',ssh:'SSH 终端',usb:'USB/IP',tasks:'项目任务'}
+      const labels={cua:'CUA 桌面',ssh:'SSH 终端',usb:'USB/IP',tasks:'项目任务',browser:'浏览器 · 共享标签'}
       for(const c of capabilities)if(labels[c])available.append(node('span','chip',labels[c]))
       if(!available.childElementCount)available.append('暂无可用通道')
       if(access.usb&&d.usbExportReady===false)available.append(node('span','chip warn','USB 共享组件未就绪'))
@@ -790,6 +791,7 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   if(live&&access?.master){
     const chips=[]
     if(capabilities.includes('ssh'))chips.push('SSH')
+    if(capabilities.includes('browser'))chips.push('浏览器')
     if(capabilities.includes('cua'))chips.push(d.policyV===2?labels[modes.indexOf(modeOf(access))]:'CUA')
     if(capabilities.includes('usb')){
       if(d.usbExportReady)chips.push('USB 共享')
@@ -873,8 +875,8 @@ function renderDetail(slide=false){
   if(d.temporary&&tab==='token'||d.dev&&(tab==='usb'||tab==='token'&&!d.devVisible))tab='overview'
   // The live metric and USB panels own their refresh timers. Don't detach them on every /list.
   const metrics=['overview','performance','network'].includes(tab)
-  const key=JSON.stringify([d.id,tab,d.dev,d.devVisible,d.devBuild,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,metrics&&!!d.monitor?.sample,d.policyV,
-    tab==='access'?[d.access,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version,d.access?.ssh])
+  const key=JSON.stringify([d.id,tab,d.available,d.dev,d.devVisible,d.devBuild,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,metrics&&!!d.monitor?.sample,d.policyV,
+    tab==='access'?[d.access,d.capabilities,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version,d.access?.ssh])
   if(key===detailKey){detail.firstChild?.showUpdate?.(d);return}
   detailKey=key
   if(opened?.trigger.id==='more')closeMenu()

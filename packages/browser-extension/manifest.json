@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "CloudWork 浏览器",
+  "version": "1.1.1",
+  "minimum_chrome_version": "125",
+  "description": "与本机 CloudWork 客户端连接。点击扩展图标共享或撤回当前网页；仅明确共享的分组标签可供 Agent 操作。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvveLjI3PKCqqsUz7bWjOU80K4/FV0VZm234kqmayxOLOMc4EH2UCL96AcGMAlfcBNZPxnC57jwo8TMaCHU9giXx2A1uK54qAtBi1DvOn4kyXjAVG9ACpJ1tmZQYusQY8wEYWkCIxgIeucsBQMoHS2MQtBVe2AqUbkKwZ+ps/gG0ToVzkhmlG9+uxbHdm7fFrnvZvQK5ww1yLUFrW50ZTpdWMmwMh4Vntk5pZGvTYPyrn9jPshgXUQfmQ3vjwAspns50RodThEDdnePxk5T0dBUEoumjxFhHISSIXDTv7LHcxiXQmRwiYxtrKS/ksxy4bT5lGeaPRwcYFPToMNQgyBwIDAQAB",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "debugger",
+    "tabGroups",
+    "tabs",
+    "alarms",
+    "storage"
+  ],
+  "action": {
+    "default_title": "CloudWork · 点击共享或撤回当前标签页"
+  }
+}

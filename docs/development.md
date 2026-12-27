@@ -23,6 +23,24 @@
 )
 ```
 
+## 浏览器扩展与本机消息
+
+设计参考 [BaoCode 的浏览器桥](https://github.com/baocode-dev/baocode/tree/775046fccfc462422d123ba015105b2b112781d1/lib/browser) 的原生消息、共享标签和实例路由思路。这里独立实现协议、扩展、图形入口和宿主；未打包上游代码、图标、标识或密钥。使用方法见[浏览器使用指南](browser.md)。
+
+`packages/protocol/browser.mjs` 定义四个固定工具。已配对客户端和服务端协商 `browserV:1`，客户端在 `browser.ready` 旁报告当前扩展握手的 `actionsV`。缺失按旧版处理；新增动作需要版本 2，Hub 和本机桥都在派发前校验整批，避免旧扩展把未知动作解释成鼠标点击。设备端本机开关、客户端主授权、运行中的选定配置须同时成立；不允许通过 `request_access` 提升。切换时先撤销旧会话，丢弃在途结果。
+
+操作接口参考 [Playwright MCP](https://github.com/microsoft/playwright-mcp) 的快照引用及 [Playwright 的可操作性检查](https://playwright.dev/docs/actionability)，未引入远程浏览器进程或外部脚本执行能力。只轮询动作前置条件、只读等待与后置状态；不重试已经派发的输入。普通站点弹窗即使有来源标签也不自动取得共享权限。
+
+`packages/browser-extension` 使用 MV3、原生消息及绑定标签的调试器；由 `packages/browser-bridge` 为当前用户准备扩展和原生宿主。每通道独立标识。4 字节小端长度帧经用户目录下的随机一次启动令牌认证，仅在本地套接字或命名管道上传送。扩展不接受网页发送的外部消息，也不提供任意脚本接口。
+
+```sh
+node --test browser-*.test.mjs
+xvfb-run -a npm run smoke:browser -- /absolute/path/to/chromium
+# 可选追加参数：解包后含 clients/windows/tray.mjs 的客户端目录、已解压的服务端目录
+```
+
+验收程序使用独立 HOME、浏览器配置、仅回环的 HTTP 测试页与临时 TLS 设备端口。使用支持加载解压扩展的 Chromium 或 Chrome for Testing，而非 headless shell。通过正式 MCP SDK 发起请求，不连接浏览器远程调试端口；检验真实输入、拖动、页面回执、截图、未共享隔离、重连及在途撤权。 还覆盖前台、后台新载、切走后同表单 10 步回读、页面拦截或替换控件、异步启用、子页授权与非共享弹窗。仅在一次性离线回环测试机上使用 `CW_SMOKE_ISOLATED_CI=1`；公开网页测试必须保留浏览器沙箱并使用独立配置。
+
 ## 维护与构建
 
 - `server/`：HTTP 管理页、MCP 会话、设备接入和广播。

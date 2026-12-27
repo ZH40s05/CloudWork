@@ -665,6 +665,7 @@ sealed class Tray : ApplicationContext {
             case "forgot":
                 Unattended(false);if(window!=null)window.Push(line);
                 Tell("已清除本机配对。");break;
+            case "browser":
             case "probeResult":case "serverSaved":case "servers":case "address":case "invalidAddress":case "error":
                 if(window!=null)window.Push(line);
                 if((string)m["type"]=="error"&&(window==null||!window.PanelVisible))Tell((string)m["text"]);break;
@@ -710,6 +711,7 @@ sealed class Tray : ApplicationContext {
                 cancelRequested=true;Send(new {action=(string)m["action"]=="switch"?"switch":"forget",url=m["url"]});break;
             case "disconnect":disconnect.PerformClick();break;
             case "acceptTrust":if(!temporary)Send(new {action="acceptTrust"});break;
+            case "browser":
             case "probe":case "trustServer":case "saveServer":
             case "address":case "connect":case "permissions":case "discover":case "allowAccessRequests":case "silentUpdate":case "update":case "pause":case "resume":Send(m);break;
         }

@@ -23,6 +23,9 @@ out.parent.mkdir(parents=True, exist_ok=True)
 if candidate and (out.exists() or out.with_suffix('.exe.sha256').exists()):
     raise FileExistsError(out)
 modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windows/desktop-check.mjs '
+           'packages/protocol/browser.mjs packages/browser-bridge/index.mjs packages/browser-bridge/install.mjs '
+           'packages/browser-bridge/native.mjs packages/browser-extension/manifest.json '
+           'packages/browser-extension/channel.js packages/browser-extension/page.js packages/browser-extension/worker.js '
            'clients/windows/desktop-capture.mjs clients/windows/usb-maintenance.mjs '
            'packages/client-core/device.mjs packages/client-core/server-trust.mjs packages/client-core/tasks.mjs '
            'packages/client-core/monitor.mjs packages/client-core/monitor.ps1 '
