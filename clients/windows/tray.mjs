@@ -569,7 +569,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       accessNotice:!win32||temporary?undefined:(label,reason)=>{
         if(!allowAccessRequests||!current()||s.state!=='online'||s.paused||installing||changing||now()<nextNotice)return
         nextNotice=now()+60000
-        send({type:'accessNotice',text:'AI 申请：'+label+'。请在托盘或管理页核对，忽略不会更改权限。\nAI 填写的用途：'+reason})
+        send({type:'accessNotice',text:'AI 申请：'+label+'\n用途：'+reason})
       },
       updates:win32&&!dev&&!temporary?{
         start(id,target,report){void push(s,current,id,target,report)},

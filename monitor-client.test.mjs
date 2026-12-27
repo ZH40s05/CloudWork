@@ -2,7 +2,30 @@ import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
 import test from 'node:test'
-import {createMonitor} from './packages/client-core/monitor.mjs'
+import {createMonitor,processRows,macCounters,linuxPower,macPower} from './packages/monitor/monitor.mjs'
+
+test('电池：无电池与外设不显示，区分放电、接电限充、已满与未知',()=>{
+  assert.deepEqual(linuxPower([{TYPE:'Battery',SCOPE:'Device'},{TYPE:'Battery',PRESENT:'0'}]),{})
+  const bat={TYPE:'Battery',CAPACITY:'0',STATUS:'Discharging',POWER_NOW:'12000000'}
+  assert.deepEqual(linuxPower([bat]),{battery:0,batteryState:'discharging',batteryWatts:12})
+  assert.equal(linuxPower([{...bat,STATUS:'Not charging'},{TYPE:'Mains',ONLINE:'1'}]).batteryState,'plugged')
+  assert.equal(linuxPower([{...bat,STATUS:'Not charging'}]).batteryState,'unknown')
+  assert.equal(linuxPower([{...bat,STATUS:'Full'}]).batteryState,'full')
+  assert.deepEqual(macPower('AC Power'),{})
+  for(const [mode,state] of [['discharging','discharging'],['charging','charging'],['charged','full'],['not charging','plugged']]){
+    assert.deepEqual(macPower('AC Power\n -InternalBattery-0 (id=22) 64%; '+mode+';'),{battery:64,batteryState:state})
+  }
+})
+
+test('Unix 进程详情只保留短名称、规范数值并按驻留内存限制条数',()=>{
+  const data=processRows(' 10 123 0.5 /Applications/App Name.app/run helper\nnot a row\n 12 1000 121.2 bash')
+  assert.deepEqual(data,[{pid:12,name:'bash',mem:1024000,cpu:100},{pid:10,name:'run helper',mem:125952,cpu:0.5}])
+  assert.equal(processRows('1 200 10.0 worker\n'.repeat(80)).length,20)
+})
+test('macOS 同网卡按链路行计数，忽略地址行和不识别的布局',()=>{
+  const c=macCounters('Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\nen0 1500 <Link#4> 01:02 1 0 202 4 0 888 0\nen0 1500 10/8 10.0.0.1 1 0 444 4 0 555 0')
+  assert.deepEqual(c.get('en0'),{rx:202,tx:888});assert.equal(macCounters('oops').size,0)
+})
 
 // Deterministic counters and in-memory pipes only: no host queries or subprocesses.
 function harness(t){
@@ -41,13 +64,14 @@ test('监控：单持久进程、UTF-8 分帧、容量及独立网卡和连接�
   const [{exe,args,opts}]=children
   assert.match(exe,/powershell\.exe$/i);assert.match(args.at(-1),/monitor\.ps1$/)
   assert.equal(opts.windowsHide,true);assert.equal(opts.shell,false)
-  const data={info:{os:'Windows 11',cores:1,charging:false,battery:60,disks:[{name:'C:',total:200,free:80},{name:'D:',total:400,free:220}],serial:'private'},
+  const data={info:{os:'Windows 11',cores:1,charging:false,battery:60,batteryState:'discharging',batteryWatts:7.839,disks:[{name:'C:',total:200,free:80},{name:'D:',total:400,free:220}],serial:'private'},
     interfaces:[{name:'适配器',rx:5,tx:20,addresses:['::1'],up:true,speed:1000,type:'Ethernet'}],read:5,write:10}
   await reply(data)
   const first=frames[0]
   assert.equal(first.info.os,'Windows 11');assert.equal(first.info.remoteAddress,'::1')
   assert.equal(first.info.interfaces[0].name,'适配器');assert.equal(first.info.charging,false)
   assert.equal(first.info.serial,undefined);assert.equal(first.sample.memUsed,700)
+  assert.equal(first.info.batteryState,'discharging');assert.equal(first.info.batteryWatts,7.8)
   assert.equal(first.sample.diskTotal,600);assert.equal(first.sample.diskUsed,300)
   assert.equal(first.sample.rx,undefined);assert.equal(first.sample.cpu,undefined)
   await tick(4999);assert.equal(commands.length,1);await tick(1)

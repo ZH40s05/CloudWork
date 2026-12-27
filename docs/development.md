@@ -23,6 +23,12 @@
 )
 ```
 
+## 采样和设备接入
+
+服务端和桌面端共用 `packages/monitor`。管理页访问 `POST /server-monitor` 时才启动服务器采集；多个页面共享一个采集器。设备端使用 `monitorV:1`。电量为百分比，`batteryState` 区分 `charging`、`discharging`、`plugged`、`full`、`unknown`，`batteryWatts` 仅在有读数时返回。
+
+`POST /keys` 的 `create` 操作可带 `password`。自定义密码以带盐的 scrypt 摘要存储；未指定或空字符串沿用随机密码。客户端首次绑定和设备重连协议不变。
+
 ## 浏览器扩展与本机消息
 
 设计参考 [BaoCode 的浏览器桥](https://github.com/baocode-dev/baocode/tree/775046fccfc462422d123ba015105b2b112781d1/lib/browser) 的原生消息、共享标签和实例路由思路。这里独立实现协议、扩展、图形入口和宿主；未打包上游代码、图标、标识或密钥。使用方法见[浏览器使用指南](browser.md)。

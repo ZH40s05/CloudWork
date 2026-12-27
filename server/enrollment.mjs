@@ -1,10 +1,15 @@
-import {createHash,randomBytes,randomUUID} from 'node:crypto'
+import {createHash,randomBytes,randomUUID,scrypt,timingSafeEqual} from 'node:crypto'
+import {promisify} from 'node:util'
 import {readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 
 const minute=60_000,day=1440*minute,pinLifetime=3*minute
 const keyLimit=256,pendingLimit=64
 const digest=value=>createHash('sha256').update(value).digest('hex')
+const derive=promisify(scrypt)
+const generated=value=>typeof value==='string'&&/^cw_join_[a-zA-Z0-9_-]{43}$/.test(value)
+const validPassword=value=>typeof value==='string'&&value.length>=6&&value.length<=128&&value===value.trim()&&
+  value.isWellFormed()&&!/[\x00-\x1f\x7f]/.test(value)
 const integer=(n,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=0&&n<=max
 const validPin=pin=>typeof pin==='string'&&/^\d{6}$/.test(pin)
 function label(value){
@@ -18,11 +23,16 @@ function load(file){
     const records=JSON.parse(readFileSync(file,'utf8'))
     if(!Array.isArray(records)||records.length>keyLimit)throw Error()
     const ids=new Set(),hashes=new Set()
+    let salt
     for(const r of records){
       if(typeof r.id!=='string'||!r.id||ids.has(r.id)||typeof r.digest!=='string'||
          !/^[0-9a-f]{64}$/.test(r.digest)||hashes.has(r.digest)||label(r.name)!==r.name||
          !integer(r.createdAt)||!integer(r.expiresAt)||!integer(r.uses)||!integer(r.maxUses)||
          typeof r.enabled!=='boolean')throw Error()
+      if(r.salt!==undefined){
+        if(typeof r.salt!=='string'||!/^[0-9a-f]{32}$/.test(r.salt)||salt&&r.salt!==salt)throw Error()
+        salt=r.salt
+      }
       ids.add(r.id);hashes.add(r.digest)
     }
     return records
@@ -49,7 +59,17 @@ export function enrollment(dir,now=Date.now){
     }
   }
   function ensureOpen(){if(closed)throw Error('接入服务已关闭')}
-  function keys(data,devices=[]){
+  // Clients submit only a password, not a key name. One random salt per registry lets
+  // us look up a custom password with a single bounded scrypt operation, not one per key.
+  const salt=records.find(r=>r.salt)?.salt??randomBytes(16).toString('hex')
+  let deriving=0
+  async function customDigest(value){
+    if(deriving>=2)throw Error('请求过多，请稍后再试')
+    deriving++
+    try{return (await derive(value,salt,32,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex')}
+    finally{deriving--}
+  }
+  function keys(data,devices=[],valid=()=>true){
     ensureOpen()
     if(!data||typeof data!=='object'||Array.isArray(data))throw Error('接入密码请求无效')
     const counts=new Map()
@@ -61,11 +81,25 @@ export function enrollment(dir,now=Date.now){
     if(action==='create'){
       if(records.length>=keyLimit)throw Error('接入密码数量已达上限，请先撤销不再使用的密码')
       if(!integer(days,3650)||!integer(maxUses,1_000_000))throw Error('有效天数或使用次数无效')
-      const password='cw_join_'+randomBytes(32).toString('base64url'),createdAt=now()
-      const entry={id:randomUUID(),name:label(data.name),digest:digest(password),createdAt,
-        expiresAt:days?createdAt+days*day:0,maxUses,uses:0,enabled:true}
-      save([...records,entry])
-      return {password,key:view(entry)}
+      const name=label(data.name),custom=data.password!==undefined&&data.password!==''
+      function issue(password,hash){
+        ensureOpen()
+        if(!valid())throw Error('登录已失效')
+        if(records.length>=keyLimit)throw Error('接入密码数量已达上限，请先撤销不再使用的密码')
+        if(records.some(r=>r.digest===hash))throw Error('接入密码已存在，请换一个')
+        const createdAt=now()
+        const entry={id:randomUUID(),name,digest:hash,...custom?{salt}:{},createdAt,
+          expiresAt:days?createdAt+days*day:0,maxUses,uses:0,enabled:true}
+        save([...records,entry])
+        return {password,key:view(entry)}
+      }
+      if(custom){
+        if(!validPassword(data.password))throw Error('密码需为 6–128 个字符，首尾不能有空白')
+        if(generated(data.password))throw Error('请勿使用系统生成的密码格式')
+        return customDigest(data.password).then(hash=>issue(data.password,hash))
+      }
+      const password='cw_join_'+randomBytes(32).toString('base64url')
+      return issue(password,digest(password))
     }
     const entry=records.find(r=>r.id===id)
     if(!entry)throw Error('接入密码不存在或已撤销')
@@ -97,18 +131,25 @@ export function enrollment(dir,now=Date.now){
     if(++row.count>max)throw Error('尝试次数过多，请稍后再试')
     return row
   }
-  function consume(password,ip){
+  function consume(password,ip,valid=()=>true){
     ensureOpen()
     limit('join:'+ip,120)
     const failures=limit('bad:'+ip,8)
-    const hash=typeof password==='string'&&/^cw_join_[a-zA-Z0-9_-]{43}$/.test(password)&&digest(password)
-    const entry=records.find(r=>r.digest===hash)
-    if(!entry?.enabled||(entry.expiresAt&&entry.expiresAt<=now())||(entry.maxUses&&entry.uses>=entry.maxUses))
-      throw Error('接入密码无效、已停用、已过期或已达使用上限')
-    failures.count--
-    // Commit the use before granting enrollment. A failed disk write cannot grant a device.
-    save(records.map(r=>r===entry?{...r,uses:r.uses+1}:r))
-    return {id:entry.id,name:entry.name}
+    if(generated(password))return commit(digest(password),false)
+    if(validPassword(password)&&records.some(r=>r.salt))return customDigest(password).then(hash=>commit(hash,true))
+    throw Error('接入密码无效、已停用、已过期或已达使用上限')
+    function commit(hash,custom){
+      ensureOpen()
+      if(!valid())throw Error('连接已改变，请重新配对')
+      const candidate=Buffer.from(hash,'hex')
+      const entry=records.find(r=>!!r.salt===custom&&timingSafeEqual(Buffer.from(r.digest,'hex'),candidate))
+      if(!entry?.enabled||(entry.expiresAt&&entry.expiresAt<=now())||(entry.maxUses&&entry.uses>=entry.maxUses))
+        throw Error('接入密码无效、已停用、已过期或已达使用上限')
+      failures.count--
+      // Commit the use before granting enrollment. A failed disk write cannot grant a device.
+      save(records.map(r=>r===entry?{...r,uses:r.uses+1}:r))
+      return {id:entry.id,name:entry.name}
+    }
   }
   function wait(pin,ip,approve,expire){
     ensureOpen()

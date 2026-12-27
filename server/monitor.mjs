@@ -1,5 +1,6 @@
 import {randomBytes} from 'node:crypto'
 import {isIP} from 'node:net'
+import {createMonitor} from '../packages/monitor/monitor.mjs'
 
 // Only this allow-list can reach an administrator. The remote clock and any
 // extra fields (serials, command lines, credentials, etc.) never enter history.
@@ -23,13 +24,17 @@ function shape(schema){
   }
 }
 const array=(max,item)=>x=>Array.isArray(x)?x.slice(0,max).map(item).filter(v=>v!==undefined):undefined
+const powerFields={battery:percent,charging:flag,
+  batteryState:x=>['charging','discharging','full','plugged','unknown'].includes(x)?x:undefined,
+  batteryWatts:x=>number(x)!==undefined&&x<=5000?x:undefined}
+export const readPower=shape(powerFields)
 const readInfo=shape({
   os:text,arch:text,cpu:text,cores:integer,threads:integer,
   gpus:array(8,shape({name:text,vram:number})),
   disks:array(32,shape({name:text,total:number,free:number})),
   interfaces:array(24,shape({name:text,addresses:array(12,address),speed:number,up:flag,type:text})),
   displays:array(12,shape({width:integer,height:integer,scale:number})),
-  battery:percent,charging:flag,localAddress:address,remoteAddress:address
+  ...powerFields,localAddress:address,remoteAddress:address
 })
 const readSample=shape({
   cpu:percent,memUsed:number,memTotal:number,diskUsed:number,diskTotal:number,
@@ -43,8 +48,8 @@ export function emptyDetail(){
   return {info:null,sample:null,history:[],processes:[],rttMs:null,ageMs:null}
 }
 
-// One cache per live, negotiated socket, never keyed by a reusable device ID.
-export function monitorSession(socket,now=Date.now){
+// A device cache belongs to its negotiated socket. The server cache has a local reader instead.
+export function monitorSession(socket,now=Date.now,localDetail){
   let enabled=false,info=null,history=[],processes=[]
   let sampleAt=-Infinity,detailAt=-Infinity,requestedAt=-Infinity,processAt=-Infinity
   let windowAt=-Infinity,frames=0,ping,rttMs=null,pongAt=-Infinity
@@ -58,7 +63,7 @@ export function monitorSession(socket,now=Date.now){
     if(time-pongAt>12000)rttMs=null
   }
   // Tagged pings coexist with the existing untagged liveness heartbeat.
-  socket.on('pong',data=>{
+  socket?.on('pong',data=>{
     if(!enabled||!ping||!ping.tag.equals(data))return
     const time=now(),elapsed=time-ping.at;ping=null
     if(elapsed>=0&&elapsed<=12000){rttMs=elapsed;pongAt=time}
@@ -95,19 +100,38 @@ export function monitorSession(socket,now=Date.now){
       // Per-adapter rates are displayed live; charts need aggregate rates only.
       if(history.length)delete history.at(-1).interfaces
       history.push(sample)
-      if((!ping||time-ping.at>=12000)&&socket.bufferedAmount<65536){
+      if(socket&&(!ping||time-ping.at>=12000)&&socket.bufferedAmount<65536){
         ping={tag:randomBytes(8),at:time};socket.ping(ping.tag)
       }
     },
     detail(wantProcesses=false){
-      if(!enabled||socket.readyState!==1)return emptyDetail()
+      if(!enabled||socket&&socket.readyState!==1)return emptyDetail()
       const time=now()
       const request=wantProcesses&&time-requestedAt>=5000
-      if((request||time-detailAt>=1500)&&socket.bufferedAmount<65536){
+      if((request||time-detailAt>=1500)&&(!socket||socket.bufferedAmount<65536)){
         detailAt=time;if(request)requestedAt=time
-        socket.send(JSON.stringify({monitorDetail:{processes:request}}))
+        if(socket)socket.send(JSON.stringify({monitorDetail:{processes:request}}))
+        else localDetail(request)
       }
       return {...summary(),history,processes:wantProcesses?processes:[]}
     }
   }
+}
+
+// One reader for all admin tabs. No synthetic device, socket, ping or MCP entry.
+export function serverMonitor(now=Date.now,create=createMonitor){
+  let timer,reader
+  const cache=monitorSession(null,now,processes=>reader.detail(processes))
+  function stop(){
+    clearTimeout(timer);reader?.stop();reader=null;cache.enable(false)
+  }
+  return {stop,detail(processes){
+    if(!reader){
+      reader=create({report:cache.receive})
+      cache.enable(true)
+      try{reader.start()}catch(error){stop();throw error}
+    }
+    clearTimeout(timer);timer=setTimeout(stop,60000).unref()
+    return cache.detail(processes)
+  }}
 }

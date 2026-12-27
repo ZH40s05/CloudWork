@@ -116,7 +116,7 @@ test('设备 HTTPS 探针只给非敏感名称；管理端经认证后显示设�
   assert.equal(readFileSync(join(dir,'device-tls.spki'),'utf8'),digest)
   assert.deepEqual((await probe()).body,{cloudwork:1,name:'书房'})
   const page=await (await fetch(base+'/')).text()
-  assert.match(page,/服务器核对码/);assert.match(page,/逐组核对/);assert.ok(!page.includes(expected))
+  assert.match(page,/服务器核对码/);assert.match(page,/复制核对码/);assert.ok(!page.includes(expected))
   const clock=t.mock.method(Date,'now',()=>Date.parse(new X509Certificate(result.cert).validTo)-86400000)
   renew(app.edge);clock.mock.restore()
   const refreshed=await probe()

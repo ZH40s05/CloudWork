@@ -26,7 +26,7 @@ import {automaticTLS,identityCode} from './identity.mjs'
 import {usbManager} from '../packages/protocol/usb-endpoint.mjs'
 import {createUsbRouter} from './usb.mjs'
 import {validateUsb} from '../packages/protocol/usb.mjs'
-import {emptyDetail,monitorSession} from './monitor.mjs'
+import {emptyDetail,monitorSession,serverMonitor} from './monitor.mjs'
 import {previewRouter,ticketPath} from './preview.mjs'
 
 // Unknown descriptor fields are dropped. The Windows variant and component flags pass only with exact types.
@@ -496,7 +496,12 @@ export function hub(dir, tls, now=Date.now, management=null) {
           if(known?.managed&&!msg.policy)return refuse('请使用支持权限管理的客户端')
           if(!direct||known&&live.has(known.id))return refuse('身份失效或设备已连接，请检查配对')
           let key
-          try{key=registry.consume(msg.password,ip)}catch(e){return refuse(e.message)}
+          waiting={cancel(){}}
+          try{
+            key=await registry.consume(msg.password,ip,()=>socket.readyState===1&&
+              devices.find(d=>d.publicKey===publicKey)===known&&(!known||!live.has(known.id)))
+          }catch(e){return refuse(e.message)}
+          finally{waiting=null;delete msg.password}
           device={...(known??{id:secret(),name:host,manualName:false,note:'',publicKey,managed:!!msg.policy,...dev?{dev:true}:{}}),
             digest,enrollmentId:key.id,enrollmentName:key.name}
           save(known?devices.map(d=>d===known?device:d):[...devices,device])
@@ -588,13 +593,16 @@ export function hub(dir, tls, now=Date.now, management=null) {
     await cleanup
     return localUsbView()
   }
+  const hostMonitor=serverMonitor(now)
+  web.once('close',hostMonitor.stop)
   async function manage(req,res,data,valid=()=>true,sessionId){
       if(req.url==='/access-requests')return requests.manage(data,valid,(value,status)=>json(res,value,status))
       if(req.url==='/client-update')return updates.manage(data,valid,(value,status)=>json(res,value,status),sessionId)
       if(req.url===ticketPath)return preview.mint(req,res,data,valid,true)
+      if(!data||typeof data!=='object'||Array.isArray(data))return json(res,{error:'请求参数无效'},400)
       const {id,name,note,key,value}=data
       if(req.url==='/keys'||req.url==='/assist'){
-        try{return json(res,req.url==='/keys'?registry.keys(data,devices):registry.approve(data.pin))}
+        try{return json(res,req.url==='/keys'?await registry.keys(data,devices,valid):registry.approve(data.pin))}
         catch(e){return json(res,{error:e.message},400)}
       }
       if(['/usb-devices','/usb-move','/usb-release'].includes(req.url)){
@@ -605,6 +613,11 @@ export function hub(dir, tls, now=Date.now, management=null) {
           if(method==='usb_devices')return json(res,{devices:await usb.inventory()})
           return json(res,method==='usb_move'?await usb.move(data):await usb.release(data.leaseId))
         }catch(e){return json(res,{error:e.message},409)}
+      }
+      if(req.url==='/server-monitor'){
+        if(Object.keys(data).some(k=>k!=='processes')||
+           (data.processes!==undefined&&typeof data.processes!=='boolean'))return json(res,{error:'监控参数无效'},400)
+        return json(res,hostMonitor.detail(data.processes))
       }
       if(req.url==='/monitor'){
         if(typeof id!=='string'||!id||id.length>100||Object.keys(data).some(k=>k!=='id'&&k!=='processes')||

@@ -411,7 +411,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     if(!monitorV||enabled===sampling)return
     sampling=enabled
     if(!enabled){monitor?.stop();return}
-    import('./monitor.mjs').then(({createMonitor})=>{
+    import('../monitor/monitor.mjs').then(({createMonitor})=>{
       if(!canReport())return
       monitor??=createMonitor({socket,report})
       monitor.start()

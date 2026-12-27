@@ -109,7 +109,6 @@ class _PanelState extends State<Panel> {
   bool get replacing => bound && !paired && !assisting;
   String version = '', devBuild = '';
   bool dev = false;
-  bool canPreview = true;
   bool portable = false, usbAvailable = true, login = false, canUpdate = true;
   bool get showUsb => !dev && usbAvailable;
   Message browser = {};
@@ -331,9 +330,7 @@ class _PanelState extends State<Panel> {
     }
     if (saved || (trusted && idle)) {
       navigate(_Screen.servers);
-      confirmation = state == 'offline'
-          ? '已保存地址。服务器可用后再核对身份。'
-          : '已保存服务器。选择它即可授权连接。';
+      confirmation = state == 'offline' ? '地址已保存' : '服务器已保存';
     } else if (state == 'ready' && known(url)) {
       if (currentSession && url == pairedUrl) {
         navigate(_Screen.session);
@@ -360,9 +357,7 @@ class _PanelState extends State<Panel> {
         return AlertDialog(
           title: Text('申请：${m["label"]}'),
           scrollable: true,
-          content: Text(
-            '服务器：${m["host"]}\n\n对方填写的用途：${m["reason"]}\n\n允许后将持续生效，直到你手动关闭。超时不授权。',
-          ),
+          content: Text('${m["host"]}\n\n用途：${m["reason"]}'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -478,7 +473,6 @@ class _PanelState extends State<Panel> {
         case 'info':
           machine = m['machine'];
           portable = m['portable'] == true;
-          canPreview = m['canPreview'] != false;
           usbAvailable = m['usbAvailable'] != false;
           login = m['login'] == true;
           canUpdate = m['canUpdate'] != false;
@@ -528,9 +522,7 @@ class _PanelState extends State<Panel> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(paired ? '移除服务器？' : '删除服务器？'),
-        content: Text(
-          paired ? '$url\n将断开连接并移除本机配对，服务器上的设备记录保留。' : '$url\n将删除本机保存的地址和信任记录。',
-        ),
+        content: Text(paired ? '$url\n断开并移除配对？' : '$url\n删除这台服务器？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -580,7 +572,7 @@ class _PanelState extends State<Panel> {
         builder: (ctx) => AlertDialog(
           title: const Text('切换长期绑定？'),
           scrollable: true,
-          content: Text('当前：$old\n目标：$next\n\n新服务器将沿用当前权限。绑定成功后才替换原配对。'),
+          content: Text('当前：$old\n切换到：$next'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -705,7 +697,7 @@ class _PanelState extends State<Panel> {
           uri?.authority ?? url,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: muted, fontSize: 12),
+          style: TextStyle(color: muted, fontSize: 14),
         ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
@@ -714,7 +706,7 @@ class _PanelState extends State<Panel> {
             const SizedBox(width: 5),
             Text(
               session ? label : stateLabel(state),
-              style: TextStyle(fontSize: 12, color: tone),
+              style: TextStyle(fontSize: 14, color: tone),
             ),
             if (known(url))
               IconButton(
@@ -741,7 +733,7 @@ class _PanelState extends State<Panel> {
       error.isEmpty ? text : error,
       style: TextStyle(
         color: error.isEmpty ? muted : colors.error,
-        fontSize: 12.5,
+        fontSize: 14,
       ),
       textAlign: TextAlign.center,
     ),
@@ -920,7 +912,7 @@ class _PanelState extends State<Panel> {
           settings && !browserConfigured ? '浏览器扩展' : browserSummary,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: link),
+          style: TextStyle(fontSize: 14, color: link),
         ),
       ),
       Icon(Icons.chevron_right_rounded, size: 16, color: link),
@@ -938,7 +930,7 @@ class _PanelState extends State<Panel> {
     final String problem = browser['error'] ?? '';
     Widget location(String title, String value, String op) => ListTile(
       title: Text(title),
-      subtitle: SelectableText(value, style: const TextStyle(fontSize: 12)),
+      subtitle: SelectableText(value, style: const TextStyle(fontSize: 14)),
       onTap: () => browserAction(op),
       trailing: IconButton(
         tooltip: '复制$title',
@@ -981,12 +973,8 @@ class _PanelState extends State<Panel> {
                       ),
                     ),
                     if (!same) ...[
-                      Text(
-                        configured
-                            ? '更换后会停用原浏览器的连接。'
-                            : '在当前用户下准备本机连接和扩展目录，最后一步需在浏览器确认。',
-                        style: TextStyle(color: muted, fontSize: 12),
-                      ),
+                      if (configured)
+                        Text('切换后将断开原浏览器', style: TextStyle(color: muted)),
                       const SizedBox(height: 10),
                       FilledButton(
                         onPressed: () => browserAction('install', {
@@ -1011,13 +999,9 @@ class _PanelState extends State<Panel> {
               card([
                 SwitchListTile(
                   title: const Text('允许 Agent 操作浏览器'),
-                  subtitle: Text(
-                    linked
-                        ? (mode == 'online'
-                              ? '已授权本机扩展，仅限共享标签。'
-                              : '已连接本机扩展，等待恢复设备连接。')
-                        : '与桌面权限分开。开启后可新建网页，并操作你共享的标签。',
-                  ),
+                  subtitle: linked && mode != 'online'
+                      ? const Text('等待设备连接')
+                      : null,
                   value: browserEnabled,
                   onChanged: toggleBrowser,
                 ),
@@ -1042,7 +1026,7 @@ class _PanelState extends State<Panel> {
                 rule(),
                 const ListTile(
                   title: Text('② 开启开发者模式'),
-                  subtitle: Text('选择「加载已解压的扩展程序」，在目录选择框粘贴下方路径。'),
+                  subtitle: const Text('选择「加载已解压的扩展程序」，粘贴下方路径。'),
                 ),
                 rule(),
                 location('③ 打开扩展目录', browser['path'], 'reveal'),
@@ -1050,8 +1034,8 @@ class _PanelState extends State<Panel> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 12, 6, 6),
                 child: Text(
-                  '在普通网页点击扩展图标即可共享，再点一次撤回。移出分组也会停止共享。扩展能读取共享网页中的登录内容，请只共享必要的页面。',
-                  style: TextStyle(color: muted, fontSize: 12),
+                  '点击扩展图标共享当前网页，再点一次撤回。',
+                  style: TextStyle(color: muted, fontSize: 14),
                 ),
               ),
               Wrap(
@@ -1072,10 +1056,6 @@ class _PanelState extends State<Panel> {
                   ),
                 ],
               ),
-              Text(
-                '移除连接会立刻停止共享。卸载扩展请在浏览器内操作。',
-                style: TextStyle(color: muted, fontSize: 12),
-              ),
             ],
           ],
         ),
@@ -1090,12 +1070,7 @@ class _PanelState extends State<Panel> {
         children: [
           if (dev) ...[
             noteLabel('开发通道'),
-            card([
-              ListTile(
-                title: Text('v$version · $devBuild'),
-                subtitle: const Text('独立配对，不覆盖普通版。管理员可选择是否向 MCP 开放。'),
-              ),
-            ]),
+            card([ListTile(title: Text('v$version · $devBuild'))]),
           ] else ...[
             noteLabel('应用更新'),
             card([
@@ -1119,7 +1094,6 @@ class _PanelState extends State<Panel> {
             card([
               SwitchListTile(
                 title: const Text('登录时启动'),
-                subtitle: const Text('恢复上次未断开的连接，保留暂停状态。'),
                 value: login,
                 onChanged: (value) => send('login', {'value': value}),
               ),
@@ -1144,15 +1118,9 @@ class _PanelState extends State<Panel> {
               ),
             ]),
           ],
-          noteLabel('权限申请'),
           card([
             SwitchListTile(
               title: const Text('允许 AI 申请更多权限'),
-              subtitle: Text(
-                allowAccessRequests
-                    ? '询问不等于授权。超时自动拒绝，已同意的权限需手动关闭。'
-                    : '不接收弹窗或管理页申请，不影响当前权限。',
-              ),
               value: allowAccessRequests,
               onChanged: (value) =>
                   send('allowAccessRequests', {'value': value}),
@@ -1180,7 +1148,7 @@ class _PanelState extends State<Panel> {
     child: TextField(
       controller: password,
       autofocus: true,
-      style: const TextStyle(fontSize: 13),
+      style: const TextStyle(fontSize: 14),
       enabled: !busy,
       obscureText: true,
       enableSuggestions: false,
@@ -1198,7 +1166,7 @@ class _PanelState extends State<Panel> {
           vertical: 10,
         ),
         prefixIconConstraints: const BoxConstraints(minWidth: 38),
-        hintText: '输入管理员提供的设备接入密码',
+        hintText: '设备接入密码',
         prefixIcon: const Icon(Icons.lock_outline_rounded, size: 19),
         filled: true,
         fillColor: colors.surfaceContainer,
@@ -1254,10 +1222,7 @@ class _PanelState extends State<Panel> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('允许终端访问？'),
-        content: const Text(
-          '旧设置禁止远程访问或 SSH。确认后，受信任的服务器将能以当前用户身份执行命令，并调整桌面与 USB 授权。$_monitorNotice',
-        ),
+        title: const Text('启用远程访问和 SSH？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c),
@@ -1265,7 +1230,7 @@ class _PanelState extends State<Panel> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text('我信任此服务器'),
+            child: const Text('启用'),
           ),
         ],
       ),
@@ -1283,18 +1248,10 @@ class _PanelState extends State<Panel> {
     final missing =
         live &&
         ((share && shareReady == false) || (receive && receiveReady == false));
-    final hint = restricted
-        ? '旧授权仍有效，需在本机确认后切换。'
-        : switch (desktop) {
-            'terminal' =>
-              canPreview ? '可执行终端命令并查看主屏，不启用桌面操作。' : '可执行终端命令，不启用桌面操作。',
-            'full' => '可操作前台键鼠和后台窗口，含 SSH 终端。',
-            _ => '可操作后台窗口，含 SSH 终端。应用仍可能弹窗。',
-          };
     const section = TextStyle(
       fontWeight: FontWeight.w600,
-      fontSize: 13,
-      height: 20 / 13,
+      fontSize: 14,
+      height: 20 / 14,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1317,26 +1274,14 @@ class _PanelState extends State<Panel> {
               : (i) =>
                     change('mode', const ['terminal', 'background', 'full'][i]),
         ),
-        SizedBox(height: idle ? 3 : 5),
-        AnimatedSwitcher(
-          duration: motion(context, 140),
-          layoutBuilder: (current, old) => Stack(
-            alignment: Alignment.centerLeft,
-            children: [...old, ?current],
-          ),
-          child: Text(
-            hint,
-            key: ValueKey(hint),
-            style: TextStyle(color: muted, fontSize: 12, height: 1.5),
-          ),
-        ),
+        if (!idle && !tight) const SizedBox(height: 12),
         if (previewReady) ...[
           SizedBox(height: tight ? 0 : 6),
           Text(
-            viewers > 0 ? '屏幕共享中 · $viewers 人观看' : '主屏幕可按需观看',
+            viewers > 0 ? '屏幕共享中 · $viewers 人观看' : '屏幕预览就绪',
             style: TextStyle(
               color: viewers > 0 ? colors.error : muted,
-              fontSize: 12,
+              fontSize: 14,
             ),
           ),
         ],
@@ -1344,8 +1289,8 @@ class _PanelState extends State<Panel> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              '有 $usbCleanupIssues 项 USB 清理未确认，请检查本机设备状态。',
-              style: TextStyle(color: colors.error, fontSize: 12),
+              'USB 清理未确认 · $usbCleanupIssues 项',
+              style: TextStyle(color: colors.error, fontSize: 14),
             ),
           ),
         if (showBrowser) ...[
@@ -1388,8 +1333,8 @@ class _PanelState extends State<Panel> {
                       child: InkWell(
                         onTap: () => send('checkUsb'),
                         child: Text(
-                          '${share && shareReady == false ? "共享" : ""}${receive && receiveReady == false ? "接收" : ""}组件未就绪 · 检查 USB 组件 ›',
-                          style: TextStyle(color: link, fontSize: 12),
+                          '检查 USB 组件 ›',
+                          style: TextStyle(color: link, fontSize: 14),
                         ),
                       ),
                     ),
@@ -1417,8 +1362,6 @@ class _PanelState extends State<Panel> {
     );
   }
 
-  static const _monitorNotice = '共享资源和网络状态，管理员可按需查看进程。';
-
   Widget actions() {
     final stop = waiting || approving;
     final confirm = restricted && !stop;
@@ -1437,28 +1380,7 @@ class _PanelState extends State<Panel> {
         : paired
         ? '连接'
         : '连接并绑定';
-    final hint = approving
-        ? '仅将协助码告诉信任的管理员。'
-        : temporary
-        ? '仅本次授权 · 结束后不自动重连'
-        : restricted
-        ? '旧版本的访问限制已保留。'
-        : live
-        ? (portable ? '断开后不会自动重连' : '断开后将取消登录自启')
-        : draft
-        ? portable
-              ? '仅将协助码交给可信方。对方能以当前用户身份执行命令${canPreview ? '、查看主屏' : ''}。\n$_monitorNotice'
-              : '仅向可信方提供协助码，对方可用你的身份执行 SSH 命令，也可查看主屏。\n$_monitorNotice'
-        : waiting
-        ? '正在建立安全连接…'
-        : portable
-        ? '将授权以当前用户身份执行 SSH 命令${canPreview ? '和查看主屏' : ''}。登录启动可在设置中修改。\n$_monitorNotice'
-        : '连接将授权当前用户的 SSH 命令执行权和主屏查看，并开启自启。\n$_monitorNotice';
-    final notice = error.isNotEmpty
-        ? error
-        : !live
-        ? hint
-        : null;
+    final notice = error.isNotEmpty ? error : null;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         22,
@@ -1480,10 +1402,7 @@ class _PanelState extends State<Panel> {
                   textAlign: TextAlign.center,
                   maxLines: 4,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: error.isNotEmpty ? colors.error : muted,
-                  ),
+                  style: TextStyle(fontSize: 14, color: colors.error),
                 ),
               ),
             ),
@@ -1497,7 +1416,7 @@ class _PanelState extends State<Panel> {
                       backgroundColor: live ? colors.surfaceContainer : accent,
                       foregroundColor: live ? colors.onSurface : Colors.white,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      textStyle: const TextStyle(fontSize: 13),
+                      textStyle: const TextStyle(fontSize: 14),
                     ),
                     onPressed: stop
                         ? () => send('disconnect')
@@ -1543,7 +1462,7 @@ class _PanelState extends State<Panel> {
                           foregroundColor: colors.onSurface,
                           minimumSize: const Size(0, 36),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          textStyle: const TextStyle(fontSize: 13),
+                          textStyle: const TextStyle(fontSize: 14),
                         ),
                         onPressed: () => send('disconnect'),
                         child: Text(temporary ? '结束协助' : '断开连接'),
@@ -1607,7 +1526,7 @@ class _PanelState extends State<Panel> {
                       address,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: muted, fontSize: 12, height: 1.4),
+                      style: TextStyle(color: muted, fontSize: 14, height: 1.4),
                     ),
                   ],
                 ),
@@ -1625,7 +1544,7 @@ class _PanelState extends State<Panel> {
                   idle ? '可用' : label,
                   key: ValueKey(idle ? 'verified' : label),
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 14,
                     color: idle || live && !paused ? link : muted,
                   ),
                 ),
@@ -1696,7 +1615,7 @@ class _PanelState extends State<Panel> {
             Padding(
               padding: const EdgeInsets.all(18),
               child: Text(
-                "请等待管理员输入协助码。批准后即可使用 SSH 终端和所选控制权限。",
+                "等待对方输入协助码…",
                 textAlign: TextAlign.center,
                 style: TextStyle(color: muted),
               ),
@@ -1710,14 +1629,7 @@ class _PanelState extends State<Panel> {
                   : 14,
             ),
             if (idle && replacing && !restricted)
-              hintCard(
-                '切换后沿用${desktop == "full"
-                    ? "完整控制"
-                    : desktop == "terminal"
-                    ? "仅终端"
-                    : "后台控制"}权限${showUsb ? '，${usb ? "共享本地 USB" : "不共享本地 USB"}，${usbReceive ? "接收远端 USB" : "不接收远端 USB"}' : ''}。绑定成功后可调整。',
-                icon: Icons.verified_user_outlined,
-              )
+              hintCard('沿用当前控制设置', icon: Icons.verified_user_outlined)
             else
               controls(),
           ],
@@ -1796,8 +1708,8 @@ class _PanelState extends State<Panel> {
                 Padding(
                   padding: const EdgeInsets.only(left: 6, top: 3),
                   child: Text(
-                    failed ? '发现失败，请刷新或手动添加。' : '未发现其他服务器，可使用 IP 或主机名添加。',
-                    style: TextStyle(color: muted, fontSize: 12.5),
+                    failed ? '发现失败，请刷新' : '未发现其他服务器',
+                    style: TextStyle(color: muted, fontSize: 14),
                   ),
                 ),
             ] else ...[
@@ -1835,17 +1747,6 @@ class _PanelState extends State<Panel> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 7),
-                    Text(
-                      dev
-                          ? '开发版需要单独绑定，添加服务器不会授予控制权。'
-                          : '先确认服务器身份，再选择长期绑定或临时协助。添加不会授予控制权。',
-                      style: TextStyle(
-                        color: muted,
-                        height: 1.55,
-                        fontSize: 13,
-                      ),
-                    ),
                     const SizedBox(height: 18),
                     SizedBox(
                       width: double.infinity,
@@ -1866,9 +1767,9 @@ class _PanelState extends State<Panel> {
                       scanning
                           ? '正在发现附近的服务器…'
                           : failed
-                          ? '发现失败，请检查网络后刷新。'
-                          : '附近没有发现新服务器。',
-                      style: TextStyle(color: muted, fontSize: 12.5),
+                          ? '发现失败，请刷新'
+                          : '未发现新服务器',
+                      style: TextStyle(color: muted, fontSize: 14),
                     ),
                   ),
                 ],
@@ -1914,7 +1815,7 @@ class _PanelState extends State<Panel> {
                       : Text(
                           '${i + 1}',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 14,
                             fontWeight: FontWeight.w600,
                             color: i == step ? Colors.white : muted,
                           ),
@@ -1927,7 +1828,7 @@ class _PanelState extends State<Panel> {
               label,
               style: TextStyle(
                 color: i == step ? colors.onSurface : muted,
-                fontSize: 12.5,
+                fontSize: 14,
                 fontWeight: i == step ? FontWeight.w600 : FontWeight.normal,
               ),
             ),
@@ -1960,7 +1861,7 @@ class _PanelState extends State<Panel> {
               child: Text(
                 text,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 14,
                   height: 1.5,
                   color: warning ? tone : colors.onSurface,
                 ),
@@ -2023,8 +1924,8 @@ class _PanelState extends State<Panel> {
             ),
             const SizedBox(height: 5),
             Text(
-              '输入 IP 或主机名。端口默认为 7576。',
-              style: TextStyle(fontSize: 13, color: muted),
+              'IP 或主机名 · 默认端口 7576',
+              style: TextStyle(fontSize: 14, color: muted),
             ),
             const SizedBox(height: 15),
             TextField(
@@ -2039,7 +1940,7 @@ class _PanelState extends State<Panel> {
               onChanged: (_) => setState(reset),
               decoration: InputDecoration(
                 hintText: '例如 192.168.1.20 或 office.lan:7576',
-                hintStyle: TextStyle(fontSize: 13, color: muted),
+                hintStyle: TextStyle(fontSize: 14, color: muted),
                 prefixIcon: Icon(Icons.dns_outlined, color: muted, size: 19),
                 suffixIcon: address.text.isEmpty
                     ? null
@@ -2064,10 +1965,7 @@ class _PanelState extends State<Panel> {
               ),
             ),
             const SizedBox(height: 14),
-            if (error.isNotEmpty)
-              hintCard(error, warning: true)
-            else
-              hintCard('仅检查服务和身份，不发送密码或授权。', icon: Icons.lock_outline_rounded),
+            if (error.isNotEmpty) hintCard(error, warning: true),
           ],
         ),
       ),
@@ -2156,9 +2054,9 @@ class _PanelState extends State<Panel> {
         onPressed: ticket && valid
             ? () => request('trustServer', target)
             : null,
-        child: const Text('已逐组核对，一致并信任'),
+        child: const Text('核对并信任'),
       );
-      secondary = TextButton(onPressed: back, child: const Text('取消，不信任'));
+      secondary = TextButton(onPressed: back, child: const Text('取消'));
     } else if (needsDisconnect) {
       primary = FilledButton(
         onPressed: busy
@@ -2211,17 +2109,17 @@ class _PanelState extends State<Panel> {
         );
     }
     final message = changed
-        ? '连接已阻止。向管理员确认公钥确已更换后，再移除原记录并重新添加。'
+        ? '服务器身份已变更，核实后请重新添加'
         : needsDisconnect
-        ? '当前仍连接到另一台服务器。断开将取消登录自启，不会解除配对。'
+        ? '请先断开当前连接'
         : knownReady
-        ? '原配对会保留到新绑定成功。'
+        ? '新绑定成功后替换原配对'
         : legacy
-        ? '旧版服务器不支持检查。重连仍需验证原配对。'
+        ? '旧版服务器不支持检查'
         : ready
-        ? '保存后可从首页选择这台服务器。只有授权并连接后，对方才能访问本机。'
+        ? '可保存到首页'
         : offline && adding
-        ? '${result["text"] ?? "请检查网络与服务状态。"}\n仅保存地址不会建立信任。'
+        ? result['text'] as String? ?? '检查网络或服务器状态'
         : result['text'] as String? ?? '请检查地址或稍后重试。';
     return panel(pageBar(adding ? '添加服务器' : '服务器检查'), [
       Expanded(
@@ -2270,7 +2168,7 @@ class _PanelState extends State<Panel> {
                           server != host)
                         Text(
                           server,
-                          style: TextStyle(color: muted, fontSize: 12.5),
+                          style: TextStyle(color: muted, fontSize: 14),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -2293,13 +2191,13 @@ class _PanelState extends State<Panel> {
             const SizedBox(height: 13),
             if (pending)
               Text(
-                committing ? '正在写入本机服务器列表。' : '正在验证服务类型和服务器身份。',
-                style: TextStyle(color: muted, fontSize: 13),
+                committing ? '正在保存…' : '正在核对身份…',
+                style: TextStyle(color: muted, fontSize: 14),
               )
             else if (untrusted) ...[
               Text(
-                '在可信管理端打开「服务器设置」，比对下方 6 组服务器核对码。',
-                style: TextStyle(color: muted, height: 1.45, fontSize: 13),
+                '请与「服务器设置」中的核对码比对',
+                style: TextStyle(color: muted, height: 1.45, fontSize: 14),
               ),
               const SizedBox(height: 12),
               Container(
@@ -2326,11 +2224,6 @@ class _PanelState extends State<Panel> {
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '不一致或无法核实时请取消。信任只会保存服务器，不会授权控制。',
-                style: TextStyle(fontSize: 12.5, color: muted, height: 1.5),
               ),
             ] else
               hintCard(
@@ -2504,7 +2397,7 @@ class _Tabs extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 3),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           textStyle: const TextStyle(
-                            fontSize: 13,
+                            fontSize: 14,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -2558,7 +2451,7 @@ class _Port extends StatelessWidget {
                   title,
                   style: TextStyle(
                     fontWeight: FontWeight.w500,
-                    fontSize: 13,
+                    fontSize: 14,
                     color: change == null ? muted : colors.onSurface,
                   ),
                 ),
@@ -2719,7 +2612,7 @@ class _CountdownState extends State<_Countdown> {
                 style: TextStyle(
                   color: widget.color,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  fontSize: 13,
+                  fontSize: 14,
                 ),
               ),
             ],

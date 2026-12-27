@@ -44,6 +44,42 @@ test('具名密码只显示一次，按稳定标识计数，轮换不撤销设�
   assert.equal(restarted.consume(other.password,'a').id,other.key.id)
 })
 
+test('自定义接入密码：兼容随机密码，拒绝重复，不落明文，重启后仍按次数和期限生效',async t=>{
+  const s=fixture(t),password='星港 5072!',other=s.keys({...create,password:''})
+  assert.match(other.password,/^cw_join_/)
+  for(const input of [null,42,{},'short','      ',' space6','space6 ','line\nbreak','1'.repeat(129),'\uD80012345'])
+    assert.throws(()=>s.keys({...create,password:input}),/密码需/)
+  const custom=await s.keys({...create,password})
+  assert.equal(custom.password,password)
+  await assert.rejects(s.keys({...create,password}),/已存在/)
+  const raw=readFileSync(s.file,'utf8')
+  assert(!raw.includes(password));assert(!JSON.stringify(s.keys({})).includes(password))
+  const stored=JSON.parse(raw)[1];assert.match(stored.salt,/^[a-f0-9]{32}$/)
+  assert(!('salt' in custom.key));assert(!('digest' in custom.key))
+  const restarted=enrollment(s.dir,s.now);t.after(()=>restarted.close())
+  const id=custom.key.id
+  assert.equal(restarted.consume(other.password,'a').id,other.key.id)
+  await assert.rejects(restarted.consume(password+'X','a'),/无效/)
+  const pending=restarted.consume(password,'a');restarted.keys({action:'disable',id})
+  await assert.rejects(pending,/停用/);assert.equal(restarted.keys({})[1].uses,0)
+  restarted.keys({action:'enable',id})
+  assert.equal((await restarted.consume(password,'a')).id,id)
+  const race=await Promise.allSettled([restarted.consume(password,'b'),restarted.consume(password,'c')])
+  assert.equal(race.filter(r=>r.status==='fulfilled').length,1);assert.equal(restarted.keys({})[1].uses,2)
+  restarted.keys({action:'revoke',id});assert.throws(()=>restarted.consume(password,'a'),/无效/)
+  await restarted.keys({...create,password});s.clock.time+=86400000
+  await assert.rejects(restarted.consume(password,'z'),/过期/)
+})
+
+test('并发设置相同密码只创建一份，登录失效或设备断开时不写入',async t=>{
+  const s=fixture(t),data={...create,password:'piano678'}
+  await assert.rejects(s.keys(data,[],()=>false),/登录已失效/)
+  const results=await Promise.allSettled([s.keys(data),s.keys(data)])
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  await assert.rejects(s.consume(data.password,'ip',()=>false),/连接已改变/)
+  assert.equal(s.keys({}).length,1);assert.equal(s.keys({})[0].uses,0)
+})
+
 test('接入校验输入、失败限频和毫秒到期；失败不损耗使用次数',t=>{
   const s=fixture(t)
   for(const data of [{name:''},{name:'x'.repeat(41)},{name:'a\nb'},{name:[]},{days:-1},{days:1.2},{maxUses:'3'},{maxUses:null}])

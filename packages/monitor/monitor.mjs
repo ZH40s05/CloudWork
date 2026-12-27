@@ -1,9 +1,12 @@
+// Runtime shared by the Hub and desktop clients.
 import os from 'node:os'
-import {spawn} from 'node:child_process'
+import {execFile,spawn} from 'node:child_process'
+import {promisify} from 'node:util'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {readFile,statfs} from 'node:fs/promises'
+import {readFile,readdir,statfs} from 'node:fs/promises'
 
+const runTool=promisify(execFile)
 const normal=5000,fast=1500,inventory=30000
 const valid=n=>Number.isFinite(n)&&n>=0
 const text=value=>typeof value==='string'?value.trim().replace(/[\x00-\x1f\x7f]/g,'').slice(0,96):''
@@ -58,13 +61,82 @@ function windowsReader(launch,now){
   return {read,stop}
 }
 
-// CLI hosts can still provide the system volume and network counters without
-// spawning external commands. Do not label a missing counter as zero.
+// ps: comm only, never args/environment. BSD ps uses -c for the short name.
+export function processRows(output){
+  return output.split('\n').flatMap(line=>{
+    const row=/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/.exec(line)
+    if(!row)return []
+    const [,id,kb,pct,name]=row
+    return [{pid:Number(id),mem:Number(kb)*1024,cpu:percent(Number(pct)),name:name.split('/').at(-1)}]
+  }).sort((a,b)=>b.mem-a.mem).slice(0,20)
+}
+
+// Only link-layer rows count: each address also has its own row in netstat.
+export function macCounters(output){
+  const counters=new Map()
+  const [first,...lines]=output.trim().split('\n'),columns=first.split(/\s+/)
+  const rx=columns.indexOf('Ibytes'),tx=columns.indexOf('Obytes')
+  if(rx<0||tx<0)return counters
+  for(const line of lines){
+    const cells=line.trim().split(/\s+/)
+    if(!cells[2]?.startsWith('<Link#')||cells.length<tx+1)continue
+    const bytes={rx:Number(cells[rx]),tx:Number(cells[tx])}
+    if(valid(bytes.rx)&&valid(bytes.tx))counters.set(cells[0].replace(/\*$/,''),bytes)
+  }
+  return counters
+}
+
+// Ignore peripheral batteries (e.g. Bluetooth headsets). Only report measured power.
+export function linuxPower(supplies){
+  const packs=supplies.filter(p=>p.TYPE==='Battery'&&p.SCOPE!=='Device'&&p.PRESENT!=='0')
+  if(!packs.length)return {}
+  const sum=key=>packs.reduce((value,p)=>value+Number(p[key]),0)
+  const total=sum('ENERGY_FULL'),energy=sum('ENERGY_NOW')
+  const level=total>0&&valid(energy)?100*energy/total:sum('CAPACITY')/packs.length
+  const state=packs.every(p=>p.STATUS==='Full')?'full':packs.some(p=>p.STATUS==='Charging')?'charging':
+    packs.some(p=>p.STATUS==='Discharging')?'discharging':packs.every(p=>['Not charging','Full'].includes(p.STATUS))&&
+    supplies.some(p=>p.TYPE!=='Battery'&&p.ONLINE==='1')?'plugged':'unknown'
+  const result={batteryState:state}
+  if(valid(level)&&level<=100)result.battery=Math.round(level)
+  const power=sum('POWER_NOW')/1e6
+  if(valid(power)&&power<5000)result.batteryWatts=power
+  return result
+}
+async function linuxBattery(){
+  const path='/sys/class/power_supply'
+  const names=await readdir(path)
+  const supplies=await Promise.all(names.slice(0,32).map(async name=>{
+    const raw=await readFile(join(path,name,'uevent'),'utf8').catch(()=>'')
+    return Object.fromEntries([...raw.matchAll(/^POWER_SUPPLY_(\w+)=(.*)$/gm)].map(([,k,v])=>[k,v]))
+  }))
+  return linuxPower(supplies)
+}
+export function macPower(output){
+  const match=/InternalBattery[^\n]*?\b(\d{1,3})%;\s*([^;\n]+)/i.exec(output)
+  if(!match||Number(match[1])>100)return {}
+  const mode=match[2].trim().toLowerCase()
+  return {battery:Number(match[1]),batteryState:mode==='charged'?'full':mode==='charging'?'charging':
+    mode==='discharging'?'discharging':/AC Power/.test(output)?'plugged':'unknown'}
+}
+
 function portableReader(platform,host,now){
-  let info={},next=0
-  async function read(){
+  let info={},next=0,stopped=false
+  const abort=new AbortController()
+  const run=async(file,args)=>{
+    if(stopped)return
+    try{
+      const {stdout}=await runTool(file,args,{timeout:2000,maxBuffer:1024*1024,signal:abort.signal,env:{LC_ALL:'C'}})
+      return stdout
+    }catch{return undefined}
+  }
+  async function read(processes){
     if(now()>=next){
       next=now()+inventory
+      info={}
+      try{
+        if(platform==='linux')info=await linuxBattery()
+        if(platform==='darwin')info=macPower(await run('/usr/bin/pmset',['-g','batt'])??'')
+      }catch{}
       try{
         const {blocks,bsize,bfree}=await statfs('/')
         info.disks=[{name:'/',total:blocks*bsize,free:bfree*bsize}]
@@ -82,11 +154,20 @@ function portableReader(platform,host,now){
           counters.set(name,{rx:numbers[0],tx:numbers[8]})
         }
         for(const row of result.interfaces)Object.assign(row,counters.get(row.name))
+      }else if(platform==='darwin'){
+        const data=await run('/usr/sbin/netstat',['-ibn'])
+        const counters=macCounters(data??'')
+        for(const row of result.interfaces)Object.assign(row,counters.get(row.name))
       }
     }catch{}
+    if(processes&&(platform==='linux'||platform==='darwin')){
+      const args=platform==='darwin'?['-A','-c']:['-e']
+      const data=await run('/bin/ps',[...args,'-o','pid=,rss=,pcpu=,comm='])
+      if(data!==undefined)result.processes=processRows(data)
+    }
     return result
   }
-  return {read,stop(){}}
+  return {read,stop(){stopped=true;abort.abort()}}
 }
 function adapters(host){
   return Object.entries(host.networkInterfaces()).map(([name,items])=>({
@@ -117,6 +198,11 @@ function snapshot(session,extra,host,wire,instant,wall){
   if(total>0&&idle>=0&&idle<=total&&prev.cpu.count===cpu.count)sample.cpu=percent(100*(total-idle)/total)
   if(valid(config.battery)&&config.battery<=100)info.battery=Math.round(config.battery)
   if(typeof config.charging==='boolean')info.charging=config.charging
+  if(['charging','discharging','full','plugged','unknown'].includes(config.batteryState)){
+    info.batteryState=config.batteryState
+    if(config.batteryState!=='unknown')info.charging=config.batteryState==='charging'
+    if(valid(config.batteryWatts)&&config.batteryWatts<5000)info.batteryWatts=Math.round(config.batteryWatts*10)/10
+  }
   if(Array.isArray(config.gpus))info.gpus=rows(config.gpus,8).map(g=>({name:text(g.name),vram:size(g.vram)}))
   if(Array.isArray(config.displays))info.displays=rows(config.displays,12).map(d=>({width:size(d.width),height:size(d.height),scale:size(d.scale)}))
   if(Array.isArray(config.disks)){

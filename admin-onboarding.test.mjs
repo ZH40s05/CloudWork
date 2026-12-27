@@ -99,6 +99,17 @@ test('新密码默认一天一次；等待期间不可重入，复制、关闭�
   assert.deepEqual(p.writes[1],['/keys',{action:'create',name:key.name,days:0,maxUses:0}])
 })
 
+test('配对密码可自定义，保留中文和中间空格；无效值不发送，关闭即清空',async()=>{
+  const password='我的 工作站 42',p=panel((path,data)=>data.action?{key,password}:undefined)
+  p.click('create');p.input('name').value=key.name
+  const input=p.input('password');assert.equal(input.type,'password');assert.equal(input.required,false)
+  for(const invalid of [' x12345','12345','123456 ','123\n456']){input.value=invalid;await p.submit();assert.deepEqual(p.writes,[])}
+  input.value=password;await p.submit()
+  assert.deepEqual(p.writes,[['/keys',{action:'create',name:key.name,password,days:1,maxUses:1}]])
+  assert.equal(p.fields.querySelector('textarea').value,password)
+  p.dialog.close();assert.equal(p.fields.children.length,0)
+})
+
 test('页面离开后迟到的明文不回填；密码或协助回执丢失时只能刷新而不重放提交',async()=>{
   const pending=Promise.withResolvers(),late=panel(()=>pending.promise)
   late.click('create');late.input('name').value=key.name;const first=late.submit();late.dialog.close()

@@ -195,7 +195,7 @@ function renderPreview(d){
     toggle.textContent=close?'停止观看':'观看';toggle.disabled=!!issue
     take.disabled=!d.preview?.control||!playing;take.textContent=control?'退出接管':'接管'
     entry.hidden=!control||!playing;quality.disabled=full.disabled=!!issue
-    help.textContent=issue?'':!d.preview?.control?'只读 · 操作需要新版客户端和完整控制模式':control?'单击画面输入 · Esc 退出接管':'只读 · 接管后可使用鼠标和键盘'
+    help.textContent=issue?'':control?'Esc 退出接管':'只读'
     if(playing){resize();if(control&&!entry.contains(document.activeElement))canvas.focus({preventScroll:true})}
     else resolution.textContent=''
   }

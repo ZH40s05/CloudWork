@@ -445,7 +445,7 @@ sealed class Tray : ApplicationContext {
         form.Controls.Add(new TextBox {ReadOnly=true,Multiline=true,TabStop=false,Text=(string)m["reason"],
             BackColor=Color.FromArgb(245,247,250),ForeColor=ink,Bounds=new Rectangle(25,155,424,82),
             ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.FixedSingle});
-        var hint=new Label {Text="超时自动拒绝。若同意，该设备的已授权会话都可使用，直到你手动关闭权限。",
+        var hint=new Label {Text="按住 1 秒后松开以同意",
             ForeColor=muted,Bounds=new Rectangle(25,248,425,55)};form.Controls.Add(hint);
         var deny=new Button {Text="拒绝",TabIndex=0,Bounds=new Rectangle(25,317,122,43),UseVisualStyleBackColor=true};
         string approve="按住 1 秒后松开 · 开启并保留";
@@ -472,7 +472,7 @@ sealed class Tray : ApplicationContext {
                 e.Button==MouseButtons.Left && allow.ClientRectangle.Contains(e.Location) && LocalPointer(form);
             hold.Reset();
             if(accepted)form.Close();
-            else hint.Text="请使用本机鼠标按住 1 秒后松开。若系统无法核实输入来源，请改在管理页确认。";
+            else hint.Text="请按住 1 秒后松开，或在管理页确认。";
         };
         deny.Click+=delegate{form.Close();};form.CancelButton=deny;
         form.FormClosed+=delegate{
@@ -508,8 +508,8 @@ sealed class Tray : ApplicationContext {
         if(usbBusy || !ready)return;
         if(operation!="check"){
             if(mode!="offline"){Tell("请先断开连接，再维护 USB 组件。");return;}
-            string notice=operation=="install"?"安装或修复 USB 助手服务并暂存导出驱动包？不会创建接收主控。":"移除 USB 助手服务？其他用户也会受影响。不会卸载系统驱动。";
-            if(MessageBox.Show(notice+"\n此操作需要管理员授权，不会自动打开 USB 权限。","CloudWork · USB 组件",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            string notice=operation=="install"?"安装或修复 USB 助手和导出驱动？":"移除 USB 助手服务？";
+            if(MessageBox.Show(notice,"CloudWork · USB 组件",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
         usbBusy=true;Send(new {action="usbComponent",operation=operation});
     }
@@ -558,7 +558,7 @@ sealed class Tray : ApplicationContext {
         menu.Items.Add("退出",null,delegate{ ExitThread(); });
         icon.DoubleClick+=delegate{Panel();};
         forget.Click+=delegate{
-            if(MessageBox.Show("断开并移除本机配对？服务器上的设备记录和备注会保留。",Title,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+            if(MessageBox.Show("断开并移除本机配对？",Title,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
                 {cancelRequested=true;Send(new {action="forget"});}
         };
         pair.Click+=delegate{Panel();};
@@ -642,7 +642,7 @@ sealed class Tray : ApplicationContext {
                 string desktopLabel=SyncMode(m,trusted);
                 var preview=m.ContainsKey("preview")?m["preview"] as Dictionary<string,object>:null;
                 int viewers=mode=="online" && !paused && trusted && preview!=null?Convert.ToInt32(preview["viewers"]):0;
-                if(viewers>0 && !previewWatching)Tell("正在共享主屏幕，可从托盘菜单暂停连接。");
+                if(viewers>0 && !previewWatching)Tell("正在共享主屏幕");
                 previewWatching=viewers>0;
                 forget.Enabled=bound;
                 state.ToolTipText=(string)m["host"];
@@ -672,7 +672,7 @@ sealed class Tray : ApplicationContext {
             case "accessPrompt":ShowAccess(m);break;
             case "dismissAccess":if(promptId==(string)m["requestId"])DismissAccess();break;
             case "accessNotice":Tell((string)m["text"]);break;
-            case "updateAvailable":Tell((string)m["text"]+"。点击“检查更新”即可静默安装。");break;
+            case "updateAvailable":Tell((string)m["text"]+"");break;
             case "updateFailed":
             case "update":Tell((string)m["text"]);break;
         }

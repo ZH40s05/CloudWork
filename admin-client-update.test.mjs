@@ -10,7 +10,8 @@ function part(start,end){
   assert.ok(i>=0&&j>i,start)
   return html.slice(i,j)
 }
-const source=[part('async function api(','const paths='),part('function btn(',"el('#logout').onclick"),
+const metrics=readFileSync(new URL('./server/metrics.js',import.meta.url),'utf8')
+const source=[metrics,part('async function api(','const paths='),part('function btn(',"el('#logout').onclick"),
   part('// Dialog content','function secret('),part('const updateStages=',"let selected=''"),
   part('const available=n=>','function resetFleet('),'({summarize,deviceCard,hostButton,fillHost})'].join('\n;\n')
 const host={id:'dev-1',name:'<img src=x onerror=alert(1)>',health:{version:'1.9.8'},online:true,
@@ -20,13 +21,13 @@ const req={action:'preview',id:host.id}
 
 // The panel runs in isolation: no live manager, GitHub lookup or installation.
 function element(tag='div'){
-  return {tag,children:[],dataset:{},style:{},classList:{add(){},toggle(){}},
+  return {tag,children:[],dataset:{},style:{setProperty(){}},classList:{add(){},toggle(){}},
     get firstChild(){return this.children[0]},get lastChild(){return this.children.at(-1)},
     get childElementCount(){return this.children.length},set innerHTML(_){assert.fail('HTML insertion')},
     append(...items){this.children.push(...items)},replaceChildren(...items){this.children=items},
     focus(){},setAttribute(key,value){this[key]=value},
     querySelector(name){for(const child of this.children){
-      const match=child.tag===name?child:child.querySelector?.(name)
+      const match=child.tag===name||'.'+child.className===name?child:child.querySelector?.(name)
       if(match)return match
     }}
   }
@@ -61,23 +62,23 @@ function panel(reply,change={}){
     confirm:()=>form.onsubmit({preventDefault(){}})}
 }
 
-test('仅在管理者点击后预览，原生和兼容升级均显示目标、影响和核验条件',async()=>{
+test('点击后预览原生和兼容升级，确认设备、版本及重启动作',async()=>{
   for(const mode of ['native','legacy']){
     const p=panel(()=>({...plan,mode}),{updateMode:mode})
     assert.deepEqual(p.calls,[]);assert.equal(p.button.disabled,false)
     await p.preview();assert.deepEqual(p.calls,[req]);assert.ok(p.dialog.open&&!p.submit.hidden)
     assert.equal(p.el('#fields').querySelector('bdi').textContent,host.name)
-    for(const expected of ['设备 ID：'+host.id,'v1.9.8 → v1.10.0',mode==='legacy'?'SSH':'内置更新器',
-      '无需本机用户操作','不改变自动更新设置','短暂断开','核验版本','2 分钟'])assert.ok(p.content().includes(expected),expected)
+    for(const expected of ['设备 ID：'+host.id,'v1.9.8 → v1.10.0',mode==='legacy'?'SSH':'安装后',
+      '重启客户端'])assert.ok(p.content().includes(expected),expected)
     assert.ok(!p.content().includes(plan.confirmation));p.close();assert.deepEqual(p.calls,[req])
   }
 })
 
 test('不符合升级条件只禁用升级按钮，离线、临时协助和演示设备均不请求',async()=>{
   for(const [changes,hint] of [[{online:false},'上线'],[{paused:true},'暂停'],[{temporary:true},'临时协助'],
-    [{access:null},'授权'],[{access:{master:false,ssh:true}},'授权'],[{access:{master:true,ssh:false}},'SSH'],
-    [{updateMode:null},'本机更新'],[{health:{version:'v2.1.0'}},'本机更新']]){
-    const p=panel(null,changes);assert.ok(p.button.disabled);assert.ok(text(p.card).includes(hint))
+    [{access:null},'SSH'],[{access:{master:false,ssh:true}},'SSH'],[{access:{master:true,ssh:false}},'SSH'],
+    [{updateMode:null},'设备上更新'],[{health:{version:'v2.1.0'}},'设备上更新']]){
+    const p=panel(null,changes);assert.ok(p.button.disabled);assert.ok(p.button.title.includes(hint))
     assert.ok(find(p.card,'观看与控制'));assert.ok(find(p.card,'控制权限'));await p.preview();assert.deepEqual(p.calls,[])
   }
   const {updateMode,...demo}=host;assert.equal(find(panel().deviceCard(demo),'静默升级'),undefined)
@@ -126,6 +127,18 @@ test('查询失败或提交遇到冲突、超时和无效回执不重放，要�
     const applied=mode==='preview'?0:1
     assert.equal(p.calls.length,1+applied);assert.equal(p.refreshes(),applied)
   }
+})
+
+test('电量按设备和新鲜度显示，旧版未充电不推断为放电',()=>{
+  const p=panel(),card=p.hostButton(host.id),power=card.querySelector('.power')
+  const monitor={ageMs:0,info:{battery:0,batteryState:'discharging',batteryWatts:3.5}}
+  const show=extra=>p.fillHost(card,p.summarize({...host,monitor,...extra}))
+  show({});assert.equal(power.textContent,'0% · 放电中 3.5 W')
+  show({monitor:{ageMs:0,info:{battery:90,charging:false}}});assert.equal(power.textContent,'90% · 未充电')
+  for(const extra of [{online:false},{paused:true},{monitor:null},{access:{master:true,ssh:false}},{monitor:{...monitor,ageMs:16000}}]){
+    show(extra);assert.ok(power.hidden);assert.equal(power.textContent,'')
+  }
+  show({monitor:{ageMs:0,info:{battery:46,batteryState:'charging'}}});assert.equal(power.textContent,'46% · 充电中')
 })
 
 test('升级进度保持在线状态和操作入口，安装掉线后要等待重连核验，失败显示原因',async()=>{

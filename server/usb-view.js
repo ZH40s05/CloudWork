@@ -8,7 +8,7 @@ function renderUsb(box,id=null){
   head.append(title,stamp,refreshButton)
   const status=node('div','uv-status'),content=node('div','uv-content')
   status.setAttribute('role','status')
-  view.append(head,node('p','','在源主机打开「共享本地 USB 设备」，在目标主机打开「接收远端 USB 设备」。清单只读，流转和释放均需确认。'),status,content)
+  view.append(head,status,content)
   box.replaceChildren(view)
   box.refreshUsb=load
   let rows=[],pending=false,revision=0
@@ -69,15 +69,14 @@ function renderUsb(box,id=null){
   }
   function move(h,d,targets){
     const select=node('select','uv-target');select.name='target';select.required=true
-    select.add(new Option('请选择可信的目标主机','',true,true))
+    select.add(new Option('选择接收主机','',true,true))
     for(const target of targets)select.add(new Option(name(target),target.id))
     const dest=node('label','','接收主机');dest.append(select)
-    const details=[node('strong','uv-name',desc(d)),node('p','uv-name','来自 '+name(h)+'　·　端口 '+d.busid),dest,
-      node('p','uv-risk','目标将独占设备并可访问或改写数据。USB 驱动可能导致系统不稳定；恶意设备可能注入输入或改变网络。请保存工作、停止读写并核对两端与实物。')]
+    const details=[node('strong','uv-name',desc(d)),node('p','uv-name','来自 '+name(h)+'　·　端口 '+d.busid),dest]
     if(d.shared!==true){
       const accept=node('label','uv-accept'),input=node('input')
       input.type='checkbox';input.required=d.shared===false;input.name='bind'
-      accept.append(input,d.shared===false?'允许本次绑定并捕获设备，源主机将暂时失去访问权。':'允许按需绑定并捕获设备。不勾选时仅使用已有共享。')
+      accept.append(input,d.shared===false?'绑定并共享此设备':'按需绑定此设备')
       details.push(accept)
     }
     confirm('确认流转 USB 设备',details,'确认流转',async({target,bind})=>{
@@ -91,12 +90,11 @@ function renderUsb(box,id=null){
         throw Error('主机或设备状态发生变化，未提交流转。')
       const result=await api('usb-move',{source:h.id,target,busid:d.busid,bind:d.shared!==true&&bind==='on'})
       if(result.state!=='attached')throw Error('未确认目标主机已接收。')
-    },'目标主机已完成 USB 挂接；仍需确认设备枚举和功能可用。')
+    },'已挂接')
   }
   function release(l){
     confirm('确认释放 USB 设备',[node('strong','uv-name',label(l.source)+' → '+label(l.target)),
-      node('p','','端口 '+l.busid+'　·　租约 '+l.leaseId),
-      node('p','uv-risk','目标主机会立即断开此设备。请先停止读写，安全弹出存储设备，以免数据丢失。')],
+      node('p','','端口 '+l.busid+' · 断开接收主机')],
       '确认释放',async()=>{
         const result=await api('usb-release',{leaseId:l.leaseId})
         if(result.released!==true)throw Error('设备清理未确认。')
@@ -110,17 +108,17 @@ function renderUsb(box,id=null){
   }
   function render(){
     const all=[...leases().values()],active=all.filter(l=>id===null||l.source===id||l.target===id)
-    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'已导出',attached:'已挂接，未验证功能',releasing:'释放中',cleanup_failed:'清理未确认 · 请检查两端'}
+    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'已导出',attached:'已挂接',releasing:'释放中',cleanup_failed:'清理未确认'}
     for(const l of active){
       const d=devices(host(l.source)).find(x=>x?.busid===l.busid)
       const button=btn(l.state==='cleanup_failed'?'重试清理':'释放',()=>release(l),'danger');button.disabled=l.state==='releasing'
       live.append(line(label(l.source)+' → '+label(l.target),desc(d)+' · '+l.busid+' · '+(states[l.state]||'状态未知'),button))
       if(l.cleanupError)live.append(node('p','danger',String(l.cleanupError).slice(0,600)))
     }
-    if(!active.length)live.append(node('p','','当前没有流转中的设备。'))
+    if(!active.length)live.append(node('p','','暂无流转设备'))
     content.append(node('h3','','流转租约 · '+active.length),live)
     const focus=host(id)
-    if(id!==null&&!focus){content.append(node('p','','该主机未出现在清单中，请检查连接和授权。'));return}
+    if(id!==null&&!focus){content.append(node('p','','未找到这台主机'));return}
     const endpoints=focus?[focus,...(receives(focus)?rows.filter(h=>h.id!==id&&h.usb?.canExport):[])]:rows
     if(!endpoints.length)content.append(node('p','','暂无可查看的主机。'))
     for(const h of endpoints){
@@ -128,7 +126,7 @@ function renderUsb(box,id=null){
       const targets=rows.filter(t=>t.id!==h.id&&receives(t)&&(!incoming||t.id===id))
       const group=node('div','uv-group'),ports=devices(h)
       const capabilities=[h.usb?.canExport?'可共享':'',h.usb?.canImport?'可接收':''].filter(Boolean)
-      const state=!h.online?'已离线':h.paused?'已暂停':!h.usb?.enabled?'未授权、暂停或组件未就绪':h.usb.lifecycle!==1?'请升级 USB 组件':capabilities.join(' · ')||'组件未就绪'
+      const state=!h.online?'已离线':h.paused?'已暂停':!h.usb?.enabled?'USB 不可用':h.usb.lifecycle!==1?'请升级 USB 组件':capabilities.join(' · ')||'组件未就绪'
       const row=line(name(h),state);row.prepend(icon(h.id==='server'?'server':'device'));group.append(row)
       if(usable(h)&&h.usb.canExport){
         if(!ports.length)group.append(node('p','','未发现可共享的 USB 设备。'))

@@ -1,3 +1,4 @@
+# Runtime shared by the Hub and desktop clients.
 # One read-only worker per active connection. Stdin accepts only two fixed tokens.
 # ASCII source for Windows PowerShell 5.1; JSON replies are always UTF-8.
 $ErrorActionPreference = 'Stop'
@@ -44,12 +45,25 @@ function Update-StorageAndPower($info) {
         })
     } catch { $info.Remove('displays') }
     $info.Remove('battery'); $info.Remove('charging')
+    $info.Remove('batteryState'); $info.Remove('batteryWatts')
     try {
         $power = [Windows.Forms.SystemInformation]::PowerStatus
         $status = [int]$power.BatteryChargeStatus
         if ($status -ne 255 -and !($status -band 128) -and $power.BatteryLifePercent -ge 0 -and $power.BatteryLifePercent -le 1) {
             $info.battery = [int][Math]::Round(100 * $power.BatteryLifePercent)
             $info.charging = [bool]($status -band 8)
+            $info.batteryState = if ($info.charging) { 'charging' }
+                elseif ([int]$power.PowerLineStatus -eq 0) { 'discharging' }
+                elseif ([int]$power.PowerLineStatus -ne 1) { 'unknown' }
+                elseif ($info.battery -eq 100) { 'full' } else { 'plugged' }
+            if ($info.batteryState -in 'charging','discharging') {
+                $packs = @(Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -Property Active,ChargeRate,DischargeRate -OperationTimeoutSec 1 | Where-Object Active)
+                $field = if ($info.charging) { 'ChargeRate' } else { 'DischargeRate' }
+                if ($packs.Count -gt 0 -and !($packs | Where-Object { $null -eq $_.$field -or $_.$field -ge 5000000 })) {
+                    $mw = ($packs | Measure-Object -Property $field -Sum).Sum
+                    if ($mw -gt 0) { $info.batteryWatts = $mw / 1000 }
+                }
+            }
         }
     } catch {}
 }

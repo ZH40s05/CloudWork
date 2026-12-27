@@ -25,7 +25,9 @@ function demoMetrics(d,full=false,processes=false){
       cwRx:8500*wave(9),cwTx:6700*wave(12),rttMs:Math.round(3+i*3+wave(4)*8)}
   }
   const sample=sampleAt(now)
+  sample.interfaces=[{name:'Ethernet',rx:sample.rx,tx:sample.tx}]
   return {ageMs:0,sample,rttMs:sample.rttMs,info:{os:'Windows 11 专业版',arch:'x64',cpu:'AMD Ryzen 7 7700',cores:8,threads:16,
+    ...i===3?{battery:78,batteryState:'charging',batteryWatts:23.4}:i===2?{battery:46,batteryState:'discharging',batteryWatts:9.8}:{},
     gpus:[{name:'Radeon Graphics',vram:8*GiB}],displays:[{width:1920,height:1080,scale:100}],
     disks:[{name:'C:',free:diskTotal-sample.diskUsed,total:diskTotal}],localAddress:'192.0.2.'+(i+10),remoteAddress:'192.0.2.1',interfaces:[{name:'Ethernet',up:true,speed:1000,addresses:['192.0.2.'+(i+10)]}]},
     history:full?Array.from({length:451},(_,j)=>sampleAt(now-(450-j)*2000)):[],
@@ -51,6 +53,10 @@ async function api(path,data={}){
   switch(path){
     case 'list':return demoHosts.map(demoSnapshot)
     case 'monitor':return demoMetrics(d,true,data.processes)
+    case 'server-monitor':{
+      const stats=demoMetrics({i:0},true,data.processes)
+      stats.info.os='Linux';stats.info.disks[0].name='/';return stats
+    }
     case 'server-name':
       if(name!==undefined)demoName=name
       return {name:demoName,display:demoName||'CloudWork Demo'}
@@ -70,7 +76,7 @@ async function api(path,data={}){
       if(!action)return structuredClone(demoKeys)
       if(action==='create'){
         const key={id:'key-'+(++demoSeq),name:name||'演示密码',enabled:true,createdAt:now,devices:0,uses:0,maxUses:data.maxUses,expiresAt:data.days?now+86400000*data.days:0}
-        demoKeys.unshift(key);return {key,password:'DEMO-ONLY-NOT-A-PASSWORD-'+demoSeq}
+        demoKeys.unshift(key);return {key,password:data.password||'DEMO-ONLY-NOT-A-PASSWORD-'+demoSeq}
       }
       const item=demoKeys.find(k=>k.id===id)
       if(action==='rename')item.name=name

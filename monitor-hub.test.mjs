@@ -9,7 +9,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {hub} from './server/hub.mjs'
 import {startDevice} from './packages/client-core/device.mjs'
-import {monitorSession,emptyDetail} from './server/monitor.mjs'
+import {monitorSession,serverMonitor,readPower,emptyDetail} from './server/monitor.mjs'
 import {introduce,credential} from './pair-fixture.mjs'
 
 test('遥测有限值白名单、按需限流、RTT 样本和十五分钟缓存',()=>{
@@ -70,6 +70,40 @@ async function setup(t){
 }
 async function publish(s,msg){const flushed=once(s,'pong');s.send(JSON.stringify(msg));s.ping();await flushed}
 
+test('服务器监控：只对管理员开放，真实主机单独采样，不注册为设备',{timeout:9000},async t=>{
+  const {api}=await setup(t)
+  const {token}=await api('client')
+  await api('server-monitor',{},403,token)
+  for(const invalid of [null,3,{id:'server'},{processes:'yes'},{script:'whoami'},[]])await api('server-monitor',invalid,400)
+  const first=await api('server-monitor')
+  assert.deepEqual(first.processes,[])
+  if(process.platform==='linux'){
+    let data
+    for(let i=0;i<26;i++){
+      await new Promise(resolve=>setTimeout(resolve,150))
+      data=await api('server-monitor');if(data.history.length>=2)break
+    }
+    assert.ok(data.sample.memTotal>0&&Number.isFinite(data.sample.cpu));assert.ok(data.sample.diskTotal>0)
+    assert.ok(Array.isArray(data.info.interfaces));assert.equal(data.rttMs,null)
+    assert.equal(data.sample.cwRx,undefined);assert.deepEqual(data.processes,[])
+  }
+  assert.deepEqual(await api('list'),[])
+})
+
+test('服务器监控共用一个采集器，关闭或闲置后释放；电量字段白名单',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000})
+  let opened=0,stopped=0,requests=[]
+  const host=serverMonitor(Date.now,({report})=>({
+    start(){opened++;report({sample:{cpu:18},info:{battery:48,batteryState:'plugged',batteryWatts:-9,note:'omit'}})},
+    stop(){stopped++},detail(want){requests.push(want)}
+  }))
+  assert.deepEqual(host.detail().info,{battery:48,batteryState:'plugged'})
+  host.detail(true);host.detail(true);assert.equal(opened,1);assert.deepEqual(requests,[false,true])
+  t.mock.timers.tick(60001);assert.equal(stopped,1)
+  host.detail();host.stop();assert.equal(opened,2);assert.equal(stopped,2)
+  assert.equal(readPower({battery:-1,batteryState:'chargingX',batteryWatts:Infinity}),undefined)
+})
+
 test('管理鉴权、签名握手、暂停/旧限制、设备隔离与断开清空缓存',{timeout:8000},async t=>{
   const {base,dir,api,connect}=await setup(t)
   const {s,id,reply}=await connect(),legacy=await connect({monitorV:undefined})
@@ -106,7 +140,7 @@ test('管理鉴权、签名握手、暂停/旧限制、设备隔离与断开清�
   s.close();await once(s,'close');assert.deepEqual(await api('monitor',{id}),emptyDetail())
 })
 
-test('签名托盘接入真实采样器，首次上报、按需流量速率与暂停恢复',{timeout:12000,skip:process.platform!=='linux'},async t=>{
+test('签名托盘以自定义密码接入真实采样器，首次上报、按需流量速率与暂停恢复',{timeout:12000,skip:process.platform!=='linux'},async t=>{
   const {h,dir,api}=await setup(t)
   const online=Promise.withResolvers(),first=Promise.withResolvers(),second=Promise.withResolvers(),resumed=Promise.withResolvers()
   let paused=false,restarted=false
@@ -117,10 +151,12 @@ test('签名托盘接入真实采样器，首次上报、按需流量速率与�
     else if(monitor.sample.cwRx!==undefined)second.resolve()
     else first.resolve()
   }))
+  const {password,key}=await api('keys',{action:'create',name:'桌面',password:'移动车间 0789',maxUses:1})
   const socket=await startDevice({dir:join(dir,'device'),manual:'ws://127.0.0.1:'+h.edge.address().port+'/device',
-    password:await credential(api),ui:{policy:()=>policy,paused:()=>paused,paired:online.resolve,closed(){},isActive:()=>!paused}})
+    password,ui:{policy:()=>policy,paused:()=>paused,paired:online.resolve,closed(){},isActive:()=>!paused}})
   try{
     await online.promise;await first.promise
+    assert.equal((await api('keys')).find(k=>k.id===key.id).uses,1)
     const [{id,monitor}]=await api('list')
     assert.equal(monitor.info.localAddress,'127.0.0.1');assert.ok(monitor.sample.memTotal>0)
     await api('monitor',{id});await second.promise

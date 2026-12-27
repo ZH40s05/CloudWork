@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart' show TextField;
+import 'package:flutter/material.dart' show SwitchListTile, TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
@@ -300,7 +300,11 @@ void main() {
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'allowAccessRequests', 'value': false});
     await emit({...status, 'allowAccessRequests': false});
-    expect(find.textContaining('不接收弹窗'), findsOneWidget);
+    final requestSwitch = find.ancestor(
+      of: ask,
+      matching: find.byType(SwitchListTile),
+    );
+    expect(t.widget<SwitchListTile>(requestSwitch).value, isFalse);
     await t.tap(ask);
     expect(sent.last, {'action': 'allowAccessRequests', 'value': true});
     final beforeEscape = sent.length;
@@ -358,7 +362,7 @@ void main() {
       'state': 'ready',
     });
     expect(find.text('邀请码'), findsNothing);
-    expect(find.textContaining('共享资源和网络状态').hitTestable(), findsOneWidget);
+    expect(find.textContaining('共享资源和网络状态'), findsNothing);
     expect(find.text('接收远端 USB 设备').hitTestable(), findsOneWidget);
     await t.tap(find.text('连接并绑定'));
     await t.pumpAndSettle();
@@ -416,7 +420,7 @@ void main() {
       'value': 'terminal',
     });
     await emit({...online, 'cua': false, 'foreground': true});
-    expect(find.textContaining('可执行终端命令并查看主屏'), findsOneWidget);
+    expect(find.textContaining('可执行终端命令并查看主屏'), findsNothing);
     await t.tap(find.text('后台控制'));
     expect(sent.last, {
       'action': 'permissions',
@@ -537,7 +541,7 @@ void main() {
     expect(sent.length, locked);
     await t.tap(find.text('确认旧授权'));
     await t.pumpAndSettle();
-    await t.tap(find.text('我信任此服务器'));
+    await t.tap(find.text('启用'));
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'acceptTrust'});
 
@@ -603,7 +607,7 @@ void main() {
     await t.tap(find.text('接收远端 USB 设备'));
     await t.pumpAndSettle();
     expect(sent.length, count);
-    expect(find.textContaining('按需查看进程').hitTestable(), findsOneWidget);
+    expect(find.text('生成协助码').hitTestable(), findsOneWidget);
     await t.tap(find.text('生成协助码'));
     await t.pump();
     expect(sent.last, {
@@ -700,7 +704,7 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    final ready = find.text('主屏幕可按需观看');
+    final ready = find.text('屏幕预览就绪');
     await emit(supported: false);
     expect(ready, findsNothing);
     await emit(ssh: false);
@@ -761,7 +765,7 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getCenter(find.text('桌面控制')).dy, closeTo(152, 1));
     expect(t.getCenter(find.text('完整控制')).dy, closeTo(188, 1));
-    expect(t.getCenter(find.text('共享本地 USB 设备')).dy, closeTo(295, 1));
+    expect(t.getCenter(find.text('共享本地 USB 设备')).dy, closeTo(284, 1));
     expect(t.getCenter(find.text('断开连接')).dy, closeTo(410, 1));
     await emit({'type': 'pulse'});
     expect(t.binding.hasScheduledFrame, isFalse);
@@ -1082,7 +1086,7 @@ void main() {
     });
     expect(find.text('服务器身份已变化'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    expect(find.textContaining('一致并信任'), findsNothing);
+    expect(find.textContaining('核对并信任'), findsNothing);
     expect(sent.where((m) => m['action'] == 'connect'), isEmpty);
   });
 
@@ -1147,13 +1151,13 @@ void main() {
     });
     expect(find.text('12AF 5678 9012 3456 78BC DEF0'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await t.tap(find.text('取消，不信任'));
+    await t.tap(find.text('取消'));
     await t.pumpAndSettle();
     expect(sent.where((m) => m['action'] == 'trustServer'), isEmpty);
     await t.tap(find.text('new.lan'));
     final id = sent.last['requestId'] as int;
     await emit({...identity, 'requestId': id});
-    await t.tap(find.text('已逐组核对，一致并信任'));
+    await t.tap(find.text('核对并信任'));
     expect(sent.last, {
       'action': 'trustServer',
       'url': url,

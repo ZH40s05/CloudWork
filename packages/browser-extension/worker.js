@@ -80,7 +80,7 @@ chrome.action.onClicked.addListener(async t=>{
   await initial
   if(grants.has(t.id))return release(t.id)
   if(!enabled){connect();return}
-  try{await share(t)}catch{void chrome.action.setTitle({tabId:t.id,title:'请在普通网页上共享，浏览器内部页和隐私窗口不可用'})}
+  try{await share(t)}catch{void chrome.action.setTitle({tabId:t.id,title:'仅支持普通网页'})}
 })
 function connect(){
   if(port)return
