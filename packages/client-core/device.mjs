@@ -1,6 +1,7 @@
 import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
 import {clientVersion,newer} from '../update.mjs'
+import {updateFrame,validOffer} from '../protocol/update-transfer.mjs'
 import metadata from '../../package.json' with {type:'json'}
 import {createHash,generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
 import {hostname} from 'node:os'
@@ -79,6 +80,10 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
      try {
       if(isBinary){
         if(control.ending?.())return
+        if(updateFrame(raw)){
+          if(paired&&challenged&&binding&&managed&&isActive('ssh'))control.updates?.chunk?.(raw)
+          return
+        }
         const packet=paired&&unframe(raw)
         if(!packet)socket.terminate()
         else if(isActive('usb'))usb?.receiveBinary(packet)
@@ -112,11 +117,20 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
         control.accessNotice(accessLabels[capability],reason.trim())
         return
       }
-      if(msg.managedUpdate!==undefined||msg.updateCommit!==undefined){
+      if(msg.managedUpdate!==undefined||msg.updateOffer!==undefined||msg.updateCommit!==undefined){
         // This is not an exec channel. Ignore unknown/extended requests, and never
         // honor an upgrade before normal WSS pairing and local authorization.
         if(!paired||!challenged||!binding||!managed||!control.updates||!isActive('ssh')||
            raw.length>256||Object.keys(msg).length!==1)return
+        if(msg.updateOffer!==undefined){
+          const offer=msg.updateOffer
+          if(!control.updates.chunk||!validOffer(offer))return
+          const {id,target}=offer
+          control.updates.start(id,target,(stage,offset)=>{
+            if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({updateProgress:{id,stage,offset}}))
+          },offer)
+          return
+        }
         const request=msg.managedUpdate??msg.updateCommit
         if(typeof request?.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.id)||
            Object.keys(request).length!==2)return
@@ -444,7 +458,8 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   if(prompts)socket.accessDecision=(requestId,allow)=>{
     if(independent&&isActive('ssh')&&validAccessId(requestId))socket.send(JSON.stringify({accessDecision:{requestId,allow}}))
   }
-  const hello={...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
+  const hello={updatePushV:updates?.chunk?1:undefined,
+    ...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     accessPromptV:prompts?1:undefined,allowAccessRequests:prompts?.enabled(),
     accessNoticeV:accessNotice?1:undefined,previewV:preview?1:undefined,
     browserV:browser?1:undefined,

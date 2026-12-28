@@ -106,7 +106,9 @@ if (info.allowAccessRequests && info.requestable.includes('foreground')) {
 ## 服务端主动升级与安全测试
 
 - `server/client-update.mjs` 只通过管理员接口下发单机任务。确认绑定管理会话、设备、连接和版本，120 秒内有效且仅一次；握手和普通权限判断不依赖版本。查询、下载、等待期间保留原权限，最终安装交接短时避免争用。任务仅驻留内存，不自动重放。
-- 长期配对、受信任的签名 WSS 客户端可声明 `managedUpdateV: 1`。服务器只发送 `managedUpdate` 的任务 ID 和目标版本；客户端独立校验最新正式版、下载与校验文件，通过 `updateProgress` 请求安装，再复核限时 `updateCommit` 与本机占用。仅新认证连接报告达标版本后才记成功；这不是防篡改证明。
+- 受信任的 Windows 普通版长期配对签名 WSS 保留 `managedUpdateV: 1`，并以 `updatePushV: 1` 表示可以接收直传。若无新能力，维持旧 `managedUpdate` 客户端自取协议。Dev、临时协助、明文及未授权连接都不支持分发。
+- 直传预览只读取官方 GitHub 最新正式版，确认固定目标的版本、下载地址、大小和 SHA-256。管理接口不能提交文件、URL、命令或摘要。服务器仅在客户端接受 `updateOffer` 后下载；同一资产共享下载，最后一个接收者离开后中断未完成的下载，已验包最多保留一份内存缓存，空闲 15 分钟释放。
+- 原配对连接上的 `CWUPD1` 帧包含任务 ID、绝对偏移及至多 256 KiB 数据。每帧等待接收确认，最后一帧须通过客户端长度和摘要校验。客户端信任已配对服务器提供的发行摘要，而不是再访问 GitHub；这不等于发行者的独立代码签名。`updateCommit` 和本机守护仍复查占用、安装及回退。仅新认证连接报告达标版本后记成功。
 - `server/legacy-update.mjs` 只为已验证的公开版本提供两阶段兼容操作，使用现有 SSH 权限及本机固定入口。添加兼容版本前必须核对对应发行包内的二进制、更新器、安装包和回退协议，不能仅按版本范围放行。
 - `node --test client-update.test.mjs admin-client-update.test.mjs legacy-update.test.mjs release.test.mjs` 使用临时 Hub、独立凭据和模拟发行源/安装器。不要对真实设备执行这些测试中的兼容命令。
 

@@ -16,6 +16,7 @@ import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
 import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
 import {discover} from '../../packages/client-core/discovery.mjs'
 import {current as clientVersion,latest,newer,updateMessage,stableRelease,windowsAsset,windowsInstaller} from '../../packages/update.mjs'
+import {receiveInstaller} from '../../packages/protocol/update-transfer.mjs'
 
 // Only send risk and native target IDs over the private tray pipe, never input text.
 export function activityFor({name,arguments:a}){
@@ -236,7 +237,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     })
   }
   let lastPush=-Infinity
-  async function push(s,current,id,target,report){
+  async function push(s,current,id,target,report,offer){
     const connected=()=>current()&&!closing&&!s.temporary&&s.state==='online'&&!s.paused&&prefs.master&&prefs.ssh&&s.socket?.readyState===1
     if(download||installing||now()-lastPush<30000)return report('busy')
     if(!connected())return report('cancelled')
@@ -251,13 +252,22 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       if(recentAttempt(tag))return report('retry')
       lastPush=now()
       const expires=now()+9*60000
-      report('checking')
-      const release=await query()
-      if(!active())return
-      if(release.tag_name!==tag||release.draft!==false||release.prerelease!==false||!newer(tag))return report('source')
-      windowsAsset(release)
-      failure='download';report('downloading')
-      const bytes=await downloadInstaller(release,undefined,job.abort.signal)
+      let bytes
+      if(offer){
+        failure='transfer'
+        const receiver=receiveInstaller(offer,offset=>report('ack',offset),job.abort.signal)
+        job.receive=receiver.receive;report('ack',0)
+        bytes=await receiver.result
+        job.receive=null
+      }else{
+        report('checking')
+        const release=await query()
+        if(!active())return
+        if(release.tag_name!==tag||release.draft!==false||release.prerelease!==false||!newer(tag))return report('source')
+        windowsAsset(release)
+        failure='download';report('downloading')
+        bytes=await downloadInstaller(release,undefined,job.abort.signal)
+      }
       let waiting=false
       while(active()&&now()<expires){
         if(free()){
@@ -347,6 +357,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       renameSync(file+'.tmp',file)
     }catch{status();throw Error('无法保存权限，仍使用原设置')}
     prefs=next;manualOnly=manual
+    if(!prefs.master||!prefs.ssh)cancelPush()
   }
   let bindingWarning=false
   const binding=()=>{
@@ -572,9 +583,12 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         send({type:'accessNotice',text:'AI 申请：'+label+'\n用途：'+reason})
       },
       updates:win32&&!dev&&!temporary?{
-        start(id,target,report){void push(s,current,id,target,report)},
+        start(id,target,report,offer){void push(s,current,id,target,report,offer)},
+        chunk(raw){if(current()&&download?.remote)download.receive?.(raw)},
         commit(id,decision){
-          if(current()&&download?.remote&&download.id===id)download.confirm?.(decision)
+          if(!current()||!download?.remote||download.id!==id)return
+          if(decision==='cancel'&&!download.confirm)return cancelPush()
+          download.confirm?.(decision)
         }
       }:null,
       restrict(limit){

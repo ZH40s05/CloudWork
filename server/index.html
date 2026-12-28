@@ -392,6 +392,9 @@ const updateStages={
   queued:['等待升级',''],
   checking:['正在检查',''],
   downloading:['正在下载',''],
+  fetching:['服务器取包',''],
+  sending:['正在分发',''],
+  verifying:['已校验',''],
   waiting:['等待安装','等待空闲，请先结束远程操作和观看，归还 USB 设备。'],
   installing:['正在安装',''],
   reconnecting:['等待重连',''],
@@ -400,6 +403,12 @@ const updateStages={
   unknown:['结果待核实','请核实设备上的版本和安装状态，不要重复提交。']
 }
 const updateLabel=state=>Object.hasOwn(updateStages,state)?updateStages[state]:updateStages.unknown
+function updateTitle(job,version){
+  if(job.state==='failed'&&job.target===version)return '已更新至目标版本'
+  if(job.state==='sending'&&Number.isSafeInteger(job.received)&&Number.isSafeInteger(job.size)&&job.size>0&&job.received>=0&&job.received<=job.size)
+    return '正在分发 '+Math.floor(job.received/job.size*100)+'%'
+  return updateLabel(job.state)[0]
+}
 const updateVersion=v=>typeof v==='string'&&/^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}$/.test(v)
 function updateBlocker(d){
   if(d.awaitingUpdate)return d.awaitingUpdate
@@ -408,7 +417,7 @@ function updateBlocker(d){
   if(!d.online)return '设备上线后才能静默升级。'
   if(d.paused)return '请先在设备上解除暂停。'
   if(!d.access?.master||!d.access.ssh)return 'SSH 不可用'
-  if(!updateVersion(d.health?.version)||!['native','legacy'].includes(d.updateMode))return '请在设备上更新'
+  if(!updateVersion(d.health?.version)||!['push','native','legacy'].includes(d.updateMode))return '请在设备上更新'
   return ''
 }
 function updateControl(box,actions,d){
@@ -420,13 +429,14 @@ function updateControl(box,actions,d){
   actions.append(button);box.append(status)
   box.showUpdate=row=>{
     const reason=updateBlocker(row),job=row.clientUpdate
-    button.disabled=!!reason;button.title=reason||'查看可用正式版，确认后静默安装'
+    button.disabled=!!reason;button.title=reason||(row.updateMode==='push'?'服务器直接分发正式包':'查看可用正式版，确认后静默安装')
     let text=row.awaitingUpdate||''
+    const reached=job?.state==='failed'&&job.target===row.health?.version
     if(job&&!row.awaitingUpdate){
-      const [label,hint]=updateLabel(job.state)
-      text=label+' · v'+job.from+' → v'+job.target+(job.reason||hint?' · '+(job.reason||hint):'')
+      const label=updateTitle(job,row.health?.version),hint=reached?'':job.reason||updateLabel(job.state)[1]
+      text=label+' · v'+job.from+' → v'+job.target+(hint?' · '+hint:'')
     }
-    status.hidden=!text;status.classList.toggle('warn',['failed','unknown'].includes(job?.state))
+    status.hidden=!text;status.classList.toggle('warn',!reached&&['failed','unknown'].includes(job?.state))
     if(text!==status.textContent)status.textContent=text
   }
   box.showUpdate(d)
@@ -481,7 +491,8 @@ async function previewUpdate(id){
     if(plan.target.localeCompare(plan.from,'en',{numeric:true})<=0||typeof plan.confirmation!=='string'||!plan.confirmation.trim())
       throw Error('未获得有效的升级确认，请刷新后重新预览。')
     if(Date.now()>=expires)throw Error(expired)
-    body.append(node('p','',plan.mode==='legacy'?'兼容升级 · 将通过 SSH 安装并重启客户端。':'安装后将重启客户端。'))
+    if(plan.mode==='push')body.append(node('p','','服务器直传 · '+(plan.size/1048576).toFixed(1)+' MB · 安装后重启客户端'))
+    else body.append(node('p','',plan.mode==='legacy'?'兼容升级 · 将通过 SSH 安装并重启客户端。':'客户端从 GitHub 下载，安装后重启客户端。'))
     if(plan.mode==='legacy'&&plan.target==='0.5.8')body.append(node('p','','先升级至 0.5.8，再检查最新版。'))
     ticket=plan.confirmation;submit.hidden=false
     timer=setTimeout(()=>{if(dialog.open&&form.onsubmit===active)closeOnly(expired)},expires-Date.now())
@@ -795,7 +806,7 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   showPower(card.querySelector('.power'),d)
   const tags=card.lastChild;tags.replaceChildren()
   if(temporary)tags.append(node('span','guest-tag','临时协助'))
-  if(d.clientUpdate)tags.append(node('span','chip',updateLabel(d.clientUpdate.state)[0]))
+  if(d.clientUpdate)tags.append(node('span','chip',updateTitle(d.clientUpdate,d.health?.version)))
   if(live&&access?.master){
     const chips=[]
     if(capabilities.includes('ssh'))chips.push('SSH')

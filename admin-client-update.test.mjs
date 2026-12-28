@@ -158,6 +158,21 @@ test('升级进度保持在线状态和操作入口，安装掉线后要等待�
   assert.deepEqual(p.calls,[])
 })
 
+test('服务端直传：明确来源和大小、分发进度与有效终态；客户端自取提示兼容来源',async()=>{
+  const push={...plan,mode:'push',size:52428800}
+  const p=panel(()=>push,{updateMode:'push'})
+  await p.preview();assert.match(p.content(),/服务器直传 · 50.0 MB/);assert.ok(!p.submit.hidden);p.close()
+  const job={from:plan.from,target:plan.target,mode:'push',size:1000}
+  for(const [state,label] of [['fetching','服务器取包'],['sending','正在分发 45%'],['verifying','已校验']]){
+    const clientUpdate={...job,state,received:457};p.update({clientUpdate})
+    const card=p.hostButton(host.id);p.fillHost(card,p.summarize({...host,clientUpdate}))
+    assert.ok(text(card).includes(label)&&text(p.card).includes(label)&&p.button.disabled)
+  }
+  p.update({clientUpdate:{...job,state:'failed',reason:'网络错误'},health:{version:plan.target}})
+  assert.match(text(p.card),/已更新至目标版本/);assert.doesNotMatch(text(p.card),/升级失败|网络错误/)
+  const v1=panel();await v1.preview();assert.match(v1.content(),/客户端从 GitHub 下载/)
+})
+
 test('管理页与真实任务管理器联调：在用仅提示，提交与安装不算成功，重连后才能通过核验',async()=>{
   const id=host.id,from='0.5.8',target='0.6.0',name='CloudWork-Client-'+target+'-win-x64.exe'
   const query=async()=>({tag_name:'v'+target,draft:false,prerelease:false,assets:[{name,state:'uploaded',size:42,

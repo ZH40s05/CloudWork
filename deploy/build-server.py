@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp:
     base.mkdir()
     for name in ['package.json','package-lock.json','server/hub.mjs','server/enrollment.mjs','server/permissions.mjs','server/access-requests.mjs','server/usb.mjs','server/ssh.mjs','packages/protocol/browser.mjs','packages/protocol/ssh.mjs','packages/protocol/usb.mjs','packages/protocol/usb-endpoint.mjs','server/advertise.mjs','server/sessions.mjs','server/cua-0.59.3.json',
                  'server/identity.mjs','server/client-update.mjs','server/legacy-update.mjs','server/monitor.mjs','server/metrics.js','server/metrics.css','server/usb-view.js','server/usb-view.css',
+                 'server/update-cache.mjs','packages/protocol/update-transfer.mjs',
                  'packages/monitor/monitor.mjs','packages/monitor/monitor.ps1',
                  'server/preview.mjs','server/preview-view.js','server/preview-view.css','packages/protocol/preview.mjs',
                  'packages/preview-sdk/preview.mjs','packages/preview-sdk/README.md',

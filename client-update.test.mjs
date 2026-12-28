@@ -4,6 +4,8 @@ import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} fr
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto'
+import {blockSize,encodeBlock,receiveInstaller,validOffer} from './packages/protocol/update-transfer.mjs'
+import {updateCache} from './server/update-cache.mjs'
 import {once,EventEmitter} from 'node:events'
 import WebSocket from 'ws'
 import {hub,settings} from './server/hub.mjs'
@@ -42,19 +44,25 @@ async function fixture(t,tls=false){
   return {dir,id,token,h,post,url}
 }
 
-async function signedFixture(t,{dev=false,silent=false,query=async()=>latest,downloadInstaller=async()=>Buffer.from('verified'),idle=()=>true,install=async()=>{}}={}){
+async function signedFixture(t,{dev=false,push=false,release=latest,upstream,silent=false,query=async()=>latest,downloadInstaller=async()=>Buffer.from('verified'),idle=()=>true,install=async()=>{}}={}){
   const f=await fixture(t,true),{dir,url,post}=f
   // Use the real TLS, signed challenge, binding, policy API and controller; no network or setup execution.
   const fetchReal=globalThis.fetch
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
-    if(url==='https://api.github.com/repos/ZH40s05/CloudWork/releases/latest')return Response.json(latest)
+    if(url==='https://api.github.com/repos/ZH40s05/CloudWork/releases/latest')return Response.json(release)
+    if(upstream&&url===asset.browser_download_url)return upstream(opts)
     assert.ok(String(url).startsWith('http://127.0.0.1:'));return fetchReal(url,opts)
   })
   const bus=new EventEmitter(),events=[]
   if(silent)writeFileSync(join(dir,'update-settings.json'),JSON.stringify({silentUpdate:true}))
   let ui
   const c=controller(dir,m=>{events.push(m);bus.emit(m.type==='status'?m.state:m.type==='error'?'denied':m.type,m)},
-    {dev,devBuild:'dev-check',start:options=>{ui=options.ui;return startDevice({...options,cua:false})},platform:'win32',retryMs:10,idle,install,query,downloadInstaller})
+    {dev,devBuild:'dev-check',start:options=>{
+      ui=options.ui
+      // Simulate a v1-only tray for the original Internet download coverage.
+      if(!push&&ui.updates)delete ui.updates.chunk
+      return startDevice({...options,cua:false})
+    },platform:'win32',retryMs:10,idle,install,query,downloadInstaller})
   t.after(()=>c.command({action:'quit'}))
   const send=(action,extra)=>c.command({action,...extra})
   const probe=once(bus,'probeResult');await send('probe',{url});const [{ticket}]=await probe
@@ -246,6 +254,99 @@ test('交接前的请求超时，随后设备自行升版也不能计为本次�
   const {ask,p,id,tasks,advance}=policy();await ask(apply(await ask(preview(id))))
   advance(601000);assert.equal(tasks.describe(id).state,'unknown');tasks.connected(id,{...p,version:target})
   assert.equal(tasks.describe(id).state,'unknown');advance(86400000);assert.equal(tasks.describe(id),undefined)
+})
+
+const payload=randomBytes(2*blockSize+37)
+const digest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex')
+const pushed={...latest,assets:[{...asset,size:payload.length,digest:digest(payload)}]}
+const taskId='20abb5c2-761b-40b3-82c6-60c094dfeb32'
+const offer={id:taskId,target,size:payload.length,digest:digest(payload)}
+
+test('服务端直传：真实签名 WSS 多块传送，客户端无需 GitHub，交接仍等本机空闲',{timeout:12000},async t=>{
+  const first=Promise.withResolvers(),response=Promise.withResolvers(),waiting=Promise.withResolvers(),guard=Promise.withResolvers()
+  let free=false,localNetwork=0,upstream=0,runs=0
+  const local=async()=>{localNetwork++;throw Error('client has no internet')}
+  const f=await signedFixture(t,{push:true,release:pushed,query:local,downloadInstaller:local,
+    upstream:opts=>{upstream++;first.resolve(opts);return response.promise},
+    idle:ms=>{assert.equal(ms,60000);waiting.resolve();return free},
+    install:async(_,bytes)=>{runs++;guard.resolve(bytes)}})
+  const record=f.record();assert.equal((await f.device()).updateMode,'push')
+  const frames=[],ws=[...f.h.ws.clients][0]
+  ws.on('message',raw=>{const m=JSON.parse(raw).updateProgress;if(m?.stage==='ack')frames.push(m.offset)})
+  const plan=await f.start();assert.equal(plan.size,payload.length);assert.equal(plan.mode,'push')
+  assert.equal((await first.promise).redirect,'manual');assert.equal((await f.device()).clientUpdate.state,'fetching')
+  assert.equal(f.ui.isActive('ssh'),true);assert.equal(localNetwork,0)
+  await f.post('client-update',apply(plan),409);response.resolve(new Response(payload))
+  await waiting.promise;const j=(await f.device()).clientUpdate;assert.equal(j.state,'waiting')
+  assert.equal(j.received,payload.length);assert.equal(j.size,payload.length);assert.equal(runs,0)
+  assert.deepEqual(frames,[0,blockSize,blockSize*2,payload.length]);free=true
+  assert.deepEqual(await guard.promise,payload);assert.equal(runs,1);assert.equal(f.record(),record)
+  assert.equal(localNetwork,0);assert.equal(upstream,1);assert.equal((await f.device()).clientUpdate.state,'installing')
+  assert.ok(f.events.filter(e=>e.type==='status').every(e=>e.silentUpdate===false))
+})
+
+test('服务端直传：客户端暂停会取消唯一一次服务端下载，恢复不重放',{timeout:9000},async t=>{
+  const seen=Promise.withResolvers(),cancelled=Promise.withResolvers();let runs=0
+  const f=await signedFixture(t,{push:true,release:pushed,install:async()=>runs++,upstream:({signal})=>{
+    seen.resolve();return new Promise((res,reject)=>signal.addEventListener('abort',()=>{cancelled.resolve();reject(Error('stopped'))}))
+  }})
+  await f.start();await seen.promise;await f.send('pause');await cancelled.promise
+  assert.equal((await f.device()).clientUpdate.state,'failed');await f.send('resume');await tick();assert.equal(runs,0)
+})
+
+test('服务端直传：上游包摘要错误时不会发送数据或回退到客户端拉取',{timeout:9000},async t=>{
+  const stopped=Promise.withResolvers();let installs=0,localNetwork=0
+  const f=await signedFixture(t,{push:true,release:pushed,upstream:async()=>new Response(Buffer.alloc(payload.length)),
+    query:async()=>{localNetwork++;return pushed},install:async()=>installs++})
+  const [ws]=f.h.ws.clients;ws.on('message',raw=>{if(JSON.parse(raw).updateProgress?.stage==='cancelled')stopped.resolve()})
+  await f.start();await stopped.promise;const j=(await f.device()).clientUpdate
+  assert.equal(j.state,'failed');assert.match(j.reason,/服务器/);assert.equal(j.received,0)
+  assert.equal(localNetwork,0);assert.equal(installs,0)
+})
+
+test('直传包严格限制版本、来源字段、体积、顺序和摘要，帧不可跨任务复用',async()=>{
+  assert.ok(validOffer(offer))
+  for(const bad of [{target:current},{target:'00.8.0'},{digest:'f'.repeat(64)},{size:0},{size:200*1024*1024+1},{size:0.5},
+    {url:asset.browser_download_url},{file:'path'},{command:'setup'},{id:'other'}])assert.ok(!validOffer({...offer,...bad}))
+  const blocks=[0,blockSize,blockSize*2].map(n=>encodeBlock(taskId,payload,n))
+  for(const bad of ['skip','repeat','truncated','corrupt','abort']){
+    const a=new AbortController(),acks=[],r=receiveInstaller(offer,n=>acks.push(n),a.signal)
+    r.receive(encodeBlock('11abb5c2-761b-40b3-82c6-60c094dfeb32',payload,0));assert.deepEqual(acks,[])
+    if(bad==='skip')r.receive(blocks[1])
+    if(bad==='repeat'){r.receive(blocks[0]);r.receive(blocks[0])}
+    if(bad==='truncated')r.receive(blocks[0].subarray(0,-1))
+    if(bad==='corrupt'){const last=Buffer.from(blocks[2]);last[last.length-1]^=1;r.receive(blocks[0]);r.receive(blocks[1]);r.receive(last)}
+    if(bad==='abort')a.abort()
+    await assert.rejects(r.result);assert.ok(!acks.includes(payload.length))
+  }
+})
+
+test('相同正式包并发请求合并、下载取消互不影响，Hub 同版本也能给旧客户端供包',async t=>{
+  const cache=updateCache(),b=Promise.withResolvers();let count=0,signal
+  const file='CloudWork-Client-'+current+'-win-x64.exe'
+  const release={...latest,tag_name:'v'+current,assets:[{...pushed.assets[0],name:file,
+    browser_download_url:`https://github.com/ZH40s05/CloudWork/releases/download/v${current}/${file}`}]}
+  t.mock.method(globalThis,'fetch',(url,opt)=>{count++;signal=opt.signal;return b.promise})
+  const a=cache.acquire(release,'0.0.1'),c=cache.acquire(release,'0.0.2');a.release();a.release()
+  assert.equal(count,1);assert.equal(signal.aborted,false);b.resolve(new Response(payload))
+  assert.deepEqual(await c.bytes,payload);c.release()
+  const d=cache.acquire(release,'0.0.1');assert.equal(await d.bytes,await c.bytes);d.release();assert.equal(count,1)
+})
+
+test('直传阶段不能跳过收包、混用确认和连接，权限变化阻止下一块',async t=>{
+  const {ask,p,id,tasks}=policy(async()=>pushed),messages=[];p.updateTransport='push'
+  p.socket.send=v=>messages.push(Buffer.isBuffer(v)?v:JSON.parse(v))
+  t.mock.method(globalThis,'fetch',async()=>new Response(payload))
+  const plan=await ask(preview(id));await ask({...apply(plan),url:asset.browser_download_url},400)
+  await ask(apply(plan));const {id:key}=messages[0].updateOffer
+  const progress=(stage,extra={})=>tasks.progress(id,p,{id:key,stage,...extra})
+  for(const stage of ['ready','downloading','checking','ack'])progress(stage)
+  tasks.progress(id,{...p},{id:key,stage:'ack',offset:0});progress('ack',{offset:0,id:'other'})
+  assert.equal(tasks.describe(id).state,'queued');progress('ack',{offset:0});await tick()
+  assert.equal(tasks.describe(id).state,'sending');assert.ok(Buffer.isBuffer(messages[1]))
+  progress('ready');assert.equal(messages.length,2)
+  p.paused=true;progress('ack',{offset:blockSize});assert.equal(tasks.describe(id).state,'failed')
+  assert.equal(messages.at(-1).updateCommit.decision,'cancel');assert.equal(messages.length,3)
 })
 
 test('Dev 使用独立签名身份，普通令牌和 USB 默认不可发现，撤回后旧授权不复活',{timeout:12000},async t=>{

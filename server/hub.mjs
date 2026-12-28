@@ -264,7 +264,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       peer.allowAccessRequests=!peer.clientPopup||msg.allowAccessRequests===true
       if(!legacyGuest && msg.sshExec===true && msg.publicKey && req.socket.encrypted)tools.push(sshTool)
       if(!peer.dev&&!temporary&&peer.policyV===2&&msg.publicKey&&msg.sshExec===true&&req.socket.encrypted){
-        if(msg.managedUpdateV===1)peer.updateTransport='native'
+        if(msg.managedUpdateV===1)peer.updateTransport=msg.updatePushV===1?'push':'native'
         else if(msg.managedUpdateV===undefined&&msg.updateV===undefined&&msg.previewV===1)peer.updateTransport='legacy'
       }
       peer.batchChecks=msg.batchChecks===true
@@ -384,6 +384,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
               if(!peer.allowAccessRequests)requests.disable(peer)
             }
             applyAccess(peer);confirmPermission(peer,msg)
+            updates.permissionsChanged(id,peer)
             if(!requests.supported(peer))requests.forgetPeer(peer)
             else requests.sweep()
             return
