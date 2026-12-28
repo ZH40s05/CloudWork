@@ -176,7 +176,7 @@ dialog h2:before{content:'演示 · ';color:var(--blue)}
 <section class="box server-check"></section>
 <section class="box"><div class="head"><div><h3>MCP 接入</h3><p><code id="endpoint"></code></p></div><button id="client">签发统一令牌</button></div></section>
 <section class="box" id="server-usb"><h3>服务器本机 USB/IP</h3><div class="group"><label class="switch">共享本地 USB 设备<input id="server-usb-enabled" type="checkbox" role="switch" disabled></label><label class="switch">接收远端 USB 设备<input id="server-usb-receive" type="checkbox" role="switch" disabled></label></div><small id="server-usb-state">正在读取设置…</small></section>
-<footer>v0.5.12 · 模拟环境</footer></section></div></main>
+<footer>v0.5.13 · 模拟环境</footer></section></div></main>
 <dialog aria-labelledby="heading"><form method="dialog" autocomplete="off"><h2 id="heading"></h2><div id="fields" class="stack"></div><output role="alert"></output><div class="actions"><button type="button" id="cancel">取消</button><button id="submit" class="primary" type="submit">保存</button></div></form></dialog>
 <script type="module">
 document.querySelector('#theme').onclick=()=>{
@@ -222,7 +222,7 @@ function demoMetrics(d,full=false,processes=false){
 function demoSnapshot(d){
   const live=d.online&&!d.paused
   return {...d,access:d.online?{...d.access}:null,usbReady:live&&d.access.usbReceive,usbExportReady:live&&d.access.usb,
-    health:d.online?{version:'0.5.12 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
+    health:d.online?{version:'0.5.13 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
     preview:{supported:true,allowed:live,control:d.access.foreground,touch:true},monitor:live?demoMetrics(d):null}
 }
 function demoInventory(){
