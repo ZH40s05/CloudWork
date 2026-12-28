@@ -2,6 +2,8 @@ import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
 import {clientVersion,newer} from '../update.mjs'
 import {updateFrame,validOffer} from '../protocol/update-transfer.mjs'
+import {fileFrame,packet as filePacket} from '../protocol/file-transfer.mjs'
+import {fileEndpoint} from './files.mjs'
 import metadata from '../../package.json' with {type:'json'}
 import {createHash,generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
 import {hostname} from 'node:os'
@@ -59,6 +61,9 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
   socket.cancelCalls=lane=>{for(const [key,ctrl] of busy)if(!lane||key===lane)ctrl.abort()}
   socket.once('close',()=>socket.cancelCalls())
   const dev=credentials.dev===true
+  let files
+  const canTransfer=credentials.fileV===1&&credentials.sshExec===true
+  socket.once('close',()=>files?.close())
   const ssh=credentials.sshExec?sshEndpoint(socket,()=>isActive('ssh'),begin):null
   socket.cancelSSH=()=>ssh?.close(true)
   socket.once('open',()=>{
@@ -70,6 +75,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
     if(!managed||control.ending?.()||socket.readyState!==WebSocket.OPEN)return
     const policy=control.policy(),paused=control.paused()
     control.preview?.check()
+    files?.check()
     socket.send(JSON.stringify({policy,paused,ack,error,allowAccessRequests:control.prompts?.enabled()}))
     // Advertise only after the Hub has applied resume or restored trust.
     control.preview?.refresh()
@@ -80,6 +86,7 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
      try {
       if(isBinary){
         if(control.ending?.())return
+        if(files&&fileFrame(raw))return await files.receive(filePacket(raw))
         if(updateFrame(raw)){
           if(paired&&challenged&&binding&&managed&&isActive('ssh'))control.updates?.chunk?.(raw)
           return
@@ -93,6 +100,10 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       if(paired&&control.ending?.()){
         if(msg.usb?.op==='release')await usb?.receive(msg)
         return
+      }
+      if(msg.file!==undefined){
+        if(!files||raw.length>32768||Object.keys(msg).length!==1)throw Error()
+        return await files.receive(msg.file)
       }
       if(msg.accessPrompt!==undefined||msg.dismissAccess!==undefined){
         if(!paired||!challenged||!binding||!managed||!control.prompts||!control.current()||
@@ -181,6 +192,10 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
         if(identity&&!challenged||dev!==(msg.dev===true))throw Error()
         managed=(msg.policyV===1||msg.policyV===2)&&!!control.policy
         onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true,msg)
+        if(canTransfer&&challenged&&binding&&managed&&msg.fileV===1&&msg.policyV===2&&!msg.temporary){
+          files=fileEndpoint({socket,dir:control.dir,dev,isActive,begin,browser:control.browser})
+          socket.checkFiles=files.check
+        }
         paired=true;socket.reportPolicy();return
       }
       if(paired && !key && serverName!==undefined){onName?.(displayName(serverName)??'');return}
@@ -459,6 +474,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     if(independent&&isActive('ssh')&&validAccessId(requestId))socket.send(JSON.stringify({accessDecision:{requestId,allow}}))
   }
   const hello={updatePushV:updates?.chunk?1:undefined,
+    fileV:!temporary&&sshExec&&policy?1:undefined,
     ...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     accessPromptV:prompts?1:undefined,allowAccessRequests:prompts?.enabled(),
     accessNoticeV:accessNotice?1:undefined,previewV:preview?1:undefined,
@@ -518,10 +534,13 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
         if(socket.readyState!==WebSocket.OPEN||!ui.current())return
         const status=browser.status(),ready=isActive('browser')&&status.ready
         const actionsV=ready?status.actionsV||1:0
-        if(actionsV===reported)return
+        const flowV=ready&&status.flowV===1?1:undefined
+        const report=actionsV+':'+(flowV||0)
+        socket.checkFiles?.()
+        if(report===reported)return
         if(!ready)socket.cancelCalls('browser')
-        browser.activate(ready);reported=actionsV
-        socket.send(JSON.stringify({browser:{ready,actionsV}}))
+        browser.activate(ready);reported=report
+        socket.send(JSON.stringify({browser:{ready,actionsV,flowV}}))
       }
     }
     if(ui)ui.paired(address.href,label,expiresAt)
@@ -529,7 +548,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     preview?.paired(independent&&msg.previewV===1)
     if(!dev){advertiseUsb();usb.onReadinessChange(advertiseUsb)}
   },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
-    preview,ending:()=>ending,endAssistance,
+    dir,preview,ending:()=>ending,endAssistance,
     get browser(){return negotiatedBrowser?browser:null},
     get updates(){return independent?updates:null},
     monitorActive,monitorDetail(processes){

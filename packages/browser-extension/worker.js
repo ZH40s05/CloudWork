@@ -104,7 +104,7 @@ function connect(){
   })
   void chrome.storage.local.get('profile').then(async({profile})=>{
     if(!profile){profile=crypto.randomUUID();await chrome.storage.local.set({profile})}
-    if(port===p){profileLabel=' · '+profile.slice(0,8);badge();p.postMessage({type:'hello',v:1,profile,actionsV:2})}
+    if(port===p){profileLabel=' · '+profile.slice(0,8);badge();p.postMessage({type:'hello',v:1,profile,actionsV:2,flowV:1})}
   }).catch(()=>p.disconnect())
 }
 chrome.runtime.onStartup.addListener(connect)
@@ -137,7 +137,7 @@ async function tabs({action,tab:id,url,active=true},check){
   if(action==='list'){
     const tabs=[]
     for(const key of grants.keys()){const t=await member(key).catch(()=>null);if(t)tabs.push(info(t))}
-    return output({tabs})
+    return output(tabs.length?{tabs}:{tabs,hint:'共享列表为空不代表未登录。已知网址时先用 browser_tabs open（active:false）在当前浏览器配置中新开共享页，可复用已有登录态，不必切换桌面。',next:{action:'open',active:false}})
   }
   if(action==='open')return output(await settled(await openShared(url,active,check),check))
   await member(id);check()

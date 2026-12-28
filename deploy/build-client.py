@@ -31,6 +31,7 @@ modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windo
            'packages/monitor/monitor.mjs packages/monitor/monitor.ps1 '
            'packages/client-core/preview.mjs packages/protocol/preview.mjs '
            'packages/protocol/update-transfer.mjs '
+           'packages/protocol/file-store.mjs packages/protocol/file-transfer.mjs packages/client-core/files.mjs '
             'packages/protocol/policy.mjs packages/protocol/ssh.mjs packages/client-core/ssh.mjs packages/protocol/usb.mjs packages/protocol/usb-endpoint.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
            'package.json package-lock.json').split()
 

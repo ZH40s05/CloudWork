@@ -45,6 +45,8 @@ test('browser WSS: no spoofed CUA grant, hot ready, revoke while in flight, lega
   await assert.rejects(act,/整批未执行/)
   send({browser:{ready:true,actionsV:2}})
   await until(async()=>JSON.parse((await call('select_device',{id})).content[0].text).browserActionsV===2,'version ready')
+  await assert.rejects(()=>call('browser_act',{tab:12,steps:[{action:'click',ref:'btn'},{action:'wait',stableMs:300}]}),/整批未执行/)
+  assert(!(await select()).includes('browser_upload'));assert(!(await select()).includes('file_push'))
   const received=once(ws,'message'),response=act(),frame=JSON.parse((await received)[0])
   assert.equal(frame.params.arguments.steps[1].action,'open_link')
   send({key:frame.key,result:{content:[{type:'text',text:'received'}]}})

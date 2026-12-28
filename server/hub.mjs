@@ -1,7 +1,9 @@
 import {enrollment} from './enrollment.mjs'
 import {clientUpdates} from './client-update.mjs'
 import {validChange,policyOf,requestPermission,confirmPermission} from './permissions.mjs'
-import {browserTools,isBrowser} from '../packages/protocol/browser.mjs'
+import {browserTools,isBrowser,needsBrowserFlow,needsBrowserV2} from '../packages/protocol/browser.mjs'
+import {transferTools} from './files.mjs'
+import {fileFrame,packet,fileLane,operation} from '../packages/protocol/file-transfer.mjs'
 import {sshCall} from './ssh.mjs'
 import {sshTool} from '../packages/protocol/ssh.mjs'
 import metadata from '../package.json' with {type:'json'}
@@ -131,6 +133,8 @@ export function hub(dir, tls, now=Date.now, management=null) {
     if(!peer.enabled||peer.policy?.ssh===false)peer.ssh?.stop('SSH 权限已撤销，执行可能已部分完成')
     // Legacy configured commands follow the master switch. Retain explicit old denials.
     peer.tools=peer.enabled?peer.offered.filter(t=>{
+      if(t.name==='browser_upload')return peer.browserReady&&peer.browserFlowV===1
+      if(t.name==='file_push'||t.name==='file_pull')return access.ssh===true
       if(isBrowser(t.name))return peer.browserReady===true
       if(t.name==='project_task')return !peer.temporary&&!peer.tasksBlocked&&access.tasks!==false
       if(t.name==='ssh_exec')return peer.policy?.ssh!==false
@@ -139,6 +143,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
     // Re-enabling the tool must not revive a response from before revocation.
     // Keep its lane occupied until the original reply or disconnect.
     for(const op of peer.pending.values())if(!peer.tools.some(t=>t.name===op.name))op.revoked=true
+    if(peer.transfer&&!peer.tools.some(t=>t.name===peer.transfer.name))peer.transfer.abort()
   }
   // A Dev installation never shares the normal identity. Visibility is an admin
   // decision on the saved record, never a flag sent by the client.
@@ -220,6 +225,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
     },(leaseId,error)=>usb.closed(peer,leaseId,error)),call(params) {
       if(peer.handoff?.())throw Error('设备正在交接安装，请等待重新连接')
       if(!peer.tools.some(t=>t.name===params.name))throw Error('此通道未开放')
+      if(peer.transfer?.name==='browser_upload'&&isBrowser(params.name))throw Error('正在向网页传送文件')
       // Older clients disconnect on standalone checks and silently drop flat fields.
       if(params.name==='run_steps' && !peer.batchChecks){
         const steps=params.arguments.steps.map(decodeStep)
@@ -259,6 +265,10 @@ export function hub(dir, tls, now=Date.now, management=null) {
       if(peer.accessRequests&&msg.browserV===1){
         peer.browserV=1;tools.push(...browserTools)
       }
+      if(peer.accessRequests&&msg.fileV===1&&msg.sshExec===true){
+        peer.fileLane=fileLane(socket)
+        tools.push(...transferTools.filter(t=>t.name!=='browser_upload'||peer.browserV))
+      }
       peer.clientNotice=peer.accessRequests&&msg.accessNoticeV===1
       peer.clientPopup=peer.accessRequests&&msg.accessPromptV===1
       peer.allowAccessRequests=!peer.clientPopup||msg.allowAccessRequests===true
@@ -296,6 +306,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       socket.send(JSON.stringify({paired:id,dev:peer.dev||undefined,refreshDesktop:true,issued,policyV:peer.policyV||1,restrict,
         assistEndV:peer.assistEndV,
         browserV:peer.browserV,
+        fileV:peer.fileLane?1:undefined,
         monitorV:peer.monitor?1:undefined,
         previewV:peer.preview?1:undefined,
         temporary,expiresAt:device.expiresAt,serverName:peer.names?peer.sent:undefined}))
@@ -329,6 +340,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
       peer.change?.finish('设备已断开，请重新检查权限')
       if(peer.temporary)guests.delete(id)
       peer.ssh?.stop()
+      peer.transfer?.abort();peer.fileLane?.stop()
       peer.monitor?.enable(false)
       preview.disable(peer.preview)
       peer.cancelUsb();usb.disconnected(peer)
@@ -346,10 +358,15 @@ export function hub(dir, tls, now=Date.now, management=null) {
           if(m&&['released','error','closed'].includes(m.op))peer.usbReply(m)
           return
         }
+        if(isBinary&&peer.fileLane&&live.get(id)===peer&&fileFrame(raw))return peer.fileLane.receive(packet(raw))
         if(isBinary){if(!id||live.get(id)!==peer||!usb.relay(peer,raw))socket.terminate();return}
         let msg=JSON.parse(raw.toString())
         if(id) {
           if(live.get(id)!==peer || socket.readyState!==1)return
+          if(msg.file!==undefined){
+            if(!peer.fileLane||raw.length>32768||Object.keys(msg).length!==1)throw Error()
+            peer.fileLane.receive(msg.file);return
+          }
           if(msg.accessDecision!==undefined){
             if(raw.length<=256&&Object.keys(msg).length===1)requests.decision(peer,msg.accessDecision)
             return
@@ -363,6 +380,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
             if(!peer.browserV||raw.length>128||Object.keys(msg).length!==1||typeof msg.browser?.ready!=='boolean')throw Error()
             peer.browserReady=msg.browser.ready&&peer.enabled
             peer.browserActionsV=msg.browser.actionsV===2?2:1
+            peer.browserFlowV=peer.browserReady&&msg.browser.flowV===1?1:undefined
             applyAccess(peer);return
           }
           if(msg.policy!==undefined){
@@ -536,7 +554,9 @@ export function hub(dir, tls, now=Date.now, management=null) {
         const current=()=>grants.get(grant)===id && live.get(id)===peer
         server.setRequestHandler(ListToolsRequestSchema,()=>{
           if(!current())throw Error('未授权')
-          return {tools:requests.supported(peer)?[accessTool,...peer.tools]:peer.tools}
+          // A stateless per-device grant owns no Hub files or session scratch space.
+          const tools=peer.tools.filter(t=>!operation(t.name))
+          return {tools:requests.supported(peer)?[accessTool,...tools]:tools}
         })
         server.setRequestHandler(CallToolRequestSchema,async({params})=>{
           if(!current())throw Error('未授权')
@@ -544,6 +564,8 @@ export function hub(dir, tls, now=Date.now, management=null) {
           if(!peer.tools.some(t=>t.name===params.name))throw Error('未授权')
           const call={name:params.name,arguments:params.arguments||{}}
           if(!validate(call)) throw Error('批次或请求大小不符合要求')
+          if(peer.browserFlowV!==1&&needsBrowserFlow(call.name,call.arguments)||peer.browserActionsV!==2&&needsBrowserV2(call.name,call.arguments))
+            throw Error('请升级客户端并重新加载浏览器扩展，整批未执行')
           const result=await peer.call(call)
           if(grants.get(grant)!==id)throw Error('授权已失效，操作可能已执行，结果已丢弃，勿重放。')
           return result
@@ -664,6 +686,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
         if(!data.visible){
           plugins.revoke(id)
           sessions.deselect(id)
+          peer?.transfer?.abort()
           if(peer)requests.forgetPeer(peer)
           revokeGrants(id)
         }

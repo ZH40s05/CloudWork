@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdirSync,writeFileSync,existsSync} from 'node:fs'
+import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {createServer} from 'node:http'
 import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -19,6 +19,8 @@ const {hub}=await import(pathToFileURL(join(server,'server/hub.mjs')))
 const {automaticTLS}=await import(pathToFileURL(join(server,'server/identity.mjs')))
 const tmp=sandbox(),root=tmp.dir,ip='127.0.0.1'
 process.env.HOME=root;process.env.XDG_CONFIG_HOME=join(root,'config');delete process.env.CHROME_CONFIG_HOME
+process.env.CW_FILE_ROOT=join(root,'hub files');mkdirSync(process.env.CW_FILE_ROOT)
+process.env.CW_DEVICE_FILE_ROOT=join(root,'device files')
 const {tls}=automaticTLS(root,ip),srv=hub(root,tls),dir=join(root,'test client')
 const form=Array.from({length:8},(_,i)=>'<div style="height:175px">'+Array.from({length:5},(_,j)=>
   `<label><input type=radio name=q${i} value=${j}>${i}-${j}</label>`).join('')+'</div>').join('')+
@@ -35,6 +37,11 @@ let popupRequests=0
 const site=createServer((req,res)=>{
   if(req.url==='/other')popupRequests++
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'})
+  if(req.url==='/files')return res.end('<input type=file hidden multiple><button id=swap>swap</button><div id=old>old</div><output></output>'+
+    '<div id=spot style="position:fixed;top:40px;left:40px;width:20px;height:20px"></div><script>'+
+    'document.querySelector("input").onchange=async e=>document.querySelector("output").innerText=(await Promise.all([...e.target.files].map(f=>f.text()))).join("|");'+
+    'let clicked=false;document.onclick=e=>{if(e.target.id==="swap"){if(clicked){location.hash="done";e.target.innerText="clicked twice";return}clicked=true;old.remove();swap.replaceWith(swap.cloneNode(true))}};'+
+    'spot.onclick=e=>spot.innerText="point "+e.clientX+","+e.clientY</script>')
   if(req.url==='/form')return res.end('<title>Form</title>'+form)
   if(req.url!=='/')return res.end('<title>Second</title><h1>第二页</h1>')
   res.end('<title>First</title><label>姓名<input id=who></label><select id=city><option>上海</option><option>杭州</option></select>'+
@@ -64,12 +71,27 @@ try{
   await until(()=>status?.state==='online','signed pair')
   const {token}=await api.post('client')
   await agent.connect(new StreamableHTTPClientTransport(new URL(api.base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+token}}}))
-  const tools=(await agent.listTools()).tools.map(t=>t.name).filter(n=>n.startsWith('browser_'));assert.equal(tools.length,4)
+  const tools=(await agent.listTools()).tools.map(t=>t.name).filter(n=>n.startsWith('browser_'));assert.equal(tools.length,5)
   const call=(name,args={})=>agent.callTool({name,arguments:args})
   const read=async(name,args)=>{const r=await call(name,args);assert.ok(!r.isError,r.content[0].text);return JSON.parse(r.content[0].text)}
+  if(status.dev){
+    assert.equal((await read('devices')).length,0,'Dev must start hidden')
+    const [d]=await api.post('list');assert(d.dev&&!d.devVisible)
+    await api.post('dev-access',{id:d.id,visible:true}) // disposable loopback fixture only
+  }
   const [device]=await read('devices');const {id}=device
   const selected=async()=>(await read('select_device',{id})).tools
   assert.ok(!(await selected()).includes('run_steps'))
+  const sample=Buffer.alloc(2*1024*1024+123,39)
+  writeFileSync(join(process.env.CW_FILE_ROOT,'source.bin'),sample)
+  const push={source:'source.bin',target:'报告/test.bin'}
+  const sent=await read('file_push',push);assert(sent.verified);assert.equal(sent.size,sample.length)
+  assert.deepEqual(readFileSync(join(process.env.CW_DEVICE_FILE_ROOT,push.target)),sample)
+  await assert.rejects(()=>call('file_push',push))
+  await assert.rejects(()=>call('file_push',{source:'../outside',target:'x'}))
+  const pulled=await read('file_pull',{source:push.target,target:'from-device.bin',sha256:sent.sha256})
+  assert.equal(pulled.sha256,sent.sha256);assert.deepEqual(readFileSync(join(process.env.CW_FILE_ROOT,pulled.path)),sample)
+  console.log('Real signed WSS verified bidirectional delivery, digest and no-clobber: OK')
   const denied=()=>assert.rejects(()=>call('browser_tabs',{action:'list'}))
   await denied();await local('install',{target:'chromium'});assert.equal(last.error,'');assert.equal(last.enabled,false)
   const ext=last.path;assert.ok(ext.startsWith(root+'/'))
@@ -89,6 +111,30 @@ try{
   console.log('MCP discovery, signed terminal-only desktop, native host, opt-in: OK')
   const tabs=(action,opts)=>read('browser_tabs',{action,...opts})
   assert.deepEqual((await tabs('list')).tabs,[])
+  if(tools.includes('browser_upload')){
+    const caps=await read('select_device',{id})
+    assert.equal(caps.browserFlowV,1);assert(caps.tools.includes('browser_upload'))
+    const empty=await tabs('list');assert.equal(empty.next.action,'open');assert.equal(empty.next.active,false)
+    const page=await tabs('open',{url:url+'files'}),tab=page.tab
+    const act=(steps,observe=true)=>read('browser_act',{tab,steps,observe})
+    const snap=await read('browser_snapshot',{tab})
+    const upload=snap.elements.find(e=>e.type==='file'),button=snap.elements.find(e=>e.name==='swap')
+    assert(upload.hidden&&upload.multiple)
+    const paths=['一号报告.txt','b.txt']
+    for(const p of paths)writeFileSync(join(process.env.CW_FILE_ROOT,p),'data-'+p)
+    const rejected=await call('browser_upload',{tab,selector:'button',files:paths})
+    assert.equal(rejected.isError,true)
+    const r=await read('browser_upload',{tab,ref:upload.ref,files:paths})
+    assert.equal(r.status,'verified');assert.deepEqual(r.files.map(f=>f.name),paths)
+    const check=await act([{action:'wait',text:'data-一号报告.txt|data-b.txt',stableMs:100}],false)
+    assert.equal(check.completed,1)
+    const current=await act([{action:'click',ref:button.ref},{action:'wait',selector:'#old',gone:true,stableMs:100},{action:'click',ref:button.ref},{action:'wait',fromUrl:url+'files',url:url+'files#done'}])
+    assert.match(current.snapshot.text,/clicked twice/)
+    const metrics=JSON.parse((await call('browser_screenshot',{tab})).content[0].text)
+    const tapped=await act([{action:'click',x:100,y:100,imageWidth:metrics.width*2,imageHeight:metrics.height*2},{action:'wait',text:'point 50,50'}])
+    assert.equal(tapped.completed,2)
+    await tabs('close',{tab});console.log('Native file binding with bytes, stable route, replaced ref and scaled coordinates: OK')
+  }
   const {tab}=await tabs('open',{url});assert.ok(tab>0)
   const snap=()=>read('browser_snapshot',{tab})
   const first=await snap();assert.equal(first.title,'First')

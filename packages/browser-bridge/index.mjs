@@ -4,7 +4,7 @@ import {existsSync,readFileSync,unlinkSync} from 'node:fs'
 import {join} from 'node:path'
 import {packet,packets} from './native.mjs'
 import {atomic,locations,browserInfo,validTarget,prepare,unregister,openLocal} from './install.mjs'
-import {validBrowser,needsBrowserV2} from '../protocol/browser.mjs'
+import {validBrowser,needsBrowserV2,needsBrowserFlow,validUpload} from '../protocol/browser.mjs'
 
 // One client, one browser family and one explicitly selected profile. A disconnect never
 // falls over to a different profile (even if it is the only other one still connected).
@@ -16,6 +16,7 @@ export function createBrowserBridge({root,dev=false,onChange=()=>{}}){
   const current=()=>enabled&&peers.get(selected)
   const status=()=>({type:'browser',target,enabled,selected,ready:!!current(),error:issue,
     actionsV:current()?.actionsV,
+    flowV:current()?.flowV,
     profiles:Array.from(peers.keys(),id=>({id,name:browserInfo(target).label+' · '+id.slice(0,8)})),
     path:location?.extension||'',help:browserInfo(target).help})
   function emit(){if(!closed)onChange(status())}
@@ -45,7 +46,7 @@ export function createBrowserBridge({root,dev=false,onChange=()=>{}}){
       if(!profile){
         if(m.type!=='hello'||m.v!==1||typeof m.profile!=='string'||
           !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(m.profile)||peers.has(m.profile))return socket.destroy()
-        clearTimeout(timer);profile=m.profile;socket.actionsV=m.actionsV===2?2:1;peers.set(profile,socket)
+        clearTimeout(timer);profile=m.profile;socket.actionsV=m.actionsV===2?2:1;socket.flowV=m.flowV===1?1:undefined;peers.set(profile,socket)
         if(!selected){
           selected=profile
           try{save()}catch{selected='';issue='无法保存浏览器配置，请检查目录权限'}
@@ -113,7 +114,13 @@ export function createBrowserBridge({root,dev=false,onChange=()=>{}}){
   }
   async function callTool({name,arguments:args},{signal}={}){
     const socket=current()
-    if(!active||!socket||pending||signal?.aborted||!validBrowser(name,args))throw Error('浏览器未就绪')
+    const internal=name==='upload_prepare'||name==='upload_commit'
+    const valid=internal?typeof args.ticket==='string'&&Number.isSafeInteger(args.tab)&&args.tab>0&&
+      Array.isArray(args.files)&&args.files.length>0&&args.files.length<=8&&args.files.every(f=>typeof f==='string'&&!!f)&&
+      (name==='upload_prepare'?validUpload(Object.fromEntries(Object.entries(args).filter(([k])=>k!=='ticket'))):
+        args.sizes?.length===args.files.length&&args.sizes.every(Number.isSafeInteger)):validBrowser(name,args)
+    if(!active||!socket||pending||signal?.aborted||!valid)throw Error('浏览器未就绪')
+    if(socket.flowV!==1&&(internal||needsBrowserFlow(name,args)))throw Error('请重新加载浏览器扩展，尚未执行')
     if(socket.actionsV!==2&&needsBrowserV2(name,args))throw Error('请重新加载浏览器扩展，尚未执行')
     const id=randomUUID(),data=packet({type:'call',id,name,arguments:args})
     if(data.length>256*1024)throw Error('浏览器请求过大')

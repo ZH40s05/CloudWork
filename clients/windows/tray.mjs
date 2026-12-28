@@ -21,7 +21,7 @@ import {receiveInstaller} from '../../packages/protocol/update-transfer.mjs'
 // Only send risk and native target IDs over the private tray pipe, never input text.
 export function activityFor({name,arguments:a}){
   if(name.startsWith('browser_'))return {mode:'background'}
-  if(['ssh_exec','project_task','list_apps','list_windows','get_guide'].includes(name))return {mode:'background'}
+  if(['file_push','file_pull','ssh_exec','project_task','list_apps','list_windows','get_guide'].includes(name))return {mode:'background'}
   if(name==='get_desktop_state')return {mode:'foreground',desktopRead:true}
   if(['bring_to_front','set_window_frame','launch_app'].includes(name))return {mode:'foreground'}
   const targets=new Set()

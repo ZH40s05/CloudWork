@@ -21,7 +21,7 @@ export const accessEnabled=(policy,key)=>key==='foreground'?policy.cua&&policy.f
 
 export const allowed=new Set(['list_apps','list_windows','get_window_state','run_steps',
   'verify_state','launch_app','bring_to_front','set_window_frame','invoke_menu','get_desktop_state','zoom','get_guide'])
-export const channel=name=>isBrowser(name)?'browser':name==='project_task'?'tasks':name==='ssh_exec'?'ssh':'cua'
+export const channel=name=>name==='file_push'||name==='file_pull'?'files':isBrowser(name)||name==='browser_upload'?'browser':name==='project_task'?'tasks':name==='ssh_exec'?'ssh':'cua'
 
 const steps=new Set(['click','double_click','right_click','set_value','type_text','press_key',
   'hotkey','scroll','drag','move_cursor','get_window_state','zoom'])

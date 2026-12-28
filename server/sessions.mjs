@@ -8,7 +8,9 @@ import {validate} from '../packages/protocol/policy.mjs'
 import {validateUsb} from '../packages/protocol/usb.mjs'
 import cuaTools from './cua-0.59.3.json' with {type:'json'}
 import {sshTool} from '../packages/protocol/ssh.mjs'
-import {browserTools,isBrowser,needsBrowserV2} from '../packages/protocol/browser.mjs'
+import {browserTools,isBrowser,needsBrowserV2,needsBrowserFlow} from '../packages/protocol/browser.mjs'
+import {transferTools,transfers} from './files.mjs'
+import {operation} from '../packages/protocol/file-transfer.mjs'
 import {accessTool} from './access-requests.mjs'
 
 // Keep tools/list stable even before selection. Never publish one device's task
@@ -31,10 +33,12 @@ const sessionLimit=64
 const fingerprint=(key,id)=>createHmac('sha256',key).update(id).digest('hex')
 export function sessionRouter({list,live,authorized,usb,requests,checkpoint,clientKey,now=Date.now}) {
   const sessions=new Map(),initializing=new Set()
-  const tools=[...navigation,...(requests?[accessTool]:[]),...(usb?.tools||[]),...cuaTools,sshTool,taskTool,...browserTools]
+  const files=transfers(live)
+  const tools=[...navigation,...(requests?[accessTool]:[]),...(usb?.tools||[]),...cuaTools,sshTool,taskTool,...browserTools,...transferTools]
   function remove(s) {
     clearTimeout(s.timer)
     initializing.delete(s)
+    files.clear(s)
     requests?.forgetOwner(s)
     sessions.delete(s.id)
     // SDK close drops pending JSON promises without ending their HTTP responses.
@@ -109,7 +113,7 @@ export function sessionRouter({list,live,authorized,usb,requests,checkpoint,clie
       if(!s.resumed)Object.assign(s,{server,transport})
       const selected=()=>{const peer=live.get(s.target);return peer?.enabled&&(!peer.dev||peer.devVisible===true)?peer:undefined}
       server.setRequestHandler(ListToolsRequestSchema,()=>({tools}))
-      server.setRequestHandler(CallToolRequestSchema,async({params})=>{
+      server.setRequestHandler(CallToolRequestSchema,async({params},ctx)=>{
         if(!authorized(key) || sessions.get(s.id)!==s) throw Error('会话已过期')
         if(params.name==='devices') return text(list().map(d=>({...d,selected:!!selected() && s.target===d.id})))
         if(params.name==='select_device'){
@@ -122,6 +126,7 @@ export function sessionRouter({list,live,authorized,usb,requests,checkpoint,clie
           const ask=requests?.supported(candidate)?[accessTool]:[]
           return text({id:s.target,...requests?.describe(candidate),tools:[...ask,...(usb?.tools||[]),...candidate.tools].map(t=>t.name),
             ...(candidate.browserReady?{browserActionsV:candidate.browserActionsV}:{}),
+            ...(candidate.browserFlowV?{browserFlowV:1}:{}),
             ...(task?{tasks:{names:task.inputSchema?.properties?.task?.enum,description:task.description}}:{})})
          }
          if(usb?.tools?.some(t=>t.name===params.name)){
@@ -135,8 +140,12 @@ export function sessionRouter({list,live,authorized,usb,requests,checkpoint,clie
         if(requests&&params.name===accessTool.name)return requests.call(s.target,peer,s,params.arguments)
         const call={name:params.name,arguments:params.arguments||{}}
         if(!peer.tools.some(t=>t.name===call.name))throw Error('所选设备未启用该能力，请核对设备和权限'+(requests?.eligible(peer)?'；需要时可用 request_access 申请未开放的桌面或 USB 权限':''))
+        if(operation(call.name)){
+          s.active=(s.active||0)+1
+          try{return await files.call(s,peer,params,ctx,selected)}finally{s.active--}
+        }
         if(!validate(call))throw Error('请求格式或大小不符合要求，未执行')
-        if(peer.browserActionsV!==2&&needsBrowserV2(call.name,call.arguments))
+        if(peer.browserActionsV!==2&&needsBrowserV2(call.name,call.arguments)||peer.browserFlowV!==1&&needsBrowserFlow(call.name,call.arguments))
           throw Error('此操作需要新版客户端，请更新后在扩展页重新加载 CloudWork，整批未执行')
         s.active=(s.active||0)+1
         try {

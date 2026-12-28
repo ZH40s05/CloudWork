@@ -24,7 +24,7 @@ export function clientUpdates({live,leases,record,now=Date.now,query=stableRelea
   }
   function busy(id,p){
     for(const l of leases.values())if(l.source===id||l.target===id)return '请先归还 USB 并核实清理'
-    if(p.ssh||p.pending.size)return '请等待远程操作结束'
+    if(p.transfer||p.ssh||p.pending.size)return '请等待远程操作结束'
     if(p.change)return '请等待权限保存完成'
     if(p.preview?.watchers.size)return '请先结束观看或等待截图完成'
     return null

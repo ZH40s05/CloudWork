@@ -315,7 +315,7 @@ test('隔离配对、同名设备、持久连接、整批透传、拒绝和撤�
   const select=(client,id)=>client.callTool({name:'select_device',arguments:{id}})
   const names=async client=>(await client.listTools()).tools.map(t=>t.name)
   const common=['devices','select_device','request_access','usb_devices','usb_move','usb_release',
-    ...allowed,'ssh_exec','project_task','browser_tabs','browser_snapshot','browser_act','browser_screenshot']
+    ...allowed,'ssh_exec','project_task','browser_tabs','browser_snapshot','browser_act','browser_screenshot','file_push','file_pull','browser_upload']
   assert.deepEqual(await names(one),common)
   await assert.rejects(run(one))
   const inventory=JSON.parse((await one.callTool({name:'devices',arguments:{}})).content[0].text)
