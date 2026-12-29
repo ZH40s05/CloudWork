@@ -448,6 +448,8 @@ void main() {
     expect(find.text('已保存'), findsOneWidget);
     await t.tap(find.byTooltip('删除'));
     await t.pumpAndSettle();
+    expect(find.text('删除已保存的地址？'), findsOneWidget);
+    expect(find.text('wss://old.lan:7576/device'), findsOneWidget);
     await t.tap(find.text('删除').last);
     await t.pumpAndSettle();
     expect(sent.last, {
@@ -457,6 +459,7 @@ void main() {
     await emit({...status, 'state': 'online', 'bound': true, 'host': url});
     await t.tap(find.byTooltip('移除'));
     await t.pumpAndSettle();
+    expect(find.text('断开并移除配对？'), findsOneWidget);
     await t.tap(find.text('移除').last);
     await t.pumpAndSettle();
     expect(sent.last, {'action': 'removePair', 'url': url});
@@ -732,7 +735,7 @@ void main() {
       (_) {},
     );
     await t.pumpAndSettle();
-    expect(find.textContaining('USB 清理未确认'), findsOneWidget);
+    expect(find.textContaining('USB 归还未确认'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
   testWidgets('暗色桌面布局、忽略脉冲、隐藏停帧和恢复', (t) async {
@@ -923,6 +926,7 @@ void main() {
       'requestId': id,
     });
     expect(find.text('未收到响应'), findsOneWidget);
+    expect(find.text('请检查网络后重试。'), findsOneWidget);
     await t.tap(find.text('修改地址'));
     await t.pumpAndSettle();
     expect(t.widget<TextField>(field).controller!.text, 'lab.internal');
@@ -1085,6 +1089,7 @@ void main() {
       'state': 'ready',
     });
     expect(find.text('服务器身份已变化'), findsOneWidget);
+    expect(find.textContaining('服务器身份已'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
     expect(find.textContaining('核对并信任'), findsNothing);
     expect(sent.where((m) => m['action'] == 'connect'), isEmpty);

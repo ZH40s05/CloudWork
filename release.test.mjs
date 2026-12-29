@@ -82,7 +82,7 @@ test('手动检查：关闭自动更新也在应用内校验安装，重复点�
   await check(make('v0.3.2'));assert.match(events.pop().text,/高于/)
   await check(make(current));assert.match(events.pop().text,/已是最新/);assert.equal(downloads,0)
   const c=make();const pending=check(c);await received.promise
-  await check(c);assert.match(events.pop().text,/已有更新/);assert.equal(downloads,1)
+  await check(c);assert.equal(events.pop().text,'更新正在进行中。');assert.equal(downloads,1)
   fetching.resolve(77);await pending;assert.deepEqual(installed,[77]);assert.match(events.pop().text,/下载/)
   await check(make('v9.0.0',async()=>{throw Error('digest')}));assert.equal(events.pop().type,'updateFailed')
   assert.deepEqual(installed,[77]);c.status();assert.equal(events.pop().silentUpdate,false)

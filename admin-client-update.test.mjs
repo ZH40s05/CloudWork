@@ -13,7 +13,7 @@ function part(start,end){
 const metrics=readFileSync(new URL('./server/metrics.js',import.meta.url),'utf8')
 const source=[metrics,part('async function api(','const paths='),part('function btn(',"el('#logout').onclick"),
   part('// Dialog content','function secret('),part('const updateStages=',"let selected=''"),
-  part('const available=n=>','function resetFleet('),'({summarize,deviceCard,hostButton,fillHost})'].join('\n;\n')
+  part('const available=n=>','function resetFleet('),'({summarize,deviceCard,hostButton,fillHost,announceUpgrades})'].join('\n;\n')
 const host={id:'dev-1',name:'<img src=x onerror=alert(1)>',health:{version:'1.9.8'},online:true,
   capabilities:['ssh'],access:{master:true,ssh:true},updateMode:'native'}
 const plan={id:host.id,name:host.name,from:host.health.version,target:'1.10.0',mode:'native',confirmation:'private-ticket',reason:null}
@@ -55,9 +55,11 @@ function panel(reply,change={}){
       return {ok:!result.error,status:result.error?409:200,json:async()=>result}
     }
   })
-  card=page.deviceCard(devices[0]);const button=find(card,'静默升级')
+  card=page.deviceCard(devices[0]);const button=find(card,'远程升级')
   return {...page,el,button,card,dialog,submit,calls,close:()=>cancel.onclick(),refreshes:()=>refreshes,
-    preview:()=>button.onclick(),update:extra=>card.showUpdate(devices[0]={...devices[0],...extra}),
+    preview:()=>button.onclick(),update:extra=>{
+      const row={...devices[0],...extra};page.announceUpgrades(devices,[row]);devices[0]=row;card.showUpdate(row)
+    },
     content:()=>text(el('#fields'))+' '+text(el('dialog output')),expire:()=>expire(),age:ms=>now+=ms,
     confirm:()=>form.onsubmit({preventDefault(){}})}
 }
@@ -67,6 +69,8 @@ test('点击后预览原生和兼容升级，确认设备、版本及重启动�
     const p=panel(()=>({...plan,mode}),{updateMode:mode})
     assert.deepEqual(p.calls,[]);assert.equal(p.button.disabled,false)
     await p.preview();assert.deepEqual(p.calls,[req]);assert.ok(p.dialog.open&&!p.submit.hidden)
+    assert.equal(p.el('#heading').textContent,'远程升级客户端')
+    assert.equal(p.submit.textContent,'确认远程升级');assert.doesNotMatch(p.button.title,/静默/)
     assert.equal(p.el('#fields').querySelector('bdi').textContent,host.name)
     for(const expected of ['设备 ID：'+host.id,'v1.9.8 → v1.10.0',mode==='legacy'?'SSH':'安装后',
       '重启客户端'])assert.ok(p.content().includes(expected),expected)
@@ -81,12 +85,12 @@ test('不符合升级条件只禁用升级按钮，离线、临时协助和演�
     const p=panel(null,changes);assert.ok(p.button.disabled);assert.ok(p.button.title.includes(hint))
     assert.ok(find(p.card,'观看与控制'));assert.ok(find(p.card,'控制权限'));await p.preview();assert.deepEqual(p.calls,[])
   }
-  const {updateMode,...demo}=host;assert.equal(find(panel().deviceCard(demo),'静默升级'),undefined)
+  const {updateMode,...demo}=host;assert.equal(find(panel().deviceCard(demo),'远程升级'),undefined)
 })
 
 test('仅接受相同主机、模式及起始版本的有效升级预览；忙碌或已最新不允许安装',async()=>{
   for(const [patch,hint] of [[{id:'other'},'状态已改变'],[{name:'other'},'状态已改变'],[{mode:'legacy'},'状态已改变'],
-    [{from:'1.0.0'},'状态已改变'],[{target:'1.0.0'},'有效'],[{target:'01.2.3'},'核实目标版本'],[{confirmation:null},'有效'],
+    [{from:'1.0.0'},'状态已改变'],[{target:'1.0.0'},'升级确认无效'],[{target:'01.2.3'},'核实目标版本'],[{confirmation:null},'升级确认无效'],
     [{reason:'USB 租约占用',confirmation:null},'USB 租约占用'],[{target:plan.from,reason:'已是最新版本',confirmation:null},'已是最新版本']]){
     const p=panel(()=>({...plan,...patch}));await p.preview()
     assert.ok(p.submit.hidden);assert.ok(p.content().includes(hint),hint);await p.confirm();assert.deepEqual(p.calls,[req])
@@ -124,6 +128,7 @@ test('查询失败或提交遇到冲突、超时和无效回执不重放，要�
     })
     await p.preview();await p.confirm();await p.confirm();assert.ok(p.dialog.open&&p.submit.hidden)
     assert.match(p.content(),mode==='preview'?/未发送安装请求/:mode==='conflict'?/设备正在使用/:/无法确认/)
+    if(mode==='conflict')assert.doesNotMatch(p.content(),/勿重复提交/)
     const applied=mode==='preview'?0:1
     assert.equal(p.calls.length,1+applied);assert.equal(p.refreshes(),applied)
   }
@@ -148,14 +153,43 @@ test('升级进度保持在线状态和操作入口，安装掉线后要等待�
     const job={from:plan.from,target:plan.target,state,mode:'native'}
     if(state==='failed')job.reason='<b>安装包校验失败</b>'
     const row={...host,clientUpdate:job},summary=p.summarize(row),card=p.hostButton(row.id);p.fillHost(card,summary)
-    assert.equal(summary.state,'live');assert.match(text(card),/在线.*SSH/);assert.ok(text(card).includes(label))
-    p.update(row);assert.ok(text(p.card).includes(label));assert.equal(p.button.disabled,!['succeeded','failed','unknown'].includes(state))
+    assert.equal(summary.state,'live');assert.match(text(card),/在线.*SSH/)
+    p.update(row);assert.equal(p.button.disabled,!['succeeded','failed','unknown'].includes(state))
+    if(state==='succeeded'){
+      assert.doesNotMatch(text(card)+text(p.card),/升级成功/);assert.match(text(p.el('#update-toast')),/升级成功/)
+    }else assert.ok(text(card).includes(label)&&text(p.card).includes(label))
     if(state==='failed')assert.ok(text(p.card).includes(job.reason))
     if(p.button.disabled)await p.preview()
     for(const action of ['观看与控制','控制权限','USB 设备','性能','编辑','单机令牌'])assert.ok(find(p.card,action),action)
     if(state==='reconnecting')assert.match(text(p.deviceCard({...row,online:false})),/离线.*等待重连/)
   }
   assert.deepEqual(p.calls,[])
+})
+
+test('只在新成功时短暂提示，刷新、重绘和历史回执不再显示',()=>{
+  const finished={...host,clientUpdate:{state:'succeeded',from:plan.from,target:plan.target},health:{version:plan.target}}
+  const p=panel(undefined,finished),toast=p.el('#update-toast')
+  const card=p.hostButton(host.id);p.fillHost(card,p.summarize(finished))
+  assert.doesNotMatch(text(card)+text(p.card),/升级成功/)
+  assert.equal(p.card.querySelector('.update-status').hidden,true)
+  p.announceUpgrades([], [finished]);p.announceUpgrades([finished],[{...finished}])
+  assert.equal(toast.children.length,0)
+  const reconnect={...finished,online:false,clientUpdate:{...finished.clientUpdate,state:'reconnecting'}}
+  p.announceUpgrades([reconnect],[finished]);assert.ok(text(toast).includes(host.name))
+  assert.match(text(toast),/升级成功 · v1[.]10[.]0/)
+  p.expire();p.announceUpgrades([finished],[finished]);assert.equal(toast.children.length,0)
+  const next={...finished,clientUpdate:{state:'succeeded',from:plan.target,target:'1.11.0'}}
+  p.announceUpgrades([finished],[next]);assert.match(text(toast),/升级成功 · v1[.]11[.]0/)
+})
+
+test('同轮完成的多台设备合并提示，保留失败信息，不覆盖页面错误',()=>{
+  const p=panel(),toast=p.el('#update-toast'),notice=p.el('#notice')
+  notice.textContent='同步失败'
+  const before=['one','two','three'].map(id=>({...host,id,clientUpdate:{state:'installing',target:plan.target}}))
+  const after=before.map(row=>({...row,clientUpdate:{...row.clientUpdate,state:row.id==='two'?'failed':'succeeded'}}))
+  p.announceUpgrades(before,after);assert.match(text(toast),/2 台设备升级成功/)
+  p.expire();assert.equal(toast.children.length,0);assert.equal(notice.textContent,'同步失败')
+  p.announceUpgrades(after,after.slice().reverse());assert.equal(toast.children.length,0)
 })
 
 test('服务端直传：明确来源和大小、分发进度与有效终态；客户端自取提示兼容来源',async()=>{
@@ -195,7 +229,9 @@ test('管理页与真实任务管理器联调：在用仅提示，提交与安�
     tasks.disconnected(id,peer);live.delete(id)
     p.update({online:false,clientUpdate:tasks.describe(id)});assert.match(text(p.card),/等待重连/)
     const fresh={...peer,version:target,updateTransport:'native'};live.set(id,fresh);tasks.connected(id,fresh)
-    p.update({online:true,health:{version:target},clientUpdate:tasks.describe(id)});assert.match(text(p.card),/升级成功/)
+    p.update({online:true,health:{version:target},clientUpdate:tasks.describe(id)})
+    assert.match(text(p.el('#update-toast')),/升级成功/);assert.doesNotMatch(text(p.card),/升级成功/)
+    p.expire();p.update({clientUpdate:tasks.describe(id)});assert.equal(p.el('#update-toast').children.length,0)
   }
 })
 

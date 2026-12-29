@@ -445,10 +445,10 @@ sealed class Tray : ApplicationContext {
         form.Controls.Add(new TextBox {ReadOnly=true,Multiline=true,TabStop=false,Text=(string)m["reason"],
             BackColor=Color.FromArgb(245,247,250),ForeColor=ink,Bounds=new Rectangle(25,155,424,82),
             ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.FixedSingle});
-        var hint=new Label {Text="按住 1 秒后松开以同意",
+        var hint=new Label {Text="按住按钮 1 秒后松开。",
             ForeColor=muted,Bounds=new Rectangle(25,248,425,55)};form.Controls.Add(hint);
         var deny=new Button {Text="拒绝",TabIndex=0,Bounds=new Rectangle(25,317,122,43),UseVisualStyleBackColor=true};
-        string approve="按住 1 秒后松开 · 开启并保留";
+        string approve="开启并保留";
         var allow=new Button {Text=approve,TabStop=false,Bounds=new Rectangle(160,317,289,43),
             BackColor=Color.FromArgb(31,95,220),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
         allow.FlatAppearance.BorderSize=0;form.Controls.Add(deny);form.Controls.Add(allow);
@@ -472,7 +472,7 @@ sealed class Tray : ApplicationContext {
                 e.Button==MouseButtons.Left && allow.ClientRectangle.Contains(e.Location) && LocalPointer(form);
             hold.Reset();
             if(accepted)form.Close();
-            else hint.Text="请按住 1 秒后松开，或在管理页确认。";
+            else hint.Text="未确认。请按住 1 秒后松开，或到管理页确认。";
         };
         deny.Click+=delegate{form.Close();};form.CancelButton=deny;
         form.FormClosed+=delegate{
@@ -634,7 +634,7 @@ sealed class Tray : ApplicationContext {
                 temporary=m.ContainsKey("temporary") && (bool)m["temporary"];
                 if(mode!="online"||paused||temporary||m.ContainsKey("allowAccessRequests")&&!(bool)m["allowAccessRequests"])DismissAccess();
                 int cleanupIssues=m.ContainsKey("usbCleanupIssues")?Convert.ToInt32(m["usbCleanupIssues"]):0;
-                if(cleanupIssues>0 && !usbCleanupNotified)Tell("USB 清理未确认，请打开面板检查本机设备状态。");
+                if(cleanupIssues>0 && !usbCleanupNotified)Tell("USB 设备归还未确认，请检查设备状态。");
                 usbCleanupNotified=cleanupIssues>0;
                 disconnect.Text=!temporary?"断开连接":mode=="waiting"||mode=="connecting"?"取消协助":"结束协助";
                 bool trusted=(bool)m["master"] && (bool)m["ssh"];
@@ -650,13 +650,13 @@ sealed class Tray : ApplicationContext {
                 else if(mode=="waiting") PaintStatus("等待协助配对",Color.MediumSlateBlue);
                 else if(mode=="online") {
                     if(!temporary && !unattended && !cancelRequested) Unattended(true);
-                    if(!trusted)PaintStatus("已连接 · 保留旧授权限制",Color.DarkOrange);
+                    if(!trusted)PaintStatus((bool)m["master"]?"已连接 · SSH 已关闭":"已连接 · 远程访问已关闭",Color.DarkOrange);
                     else if(viewers>0)PaintStatus((temporary?"临时协助 · ":"")+"屏幕共享中 · "+viewers+" 人观看",Color.OrangeRed);
                     else PaintStatus((temporary?"临时协助中 · ":"已连接 · ")+desktopLabel,temporary?Color.MediumSlateBlue:Color.FromArgb(33,104,239));
                 }
                 else if(mode=="retrying") PaintStatus("正在自动重连",Color.RoyalBlue);
                 else if(mode=="connecting") PaintStatus("连接中",temporary?Color.MediumSlateBlue:Color.RoyalBlue);
-                else PaintStatus(trusted?"未连接":"未连接 · 保留旧授权限制",Color.SlateGray);
+                else PaintStatus("未连接",Color.SlateGray);
                 if(!String.IsNullOrEmpty(updateId)){
                     try{using(var ok=EventWaitHandle.OpenExisting(updateId))ok.Set();}catch(WaitHandleCannotBeOpenedException){}
                     updateId=null;

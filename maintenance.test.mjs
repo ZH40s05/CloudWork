@@ -23,7 +23,8 @@ test('旧版或不匹配的助手不可运行，组件维护仅允许固定命�
   await assert.rejects(maintainUsb(app,'install',run))
   writeFileSync(meta,JSON.stringify({usbMaintenanceSha256:createHash('sha256').update('fixture').digest('hex')}))
   await assert.rejects(maintainUsb(app,'--service',run))
-  await maintainUsb(app,'install',run);await maintainUsb(app,'remove',run)
+  assert.equal(await maintainUsb(app,'install',run),'USB 助手已安装。')
+  assert.equal(await maintainUsb(app,'remove',run),'USB 助手已移除。')
   assert.deepEqual(calls.map(([file,args,o])=>[file,args,o.shell]),[[exe,['--install','--app',app],false],[exe,['--uninstall'],false]])
   writeFileSync(exe,'changed');await assert.rejects(maintainUsb(app,'install',run));assert.equal(calls.length,2)
 })
@@ -35,7 +36,9 @@ test('组件探测区分未安装、仅助手和主控就绪，不执行附加�
       if(calls.length>i)throw Error()
       return {out:'{"helper":true}'}
     })
-    assert.match(info,[/助手未就绪/,/接收主控未就绪/,/接收主控可读取/][i])
+    if(i===0)assert.match(info,/助手未响应.*安装或修复助手/)
+    if(i===1)assert.match(info,/接收主控未就绪.*接收远端 USB 设备/)
+    if(i===2)assert.equal(info,'USB 助手和接收主控均正常。')
     assert.deepEqual(calls,[['cloudwork-status'],['port']].slice(0,i+1))
   }
 })
@@ -60,6 +63,14 @@ test('主控已就绪不提权，缺少时单次启动，授权取消不重试',
   await assert.rejects(run(),/取消/);assert.equal(starts,1)
   exit=0;await run();assert.equal(starts,2);await run();assert.equal(starts,2)
   state='missing';await assert.rejects(run(),/未响应/);assert.equal(starts,2)
+})
+test('安装完成后助手仍未响应，开启接收不能把安装成功当作失败原因',async()=>{
+  await assert.rejects(prepareReceiver('app','pipe',()=>true,{
+    inspect:async()=>'missing',installed:()=>false,install:async()=>0
+  }),/助手未响应/)
+  await assert.rejects(prepareReceiver('app','pipe',()=>true,{
+    inspect:async()=>'missing',installed:()=>false,install:async()=>3
+  }),/已取消管理员授权/)
 })
 test('配对、共享开关、重连不安装组件；维护只在断开时显式执行，且不修改权限',async t=>{
   const root=folder(t),calls=[],events=[]

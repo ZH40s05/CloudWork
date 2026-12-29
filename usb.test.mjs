@@ -1,6 +1,7 @@
 import {credential,identity,introduce} from './pair-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {runInNewContext} from 'node:vm'
 import {frame,unframe,validateUsb} from './packages/protocol/usb.mjs'
 import {createUsbRouter} from './server/usb.mjs'
 import {hub} from './server/hub.mjs'
@@ -16,6 +17,105 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 test('USB/IP 帧带租约标识并保持二进制载荷',()=>{
   const id='123e4567-e89b-12d3-a456-426614174000',payload=Buffer.from([0,1,2,255]),packet=frame(id,payload),decoded=unframe(packet)
   assert.equal(decoded.leaseId,id);assert.deepEqual(decoded.payload,payload);assert.equal(unframe(Buffer.from('bad')),null)
+})
+function usbPanel(api){
+  const html=readFileSync(new URL('./server/usb-view.js',import.meta.url),'utf8')
+  const node=(tag,cls='',text='')=>({tag,cls,text,children:[],isConnected:true,
+    get firstChild(){return this.children[0]},get firstElementChild(){return this.firstChild},
+    append(...items){this.children.push(...items)},add(item){this.children.push(item)},prepend(item){this.children.unshift(item)},
+    replaceChildren(...items){this.children=items},after(){},setAttribute(){},classList:{toggle(){}}})
+  const flatten=el=>typeof el==='string'?[{text:el}]:[el,...(el.children??[]).flatMap(flatten)]
+  const words=el=>flatten(el).map(x=>x.text).join(' ')
+  let queued,area,now=100000,notice
+  const document={hidden:false},dialog={open:false}
+  const page=runInNewContext(html+';({renderUsb,syncUsb})',{node,icon:node,Option:class {},api,
+    el:s=>s.startsWith('#usb')?area:null,document,dialog,view:'devices',busy:false,saving:false,
+    Date:class extends Date{static now(){return now}},queueMicrotask:fn=>{queued=fn},
+    btn:(text,click)=>Object.assign(node('button','',text),{click}),
+    promptFor:(_,items,action,submit)=>Object.assign(dialog,{open:true,items,action,submit:async values=>{
+      try{await submit(values)}finally{dialog.open=false}
+    }}),message(text){notice=text}
+  })
+  return {document,dialog,flatten,words,sync:page.syncUsb,age:ms=>now+=ms,notice:()=>notice,
+    mount(id=null){
+      if(area)area.isConnected=false
+      queued=null;area=node('div');page.renderUsb(area,id)
+      return {box:area,load:queued?.()}
+    }}
+}
+test('USB 管理页按需显示真实驱动服务，临时共享须了解影响并明确勾选',async()=>{
+  const device={busid:'1-2',raw:'Device',shared:false,compatibility:'unverified',
+    driver:'BusSvc',functionDrivers:['NewService','NEWSERVICE','OtherService','']}
+  const rows=[{id:'src',online:true,usb:{lifecycle:1,enabled:true,canExport:true,devices:[device,
+    {busid:'1-3',raw:'Legacy',compatibility:'known-driver'}]}},{id:'dst',online:true,usb:{lifecycle:1,enabled:true,canImport:true}}]
+  const sent=[];let lost=false
+  const {mount,flatten,words,dialog,notice}=usbPanel(async(path,args)=>{
+    if(path==='usb-devices')return {devices:rows}
+    sent.push([path,args])
+    if(lost)throw Object.assign(Error('请刷新状态后再操作。'),{unconfirmed:true})
+    return {state:'attached'}
+  })
+  const {box,load}=mount();await load
+  assert.doesNotMatch(words(box),/兼容性|已识别驱动|需绑定/);assert.match(words(box),/未共享/)
+  const info=flatten(box).filter(el=>el.tag==='details');assert.equal(info.length,1)
+  assert.match(words(info[0]),/设备驱动服务：BusSvc.*接口驱动服务：NewService、OtherService/)
+  flatten(box).find(el=>el.text==='共享到…').click()
+  assert.ok(dialog.items.flatMap(flatten).some(el=>el.type==='checkbox'&&el.required))
+  assert.match(dialog.items.map(words).join(' '),/原电脑暂时无法使用/)
+  await dialog.submit({target:'dst'});assert.deepEqual(sent,[])
+  assert.equal(notice(),'请先确认允许临时共享此设备。')
+  await box.refreshUsb();flatten(box).find(el=>el.text==='共享到…').click()
+  await dialog.submit({target:'dst',bind:'on'});assert.equal(sent.length,1)
+  assert.equal(sent[0][0],'usb-move');assert.equal(sent[0][1].bind,true)
+  assert.equal(notice(),'接收主机已连接此设备。')
+  lost=true;await box.refreshUsb();flatten(box).find(el=>el.text==='共享到…').click()
+  await dialog.submit({target:'dst',bind:'on'});assert.equal(sent.length,2)
+  assert.equal(notice(),'未收到操作结果，请核对两台电脑上的设备状态。')
+})
+test('USB 预取、总览与单机视图合并读取，前后台刷新不清空原列表',async()=>{
+  let count=0,gate=Promise.withResolvers(),ports=[{busid:'1-2',raw:'鼠标',driver:'HID'}]
+  const ui=usbPanel(async path=>{
+    assert.equal(path,'usb-devices');count++
+    await gate.promise
+    return {devices:[{id:'src',online:true,health:{age:count},usb:{lifecycle:1,enabled:true,canExport:true,devices:ports}}]}
+  })
+  const warm=ui.sync();ui.sync();assert.equal(count,1)
+  const old=ui.mount(),host=ui.mount('src');assert.equal(count,1)
+  gate.resolve();await Promise.all([warm,old.load,host.load])
+  assert.doesNotMatch(ui.words(old.box),/鼠标/);assert.match(ui.words(host.box),/鼠标/)
+  const {box,load}=ui.mount();assert.equal(load,undefined);assert.match(ui.words(box),/鼠标/)
+  const details=()=>ui.flatten(box).find(el=>el.tag==='details')
+  const first=details();first.open=true
+  await ui.sync();assert.equal(count,1)
+  ui.age(5000);ui.document.hidden=true;await ui.sync();ui.document.hidden=false
+  ui.dialog.open=true;await ui.sync();ui.dialog.open=false;assert.equal(count,1)
+  gate=Promise.withResolvers();const next=ui.sync();ui.sync();await box.refreshUsb()
+  assert.equal(count,2);assert.equal(details(),first);assert.match(ui.words(box),/鼠标/)
+  gate.resolve();await next;assert.equal(details(),first)
+  ports=[...ports,{busid:'2-3',raw:'键盘'}];await box.refreshUsb()
+  assert.match(ui.words(box),/键盘/);assert.ok(details().open)
+  gate=Promise.withResolvers();const failed=box.refreshUsb();gate.reject(Error('读取失败'));await failed
+  assert.match(ui.words(box),/键盘/);assert.ok(details().open)
+  gate=Promise.withResolvers();gate.resolve();ports=[];await box.refreshUsb()
+  assert.doesNotMatch(ui.words(box),/键盘|鼠标/);assert.match(ui.words(box),/未发现可共享/)
+})
+test('USB 共享提交必须重新读端口，确认前发起的迟到刷新不能覆盖结果',async()=>{
+  const delay=Promise.withResolvers(),writes=[];let reads=0
+  const ui=usbPanel(async (path,args)=>{
+    if(path!=='usb-devices'){writes.push([path,args]);return {state:'attached'}}
+    const n=++reads
+    if(n===2)await delay.promise
+    const raw=n===1?'原设备':n===2?'过期结果':'替换后的设备'
+    return {devices:[{id:'src',online:true,usb:{enabled:true,canExport:true,lifecycle:1,devices:[{busid:'1-1',raw,shared:false}]}},
+      {id:'dst',online:true,usb:{enabled:true,canImport:true,lifecycle:1}}]}
+  })
+  const {box,load}=ui.mount();await load
+  ui.age(5000);const slow=ui.sync()
+  ui.flatten(box).find(el=>el.text==='共享到…').click()
+  await ui.dialog.submit({target:'dst',bind:'on'});await new Promise(setImmediate)
+  assert.deepEqual(writes,[]);assert.match(ui.notice(),/状态发生变化/);assert.equal(reads,4)
+  delay.resolve();await slow;assert.match(ui.words(box),/替换后的设备/)
+  assert.match(ui.words(ui.mount('src').box),/替换后的设备/)
 })
 test('USB/IP 未验证驱动直接流转，接管失败返回源端原因，确认清理后仍可尝试',async()=>{
   const requests=[],usb={canExport:true,canImport:true,lifecycle:1},args={source:'a',target:'b',busid:'3-8'}

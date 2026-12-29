@@ -284,7 +284,7 @@ class _PanelState extends State<Panel> {
           activeId = null;
           result = {
             'state': 'timeout',
-            'text': probe ? '检查没有响应，请确认网络后重试。' : '尚未收到保存结果。请在首页确认记录，或重新检查。',
+            'text': probe ? '请检查网络后重试。' : '请在首页确认是否已保存。',
           };
         });
       });
@@ -521,8 +521,8 @@ class _PanelState extends State<Panel> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(paired ? '移除服务器？' : '删除服务器？'),
-        content: Text(paired ? '$url\n断开并移除配对？' : '$url\n删除这台服务器？'),
+        title: Text(paired ? '断开并移除配对？' : '删除已保存的地址？'),
+        content: Text(url),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -1289,7 +1289,7 @@ class _PanelState extends State<Panel> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              'USB 清理未确认 · $usbCleanupIssues 项',
+              'USB 归还未确认 · $usbCleanupIssues 项',
               style: TextStyle(color: colors.error, fontSize: 14),
             ),
           ),
@@ -2046,7 +2046,7 @@ class _PanelState extends State<Panel> {
     if (pending) {
       primary = OutlinedButton(
         onPressed: committing ? null : back,
-        child: Text(committing ? '正在保存…' : '取消检查'),
+        child: Text(committing ? '保存' : '取消检查'),
       );
     } else if (untrusted) {
       final valid = RegExp(r'^[A-F0-9]{4}( [A-F0-9]{4}){5}$').hasMatch(code);
@@ -2109,15 +2109,13 @@ class _PanelState extends State<Panel> {
         );
     }
     final message = changed
-        ? '服务器身份已变更，核实后请重新添加'
-        : needsDisconnect
-        ? '请先断开当前连接'
-        : knownReady
-        ? '新绑定成功后替换原配对'
+        ? '请与管理员核实后再添加。'
+        : knownReady && !needsDisconnect && bound && target != pairedUrl
+        ? '新配对成功后将替换原配对。'
         : legacy
-        ? '旧版服务器不支持检查'
+        ? '旧版服务器不支持检查。'
         : ready
-        ? '可保存到首页'
+        ? ''
         : offline && adding
         ? result['text'] as String? ?? '检查网络或服务器状态'
         : result['text'] as String? ?? '请检查地址或稍后重试。';
@@ -2189,12 +2187,7 @@ class _PanelState extends State<Panel> {
               ),
             ),
             const SizedBox(height: 13),
-            if (pending)
-              Text(
-                committing ? '正在保存…' : '正在核对身份…',
-                style: TextStyle(color: muted, fontSize: 14),
-              )
-            else if (untrusted) ...[
+            if (!pending && untrusted) ...[
               Text(
                 '请与「服务器设置」中的核对码比对',
                 style: TextStyle(color: muted, height: 1.45, fontSize: 14),
@@ -2225,7 +2218,7 @@ class _PanelState extends State<Panel> {
                   ),
                 ),
               ),
-            ] else
+            ] else if (!pending && message.isNotEmpty)
               hintCard(
                 message,
                 warning: bad && !legacy,

@@ -127,9 +127,9 @@ export async function windowsUsbState(helper,request=runHelper){
 }
 export async function probeWindowsUsb(helper,request=runHelper){
   const state=await windowsUsbState(helper,request)
-  if(state==='missing')return '助手未就绪，请先检查本机 USB 组件。'
-  if(state==='controller')return '助手可用，接收主控未就绪。请在本机关闭再开启接收。'
-  return '助手可用，接收主控可读取。实际使用仍需本机权限。'
+  if(state==='missing')return 'USB 助手未响应。请在托盘的「USB 组件」中选择「安装或修复助手」。'
+  if(state==='controller')return 'USB 助手正常，接收主控未就绪。请重新开启「接收远端 USB 设备」。'
+  return 'USB 助手和接收主控均正常。'
 }
 
 const inactive=()=>Error('USB/IP 未启用，或端点已暂停、断开或取消')

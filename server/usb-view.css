@@ -1,7 +1,10 @@
+main:has(.uv){scrollbar-gutter:stable}
 .uv{min-width:0;container-type:inline-size}
 .uv-row{display:flex;align-items:center;gap:12px;min-width:0}
 .uv>.uv-row{flex-wrap:wrap;margin-bottom:9px;gap:9px}
 .uv>.uv-row>:first-child{margin-right:auto}
+.uv>.uv-row>small{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){.uv>.uv-row button:disabled svg{animation:spin 1s linear infinite}}
 .uv .uv-row button{flex:none;min-height:32px;padding:5px 11px;font-size:14px}
 .uv-content,.uv-group{display:grid;grid-template-columns:minmax(0,1fr)}
 .uv-content{gap:12px}
@@ -12,6 +15,8 @@
 .uv-group svg{color:var(--accent);width:19px;height:19px}
 .uv-name{flex:1;min-width:0;overflow-wrap:anywhere;unicode-bidi:plaintext}
 .uv-name small{display:block;margin-top:3px;font-size:14px}
+.uv-driver{margin-top:4px;font-size:13px;color:var(--muted)}
+.uv-driver summary{width:fit-content;cursor:pointer;color:var(--accent)}
 .uv-status:not(:empty){margin:16px 0}
 .uv-target{font:inherit;min-width:0;width:100%;border-radius:9px;border:1px solid var(--line);color:var(--text);background:var(--bg);padding:10px}
 .uv-accept{grid-template-columns:auto 1fr;align-items:start;font-size:14px}

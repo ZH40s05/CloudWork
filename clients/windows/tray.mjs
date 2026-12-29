@@ -298,7 +298,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     if(download||installing){
       if(!automatic){
         if(download&&!download.remote)download.manual=true
-        send({type:'update',text:'已有更新任务，空闲时将静默安装。'})
+        send({type:'update',text:'更新正在进行中。'})
       }
       return true
     }
@@ -306,25 +306,26 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     const job=download={manual:!automatic,ticket:generation}
     const allowed=()=>!closing&&(job.manual||job.ticket===generation)
     try{
-      if(job.manual)send({type:'update',text:`正在下载 ${release.tag_name}，校验通过后将自动安装。`})
+      if(job.manual)send({type:'update',text:`正在下载 ${release.tag_name}，校验后将自动安装。`})
       const bytes=await downloadInstaller(release)
       let notified=false
       while(allowed()){
         if(!occupied()&&(!session||!session.temporary&&session.state==='online')&&(idle??activity.idle)(job.manual?0:60000)){
-          if(unfinishedUsb(root)){send({type:'updateFailed',text:'USB 清理未确认，未安装。'});return true}
+          if(unfinishedUsb(root)){send({type:'updateFailed',text:'USB 设备归还未确认，已取消本次安装。'});return true}
           rememberAttempt(release.tag_name)
           installing=true
           await install(root,bytes)
           return true
         }
         if(job.manual&&!notified){
-          send({type:'update',text:'下载已校验。等待远程操作结束并解除暂停或重连后安装。'})
+          const wait=session?.temporary?'临时协助结束':session?.paused?'恢复控制':session&&session.state!=='online'?'重新连接':'远程操作结束'
+          send({type:'update',text:`等待${wait}后安装更新。`})
           notified=true
         }
         await delay(1000)
       }
     }catch{
-      const text=installing?'无法启动安装，请退出占用程序后重试。':'下载或校验失败，未安装。请稍后重试。'
+      const text=installing?'无法启动安装，请退出占用程序后重试。':'更新包下载或校验失败，请稍后重试。'
       installing=false
       if(allowed())send({type:'updateFailed',text})
     }finally{download=undefined}
