@@ -61,6 +61,8 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 #keys .server-check{margin-top:13px;padding:13px 15px;border-radius:10px;background:var(--sub)}.server-check>p:first-child{margin:0}.server-check button{min-width:96px;background:var(--bg)}.server-check button:hover{background:var(--hover)}
 .server-check code{display:block;margin-top:4px;font:600 16px/1.5 ui-monospace,Consolas,monospace;color:var(--accent);overflow-wrap:normal;text-wrap:balance;user-select:all}
 .update-status{margin-top:12px;padding:9px 12px;border-radius:9px;background:var(--sub);font-variant-numeric:tabular-nums}.update-id{display:block;overflow-wrap:anywhere;user-select:all}
+#update-toast:not(:empty){position:fixed;inset:auto 0 max(22px,env(safe-area-inset-bottom)) 0;margin:auto;display:flex;align-items:center;gap:7px;width:max-content;max-width:min(440px,92vw);z-index:30;padding:9px 15px;border:1px solid var(--line);border-radius:24px;background:var(--bg);color:var(--text);font-size:14px;box-shadow:0 4px 20px #031b4524;pointer-events:none;white-space:nowrap}
+#update-toast:not(:empty)::before{content:'✓';color:var(--accent);font-weight:700}
 .device-head .actions{max-width:100%}@media(max-width:630px){.device-head>.grow{flex-basis:100%}.device-head>.actions{margin-top:5px}}
 #access-inbox:not([hidden]){display:grid;gap:10px;margin-bottom:20px}
 .ask-line{border:1px solid var(--line);border-inline-start:3px solid var(--blue);border-radius:12px;background:var(--sub);padding:15px 17px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
@@ -75,10 +77,13 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 .mt-tools small,.mt-top small,.mt-strip small,.mt-tile>small{font-size:14px}.mt-top strong{overflow-wrap:anywhere}
 @container (max-width:390px){.mt-host>div{padding:10px 5px}.mt-host strong{font-size:17px}.mt-host{gap:6px}}
 
+main:has(.uv){scrollbar-gutter:stable}
 .uv{min-width:0;container-type:inline-size}
 .uv-row{display:flex;align-items:center;gap:12px;min-width:0}
 .uv>.uv-row{flex-wrap:wrap;margin-bottom:9px;gap:9px}
 .uv>.uv-row>:first-child{margin-right:auto}
+.uv>.uv-row>small{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){.uv>.uv-row button:disabled svg{animation:spin 1s linear infinite}}
 .uv .uv-row button{flex:none;min-height:32px;padding:5px 11px;font-size:14px}
 .uv-content,.uv-group{display:grid;grid-template-columns:minmax(0,1fr)}
 .uv-content{gap:12px}
@@ -89,6 +94,8 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 .uv-group svg{color:var(--accent);width:19px;height:19px}
 .uv-name{flex:1;min-width:0;overflow-wrap:anywhere;unicode-bidi:plaintext}
 .uv-name small{display:block;margin-top:3px;font-size:14px}
+.uv-driver{margin-top:4px;font-size:13px;color:var(--muted)}
+.uv-driver summary{width:fit-content;cursor:pointer;color:var(--accent)}
 .uv-status:not(:empty){margin:16px 0}
 .uv-target{font:inherit;min-width:0;width:100%;border-radius:9px;border:1px solid var(--line);color:var(--text);background:var(--bg);padding:10px}
 .uv-accept{grid-template-columns:auto 1fr;align-items:start;font-size:14px}
@@ -176,7 +183,8 @@ dialog h2:before{content:'演示 · ';color:var(--blue)}
 <section class="box server-check"></section>
 <section class="box"><div class="head"><div><h3>MCP 接入</h3><p><code id="endpoint"></code></p></div><button id="client">签发统一令牌</button></div></section>
 <section class="box" id="server-usb"><h3>服务器本机 USB/IP</h3><div class="group"><label class="switch">共享本地 USB 设备<input id="server-usb-enabled" type="checkbox" role="switch" disabled></label><label class="switch">接收远端 USB 设备<input id="server-usb-receive" type="checkbox" role="switch" disabled></label></div><small id="server-usb-state">正在读取设置…</small></section>
-<footer>v0.5.14 · 模拟环境</footer></section></div></main>
+<footer>v0.5.15 · 模拟环境</footer></section></div></main>
+<div id="update-toast" role="status" aria-atomic="true"></div>
 <dialog aria-labelledby="heading"><form method="dialog" autocomplete="off"><h2 id="heading"></h2><div id="fields" class="stack"></div><output role="alert"></output><div class="actions"><button type="button" id="cancel">取消</button><button id="submit" class="primary" type="submit">保存</button></div></form></dialog>
 <script type="module">
 document.querySelector('#theme').onclick=()=>{
@@ -222,7 +230,7 @@ function demoMetrics(d,full=false,processes=false){
 function demoSnapshot(d){
   const live=d.online&&!d.paused
   return {...d,access:d.online?{...d.access}:null,usbReady:live&&d.access.usbReceive,usbExportReady:live&&d.access.usb,
-    health:d.online?{version:'0.5.14 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
+    health:d.online?{version:'0.5.15 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
     preview:{supported:true,allowed:live,control:d.access.foreground,touch:true},monitor:live?demoMetrics(d):null}
 }
 function demoInventory(){
@@ -470,7 +478,10 @@ function permissions(device,box){
       const updated=await api('access',{id,key,value})
       devices=devices.map(d=>d.id===id?updated:d)
     }catch(e){message(e.message)}
-    finally{saving=false;if(selected===id&&tab==='access')detailKey='';renderDevices();refresh()}
+    finally{
+      if(key==='usb'||key==='usbReceive')invalidateUsb()
+      saving=false;if(selected===id&&tab==='access')detailKey='';renderDevices();refresh()
+    }
   }
   const desktop=node('div','group desktop'),usb=node('div','group usb-group')
   desktop.append(node('strong','','桌面控制'))
@@ -524,14 +535,33 @@ const updateStages={
   fetching:['服务器取包',''],
   sending:['正在分发',''],
   verifying:['已校验',''],
-  waiting:['等待安装','等待空闲，请先结束远程操作和观看，归还 USB 设备。'],
+  waiting:['等待安装','设备空闲后自动安装。'],
   installing:['正在安装',''],
   reconnecting:['等待重连',''],
   succeeded:['升级成功',''],
   failed:['升级失败','请检查设备状态和网络后重新预览。'],
-  unknown:['结果待核实','请核实设备上的版本和安装状态，不要重复提交。']
+  unknown:['结果待核实','请先查看设备上的版本，避免重复安装。']
 }
 const updateLabel=state=>Object.hasOwn(updateStages,state)?updateStages[state]:updateStages.unknown
+// Completed jobs stay on the Hub for a day. Announce transitions, not snapshots.
+let upgradeTimer
+function announceUpgrades(previous,rows){
+  if(!previous.length)return
+  const prior=new Map(previous.map(d=>[d.id,d.clientUpdate]))
+  const done=rows.filter(({id,clientUpdate:job})=>{
+    if(job?.state!=='succeeded'||!prior.has(id))return false
+    const old=prior.get(id)
+    return old?.state!=='succeeded'||old.target!==job.target
+  })
+  if(!done.length)return
+  const toast=el('#update-toast')
+  if(done.length===1){
+    const d=done[0]
+    toast.replaceChildren(node('bdi','truncate',deviceLabel(d)),'升级成功 · v'+d.clientUpdate.target)
+  }else toast.replaceChildren(done.length+' 台设备升级成功')
+  clearTimeout(upgradeTimer)
+  upgradeTimer=setTimeout(()=>toast.replaceChildren(),4000)
+}
 function updateTitle(job,version){
   if(job.state==='failed'&&job.target===version)return '已更新至目标版本'
   if(job.state==='sending'&&Number.isSafeInteger(job.received)&&Number.isSafeInteger(job.size)&&job.size>0&&job.received>=0&&job.received<=job.size)
@@ -542,8 +572,8 @@ const updateVersion=v=>typeof v==='string'&&/^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\
 function updateBlocker(d){
   if(d.awaitingUpdate)return d.awaitingUpdate
   if(d.clientUpdate&&!['succeeded','failed','unknown'].includes(d.clientUpdate.state))return '已有升级任务。'
-  if(d.temporary)return '临时协助不支持静默升级。'
-  if(!d.online)return '设备上线后才能静默升级。'
+  if(d.temporary)return '临时协助不支持远程升级。'
+  if(!d.online)return '设备上线后才能远程升级。'
   if(d.paused)return '请先在设备上解除暂停。'
   if(!d.access?.master||!d.access.ssh)return 'SSH 不可用'
   if(!updateVersion(d.health?.version)||!['push','native','legacy'].includes(d.updateMode))return '请在设备上更新'
@@ -552,16 +582,16 @@ function updateBlocker(d){
 function updateControl(box,actions,d){
   // The static demo has neither updateMode nor a real administrator API.
   if(!Object.hasOwn(d,'updateMode'))return
-  const status=node('p','update-status'),button=btn('静默升级',()=>previewUpdate(d.id))
+  const status=node('p','update-status'),button=btn('远程升级',()=>previewUpdate(d.id))
   status.id='update-status';status.setAttribute('role','status')
   button.setAttribute('aria-describedby',status.id);button.setAttribute('aria-haspopup','dialog')
   actions.append(button);box.append(status)
   box.showUpdate=row=>{
     const reason=updateBlocker(row),job=row.clientUpdate
-    button.disabled=!!reason;button.title=reason||(row.updateMode==='push'?'服务器直接分发正式包':'查看可用正式版，确认后静默安装')
+    button.disabled=!!reason;button.title=reason||(row.updateMode==='push'?'查看可用正式版，确认后由服务器直接分发':'查看可用正式版，确认后在远程设备上安装')
     let text=row.awaitingUpdate||''
     const reached=job?.state==='failed'&&job.target===row.health?.version
-    if(job&&!row.awaitingUpdate){
+    if(job&&job.state!=='succeeded'&&!row.awaitingUpdate){
       const label=updateTitle(job,row.health?.version),hint=reached?'':job.reason||updateLabel(job.state)[1]
       text=label+' · v'+job.from+' → v'+job.target+(hint?' · '+hint:'')
     }
@@ -588,21 +618,21 @@ async function previewUpdate(id){
     form.onsubmit=e=>e.preventDefault()
     queueMicrotask(()=>{if(dialog.open)cancel.focus()})
   }
-  promptFor('静默升级客户端',[host,body],'确认静默升级',async()=>{
+  promptFor('远程升级客户端',[host,body],'确认远程升级',async()=>{
     if(!ticket)return
     if(Date.now()>=expires)return ()=>closeOnly(expired)
     if(!sameDevice())return ()=>closeOnly(stale)
     const confirmation=ticket;ticket=null;clearTimeout(timer)
     try{
       const result=await api('client-update',{action:'apply',id,confirmation})
-      if(result?.ok!==true)throw Error('无法确认是否已受理。')
+      if(result?.ok!==true)throw Error('无法确认是否已受理，请先查看设备上的升级状态。')
       return ()=>{dialog.close();checkResult('已受理，正在读取升级进度…')}
     }catch(e){
       // A timeout is not a rejection. Never submit an old ticket twice.
-      return ()=>{closeOnly(e.message+' 请核实设备状态，勿重复提交。');checkResult()}
+      return ()=>{closeOnly(e.message);checkResult()}
     }
   },true)
-  function checkResult(hint='正在核对受理结果，请勿重复提交。'){
+  function checkResult(hint='正在核对升级状态…'){
     const row=current()
     if(row){row.awaitingUpdate=hint;renderDetail()}
     refresh(true) // Only /list reports the outcome, never the acknowledgement.
@@ -618,7 +648,7 @@ async function previewUpdate(id){
     body.replaceChildren(node('strong','','v'+plan.from+' → v'+plan.target+' · GitHub 正式版'))
     if(plan.reason){body.append(node('p','',plan.reason));closeOnly();return}
     if(plan.target.localeCompare(plan.from,'en',{numeric:true})<=0||typeof plan.confirmation!=='string'||!plan.confirmation.trim())
-      throw Error('未获得有效的升级确认，请刷新后重新预览。')
+      throw Error('升级确认无效，请重新预览。')
     if(Date.now()>=expires)throw Error(expired)
     if(plan.mode==='push')body.append(node('p','','服务器直传 · '+(plan.size/1048576).toFixed(1)+' MB · 安装后重启客户端'))
     else body.append(node('p','',plan.mode==='legacy'?'兼容升级 · 将通过 SSH 安装并重启客户端。':'客户端从 GitHub 下载，安装后重启客户端。'))
@@ -935,7 +965,9 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   showPower(card.querySelector('.power'),d)
   const tags=card.lastChild;tags.replaceChildren()
   if(temporary)tags.append(node('span','guest-tag','临时协助'))
-  if(d.clientUpdate)tags.append(node('span','chip',updateTitle(d.clientUpdate,d.health?.version)))
+  const job=d.clientUpdate
+  if(job&&job.state!=='succeeded'&&!(job.state==='failed'&&job.target===d.health?.version))
+    tags.append(node('span','chip',updateTitle(job,d.health?.version)))
   if(live&&access?.master){
     const chips=[]
     if(capabilities.includes('ssh'))chips.push('SSH')
@@ -1059,7 +1091,8 @@ function renderRequests(){
     const why=()=>node('bdi','ask-reason','AI 填写的用途：'+reason)
     const act=async action=>{
       const result=await api('access-requests',{action,requestId,id,capability,...action==='approve'?{persist:true}:{}})
-      message(action==='deny'?'已拒绝本次申请。':result.ready?'客户端已确认权限。':'权限已开启，工具或组件尚未就绪。',true)
+      if(action==='approve'&&(capability==='usb'||capability==='usbReceive'))invalidateUsb()
+      message(action==='deny'?'已拒绝本次申请。':`已开启「${label}」${result.ready?'。':'，组件尚未就绪。'}`,true)
       refresh()
     }
     const review=()=>{
@@ -1067,7 +1100,7 @@ function renderRequests(){
       const countdown=node('time')
       const update=()=>{
         const left=Math.ceil((expiresAt-Date.now())/1000)
-        countdown.textContent='等待答复 · '+Math.max(0,left)+' 秒后自动拒绝'
+        countdown.textContent=Math.max(0,left)+' 秒后自动拒绝'
         if(left<=0&&dialog.open&&fields.contains(countdown)&&!busy){
           dialog.close();message('答复超时，已自动拒绝。');refresh()
         }
@@ -1193,7 +1226,7 @@ for(const [key,input] of Object.entries(usbInputs))input.onchange=async()=>{
   for(const item of Object.values(usbInputs))item.disabled=true
   try{showUsb(await api('usb',{key,value}))}
   catch(e){message(e.message);usbHint.hidden=false;usbHint.textContent='无法确认设置，请刷新后查看。'}
-  finally{saving=false;renderDevices();refresh()}
+  finally{invalidateUsb();saving=false;renderDevices();refresh()}
 }
 
 function switchView(next){
@@ -1230,8 +1263,10 @@ async function refresh(force=false){
     synced=Date.now()
     if(refreshError&&notice.textContent===refreshError)message()
     refreshError=''
+    announceUpgrades(devices,rows)
     devices=rows
     renderDevices()
+    if(view==='devices'||view==='usb')syncUsb()
   })]
   if(!currentDisplay||view==='settings'||view==='keys'||Date.now()-currentDisplay>20000||force)requests.push(api('server-name').then(data=>{
     if(n===epoch)showName(data)
@@ -1276,6 +1311,7 @@ function visibility(){
   tick();let last=Date.now()
   timer=setInterval(()=>{
     tick()
+    if(synced&&(view==='usb'||view==='devices'&&selected&&tab==='usb'))syncUsb()
     if(Date.now()-last>=5000&&!dialog.open&&!opened&&!el('#refresh').disabled){last=Date.now();refresh()}
   },1000)
 }
@@ -1422,19 +1458,49 @@ function renderMetrics(box,d,tab){
 
 ;
 // Admin-only view. Refreshing the inventory never binds, moves or releases a device.
+// One in-memory snapshot for the fleet and per-host views. Never use it to authorize a move.
+const usbInterval=5000,usbWarmInterval=30000
+let usbSnapshot,usbRequest,usbCheckedAt=-Infinity,usbWriting=false
+async function readUsbRows(){
+  const {devices}=await api('usb-devices')
+  if(!Array.isArray(devices))throw Error('未收到有效的 USB 清单，请确认服务器版本。')
+  return devices.map(({id,name,online,paused,temporary,usb,leases})=>({id,name,online,paused,temporary,usb,leases}))
+}
+function invalidateUsb(){
+  usbSnapshot=usbRequest=undefined;usbCheckedAt=-Infinity
+}
+function scanUsb(){
+  if(usbRequest)return usbRequest
+  const request=readUsbRows().then(rows=>{
+    if(request!==usbRequest)return // A write or permission change superseded this scan.
+    return usbSnapshot={rows,key:JSON.stringify(rows),at:Date.now()}
+  }).finally(()=>{
+    if(request===usbRequest){usbRequest=undefined;usbCheckedAt=Date.now()}
+  })
+  return usbRequest=request
+}
+// Reuse the admin page's visibility-aware heartbeat. No timers survive a view change.
+function syncUsb(){
+  if(document.hidden||dialog.open||busy||saving||usbWriting||usbRequest||el('.pv-dialog[open]'))return
+  const panel=el('#usb > div, #detail .pane > div')
+  if(Date.now()-usbCheckedAt<(panel?.refreshUsb?usbInterval:usbWarmInterval))return
+  if(panel?.refreshUsb)return panel.refreshUsb()
+  if(view==='devices')return scanUsb().catch(()=>{}) // Prefetch failures do not interrupt other pages.
+}
+
 function renderUsb(box,id=null){
   const current=()=>box.isConnected&&box.firstElementChild===view
   const view=node('div','uv'),head=node('div','uv-row'),stamp=node('small')
   const refreshButton=btn('刷新清单',()=>load())
   refreshButton.prepend(icon('refresh'))
-  const title=node(id===null?'h1':'h3','',id===null?'USB 设备':'USB 设备与租约')
+  const title=node(id===null?'h1':'h3','',id===null?'USB 设备':'USB 设备与共享')
   head.append(title,stamp,refreshButton)
   const status=node('div','uv-status'),content=node('div','uv-content')
   status.setAttribute('role','status')
   view.append(head,status,content)
   box.replaceChildren(view)
   box.refreshUsb=load
-  let rows=[],pending=false,revision=0
+  let rows=[],pending=null,revision=0,shown='',previousDrivers=new Map()
   const host=key=>rows.find(h=>h.id===key)
   // Keep host-supplied labels from visually reordering the IDs in the confirmation.
   const clean=text=>text.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,' ')
@@ -1447,48 +1513,69 @@ function renderUsb(box,id=null){
   const titleFor=d=>typeof d?.displayName==='string'?clean(d.displayName.slice(0,180)).trim():''
   const desc=d=>titleFor(d)||(typeof d?.raw==='string'&&d.raw.trim()?clean(d.raw.slice(0,220)):'USB 设备')
   const port=d=>'端口 '+d.busid+(titleFor(d)&&typeof d.vidPid==='string'&&/^[a-f0-9]{4}:[a-f0-9]{4}$/i.test(d.vidPid)?' · '+d.vidPid.toUpperCase():'')
-  function driverHint(d){
-    if(!['known-driver','unverified'].includes(d.compatibility))return ''
-    const hint=d.compatibility==='known-driver'?'已识别驱动':'兼容性未验证'
-    const names=Array.isArray(d.functionDrivers)&&d.functionDrivers.length?d.functionDrivers:[d.driver]
-    const drivers=[...new Set(names.filter(x=>typeof x==='string'&&x))].join(', ')
-    return ' · '+(drivers?clean(drivers.slice(0,160))+' · ':'')+hint
+  function driverDetails(d){
+    const service=v=>typeof v==='string'?clean(v.slice(0,160)).trim():''
+    const driver=service(d.driver),names=new Map()
+    if(Array.isArray(d.functionDrivers))for(const raw of d.functionDrivers){
+      const name=service(raw),key=name.toLowerCase()
+      if(name&&!names.has(key))names.set(key,name)
+    }
+    if(!driver&&!names.size)return
+    const details=node('details','uv-driver')
+    details.append(node('summary','','查看驱动'))
+    if(driver)details.append(node('small','','设备驱动服务：'+driver))
+    if(names.size)details.append(node('small','','接口驱动服务：'+[...names.values()].join('、')))
+    return details
   }
   const leases=()=>new Map(rows.flatMap(h=>h.leases||[]).map(l=>[l.leaseId,l]))
   function notice(text,problem=false){
     status.classList.toggle('danger',problem);status.textContent=text
   }
-  async function inventory(){
-    const {devices}=await api('usb-devices')
-    if(!Array.isArray(devices))throw Error('未收到有效的 USB 清单，请确认服务器版本。')
-    return devices
+  function display(snapshot){
+    if(snapshot.key!==shown){
+      const next=node('div'),drivers=new Map()
+      rows=snapshot.rows
+      render(next,drivers)
+      content.replaceChildren(...next.children)
+      previousDrivers=drivers;shown=snapshot.key;revision++
+    }
+    if(status.textContent)notice('')
+    stamp.textContent='更新于 '+new Date(snapshot.at).toLocaleTimeString()
+    content.inert=false
   }
   async function load(){
-    if(!current()||pending)return
-    revision++;pending=refreshButton.disabled=true;stamp.textContent='正在读取…'
-    content.replaceChildren();notice('')
+    if(!current()||pending||usbWriting||document.hidden)return
+    const request=pending=scanUsb()
+    refreshButton.disabled=true;content.setAttribute('aria-busy','true')
+    if(!shown)stamp.textContent='正在读取…'
     try{
-      rows=await inventory()
-      if(!current())return
-      stamp.textContent='更新于 '+new Date().toLocaleTimeString()
-      render()
+      const snapshot=await request
+      if(current()&&pending===request&&snapshot&&!dialog.open)display(snapshot)
     }catch(e){
-      if(current()){stamp.textContent='清单不可用';notice(e.message,true)}
-    }finally{pending=refreshButton.disabled=false}
+      if(current()&&pending===request&&!dialog.open){
+        if(!shown)stamp.textContent='清单不可用'
+        notice(e.message,true)
+      }
+    }finally{
+      if(pending===request){
+        pending=null;refreshButton.disabled=false;content.setAttribute('aria-busy','false')
+      }
+    }
   }
   // A new snapshot invalidates open confirmations. Never retry a write with unknown outcome.
   function confirm(title,items,action,run,success){
     const before=revision
     promptFor(title,items,action,async values=>{
-      if(!current()||before!==revision||pending)throw Error('清单已变化，请取消后重新核对。')
-      pending=refreshButton.disabled=true
+      if(!current()||before!==revision||usbWriting)throw Error('清单已变化，请取消后重新核对。')
+      // A scan may have started before the dialog opened. Its late result must not undo the write.
+      invalidateUsb();pending=null;usbWriting=refreshButton.disabled=content.inert=true
       let failure
       try{await run(values)}catch(e){failure=e}
-      pending=refreshButton.disabled=false
+      finally{usbWriting=refreshButton.disabled=false}
       if(!current())return
       // The dialog can close without waiting for another inventory round-trip.
       void load()
-      if(failure)message(failure.message+' 请先核实两端状态；可稍后刷新清单，再决定是否重试清理。')
+      if(failure)message(failure.unconfirmed?'未收到操作结果，请核对两台电脑上的设备状态。':failure.message)
       else message(success,true)
     },true)
   }
@@ -1498,32 +1585,34 @@ function renderUsb(box,id=null){
     for(const target of targets)select.add(new Option(name(target),target.id))
     const dest=node('label','','接收主机');dest.append(select)
     const details=[node('strong','uv-name',desc(d)),node('p','uv-name','来自 '+name(h)+'　·　'+port(d)),dest]
+    details.push(node('p','uv-risk','共享期间，原电脑暂时无法使用此设备。请先保存数据并关闭正在使用它的程序。'))
     if(d.shared!==true){
       const accept=node('label','uv-accept'),input=node('input')
       input.type='checkbox';input.required=d.shared===false;input.name='bind'
-      accept.append(input,d.shared===false?'绑定并共享此设备':'按需绑定此设备')
+      accept.append(input,d.shared===false?'允许临时共享此设备':'如果尚未共享，允许临时共享此设备')
       details.push(accept)
     }
-    confirm('确认流转 USB 设备',details,'确认流转',async({target,bind})=>{
+    confirm('共享 USB 设备',details,'确认共享',async({target,bind})=>{
       if(!targets.some(t=>t.id===target))throw Error('请选择有效目标。')
+      if(d.shared===false&&bind!=='on')throw Error('请先确认允许临时共享此设备。')
       // USB ports can be reused while the confirmation is on screen.
-      const fresh=await inventory(),source=fresh.find(x=>x.id===h.id),to=fresh.find(x=>x.id===target)
+      const fresh=await readUsbRows(),source=fresh.find(x=>x.id===h.id),to=fresh.find(x=>x.id===target)
       const matches=devices(source).filter(x=>x?.busid===d.busid),item=matches[0]
       if(!current()||!source||!usable(source)||!source.usb.canExport||source.name!==h.name||
          !to||!receives(to)||to.name!==host(target)?.name||matches.length!==1||item.attached||item.error||
          item.raw!==d.raw||item.displayName!==d.displayName||item.vidPid!==d.vidPid||item.shared!==d.shared||source.leases?.some(l=>l.busid===d.busid&&l.source===h.id))
-        throw Error('主机或设备状态发生变化，未提交流转。')
+        throw Error('主机或设备状态发生变化，请重新选择。')
       const result=await api('usb-move',{source:h.id,target,busid:d.busid,bind:d.shared!==true&&bind==='on'})
       if(result.state!=='attached')throw Error('未确认目标主机已接收。')
-    },'已挂接')
+    },'接收主机已连接此设备。')
   }
   function release(l){
-    confirm('确认释放 USB 设备',[node('strong','uv-name',label(l.source)+' → '+label(l.target)),
-      node('p','','端口 '+l.busid+' · 断开接收主机')],
-      '确认释放',async()=>{
+    confirm('停止共享 USB 设备',[node('strong','uv-name',label(l.source)+' → '+label(l.target)),
+      node('p','','端口 '+l.busid+' · 接收电脑将断开此设备，请先保存数据。')],
+      '停止共享',async()=>{
         const result=await api('usb-release',{leaseId:l.leaseId})
-        if(result.released!==true)throw Error('设备清理未确认。')
-      },'USB 租约已释放，相关端点已返回清理结果，设备功能仍需本机验证。')
+        if(result.released!==true)throw Error('尚未确认设备已归还。')
+    },'已停止共享。')
   }
   function line(title,meta,action){
     const row=node('div','uv-row'),text=node('div','uv-name')
@@ -1531,17 +1620,17 @@ function renderUsb(box,id=null){
     if(action)row.append(action)
     return row
   }
-  function render(){
+  function render(content,driversByDevice){
     const all=[...leases().values()],active=all.filter(l=>id===null||l.source===id||l.target===id)
-    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'已导出',attached:'已挂接',releasing:'释放中',cleanup_failed:'清理未确认'}
+    const live=node('div','uv-group'),states={preparing:'正在准备',exported:'等待接收',attached:'已连接',releasing:'正在归还',cleanup_failed:'归还未确认'}
     for(const l of active){
       const d=devices(host(l.source)).find(x=>x?.busid===l.busid)
-      const button=btn(l.state==='cleanup_failed'?'重试清理':'释放',()=>release(l),'danger');button.disabled=l.state==='releasing'
+      const button=btn(l.state==='cleanup_failed'?'重试归还':'停止共享',()=>release(l),'danger');button.disabled=l.state==='releasing'
       live.append(line(label(l.source)+' → '+label(l.target),desc(d)+' · '+l.busid+' · '+(states[l.state]||'状态未知'),button))
       if(l.cleanupError)live.append(node('p','danger',String(l.cleanupError).slice(0,600)))
     }
-    if(!active.length)live.append(node('p','','暂无流转设备'))
-    content.append(node('h3','','流转租约 · '+active.length),live)
+    if(!active.length)live.append(node('p','','暂无共享设备'))
+    content.append(node('h3','','当前共享 · '+active.length),live)
     const focus=host(id)
     if(id!==null&&!focus){content.append(node('p','','未找到这台主机'));return}
     const endpoints=focus?[focus,...(receives(focus)?rows.filter(h=>h.id!==id&&h.usb?.canExport):[])]:rows
@@ -1558,16 +1647,25 @@ function renderUsb(box,id=null){
         for(const d of ports){
           if(!valid(d)||d.error){group.append(node('p','danger',String(d?.error||'无效的设备记录').slice(0,350)));continue}
           const lease=all.find(l=>l.source===h.id&&l.busid===d.busid)
-          const reason=lease?'流转至 '+label(lease.target):d.attached?'已被占用':!targets.length?'暂无可接收的其他主机':d.shared===true?'已共享':d.shared===false?'需绑定':'共享状态未知'
-          const button=lease||d.attached||!targets.length?null:btn(incoming?'接收到此主机':'流转',()=>move(h,d,targets))
-          group.append(line(desc(d),port(d)+' · '+reason+driverHint(d),button))
+          const reason=lease?(lease.state==='attached'?'已共享给 '+label(lease.target):states[lease.state]||'状态未知'):
+            d.attached?'已被占用':!targets.length?'暂无可接收的其他主机':d.shared===true?'已共享':d.shared===false?'未共享':'共享状态未知'
+          const button=lease||d.attached||!targets.length?null:btn(incoming?'接收到此主机':'共享到…',()=>move(h,d,targets))
+          const row=line(desc(d),port(d)+' · '+reason,button),drivers=driverDetails(d)
+          if(drivers){
+            const key=JSON.stringify([h.id,d.busid,d.vidPid,d.raw,d.displayName])
+            drivers.open=previousDrivers.get(key)?.open??false
+            driversByDevice.set(key,drivers);row.firstChild.append(drivers)
+          }
+          group.append(row)
         }
       }
       content.append(group)
     }
     live.after(node('h3','',focus?'本机与可用来源':'主机与设备 · '+rows.length))
   }
-  queueMicrotask(load)
+  const age=usbSnapshot?Date.now()-usbSnapshot.at:Infinity
+  if(age<usbWarmInterval)display(usbSnapshot)
+  if(age>=usbInterval||usbRequest)queueMicrotask(load)
 }
 
 ;
