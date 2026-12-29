@@ -1,4 +1,4 @@
-import {credential,introduce} from './pair-fixture.mjs'
+import {credential,identity,introduce} from './pair-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {frame,unframe,validateUsb} from './packages/protocol/usb.mjs'
@@ -112,6 +112,37 @@ test('USB/IP 清理失败保留恢复记录，显式重试成功后才允许重�
   assert.equal(router.leases.size,0)
   await router.move({source:'source',target:'target',busid:'2-5'})
 })
+test('Windows 源端热拔：延迟复核原租约，不重放挂接或打扰已归还的接收端',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const calls=[],usb={platform:'win32',canImport:true,canExport:true,lifecycle:1}
+  let returned=false,entry
+  const a={id:'a',usbEnabled:true,usb,async usbCall(m){
+    calls.push(['a',m])
+    if(m.op!=='release')return
+    if(!returned){router.note(a,[entry]);throw Error('USB native device did not return: 3-5')}
+    return {confirmed:true}
+  }}
+  const b={id:'b',usbEnabled:true,usb,async usbCall(m){calls.push(['b',m]);return {confirmed:true}}}
+  const live=new Map([['a',a],['b',b]]),router=createUsbRouter({live,list:()=>[]})
+  const args={source:'a',target:'b',busid:'3-5'}
+  const {leaseId}=await router.move(args)
+  entry={leaseId,busid:args.busid,op:'export',nativeRecovery:true}
+  const advance=async ms=>{t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve))}
+  router.note(a,[entry]);await advance(5000);assert.equal(calls.length,2,'从不触碰活跃租约')
+  await assert.rejects(router.release(leaseId),/native device/)
+  router.note(a,[entry]);router.note(a,[entry]);await advance(999);assert.equal(calls.length,4)
+  await advance(1);assert.equal(calls.length,5);assert.equal(router.leases.size,1)
+  assert.deepEqual(calls.at(-1),['a',{op:'release',leaseId,verify:true,retry:true}])
+  returned=true;await advance(1000);assert.equal(calls.length,5,'失败后退避')
+  a.usbPaused=true;await advance(60000);assert.equal(calls.length,5)
+  a.usbPaused=false;router.note(b,[entry]);router.note(a,[{...entry,busid:'3-6'}]);await advance(60000)
+  assert.equal(calls.length,5,'另一端或错误端口不能代为触发')
+  router.note(a,[entry]);await advance(60000)
+  assert.equal(router.leases.size,0);assert.equal(calls.length,6)
+  assert.deepEqual(calls.map(([side,m])=>side+':'+m.op),['a:export','b:import','a:release','b:release','a:release','a:release'])
+  const next=await router.move(args);await advance(60000);assert.equal(router.leases.get(next.leaseId).state,'attached')
+  await router.release(next.leaseId)
+})
 test('USB/IP 端点离线和重连时保留异常，恢复可确认后才删除记录',async()=>{
   let fail=true
   const source={id:'source',usbEnabled:true,usb:{enabled:true,canExport:true,canImport:false,lifecycle:1},socket:{readyState:1},
@@ -130,6 +161,34 @@ test('USB/IP 端点离线和重连时保留异常，恢复可确认后才删除�
   assert.equal(router.leases.has(lease.leaseId),true,'断线不是授权重试')
   await router.release(lease.leaseId)
   assert.equal(router.leases.has(lease.leaseId),false)
+})
+test('Windows 热拔清理回包丢失：重连后仅核对已有凭证，不凭清单消失或旧连接签收',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-usb-receipt-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const live=new Map(),journal=join(dir,'pending.json'),usb={platform:'win32',canExport:true,canImport:true,lifecycle:1}
+  const args={source:'a',target:'b',busid:'3-5'},requests=[]
+  const make=id=>({id,usbEnabled:true,usb,async usbCall(m){
+    if(m.op==='release'&&id==='a')throw Error('lost ack')
+    if(m.op==='receipt'){requests.push(m);return {confirmed:true}}
+    return {confirmed:true}
+  }})
+  const a=make('a'),b=make('b');live.set('a',a);live.set('b',b)
+  const open=()=>createUsbRouter({journal,live,list:()=>[]})
+  const first=open(),{leaseId}=await first.move(args)
+  await assert.rejects(first.release(leaseId),/lost ack/)
+  const router=open(),flush=()=>new Promise(r=>setImmediate(r))
+  const old=make('a'),current=make('a');live.set('a',old)
+  router.note(old,[]);router.note(b,[],1);await flush();assert.equal(requests.length,0)
+  old.usbPaused=true;router.note(old,[],1);await flush();assert.equal(requests.length,0)
+  old.usbPaused=false;const lost=Promise.withResolvers()
+  old.usbCall=m=>{requests.push(m);return lost.promise}
+  router.note(old,[],1);router.note(old,[],1);await flush()
+  assert.deepEqual(requests,[{op:'receipt',leaseId}])
+  live.set('a',current);lost.resolve({confirmed:true});await flush();assert.equal(open().leases.size,1)
+  const fake=make('a');fake.usbCall=async()=>({op:'released'});live.set('a',fake)
+  router.note(fake,[],1);await flush();assert.equal(open().leases.size,1)
+  live.set('a',current);router.note(current,[],1);await flush()
+  assert.equal(open().leases.size,0);assert.equal(router.leases.size,0);assert.equal(requests.length,2)
+  assert.equal((await router.move(args)).state,'attached')
 })
 test('Hub 重启后仅恢复异常记录；并发重试只请求未确认一端',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'cw-ledger-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -193,6 +252,68 @@ async function usbLoop(t,now){
   }
   return {dir,api,open,client,base}
 }
+test('Windows 热拔后源端先报故障再断流：WSS 自动收据必须确认，随后同口可重新分享',{timeout:9000},async t=>{
+  const {dir,api,open}=await usbLoop(t)
+  const usb={protocol:'usbip-1.1.1',platform:'win32',enabled:true,canExport:true,canImport:true,lifecycle:1}
+  const policy={master:true,ssh:true,cua:false,foreground:false,usb:true,usbReceive:true}
+  const requests=[],done=Promise.withResolvers()
+  async function pair(name){
+    const s=await open(),send=msg=>s.send(JSON.stringify({usb:msg}))
+    const {paired:id}=await introduce(s,{name,policy,policyV:2,enroll:true,password:await credential(api),tools:[],usb})
+    s.on('message',raw=>{
+      const m=JSON.parse(raw).usb;if(!m)return
+      const {key,leaseId,op}=m;requests.push([name,op,m.retry])
+      send({key,leaseId,op:({list:'listResult',export:'ready',import:'attached',release:'released'})[op],confirmed:true})
+      if(m.retry)done.resolve(m)
+    })
+    send(usb);const pong=once(s,'pong');s.ping();await pong
+    return {id,s,send}
+  }
+  const a=await pair('source'),b=await pair('target'),busid='3-5'
+  const args={source:a.id,target:b.id,busid,bind:true}
+  const {leaseId,state}=await api('usb-move',args);assert.equal(state,'attached')
+  a.send({...usb,orphaned:[{leaseId,busid,op:'export',nativeRecovery:true}]})
+  a.send({op:'closed',leaseId,cleanupError:'USB native device did not return: '+busid})
+  const retry=await done.promise;assert.equal(retry.verify,true);assert.equal(retry.leaseId,leaseId)
+  const pong=once(a.s,'pong');a.s.ping();await pong
+  assert.deepEqual(JSON.parse(readFileSync(join(dir,'usb-recovery.json'),'utf8')),[])
+  assert.deepEqual(requests,[['source','export',undefined],['target','import',undefined],['target','release',false],['source','release',true]])
+  const next=await api('usb-move',args);assert.equal(next.state,'attached');assert.notEqual(next.leaseId,leaseId)
+  assert.equal((await api('usb-release',{leaseId:next.leaseId})).released,true)
+})
+
+test('原配对断线前已持久化归还：WSS 重连仅补读原租约回执',{timeout:7000},async t=>{
+  const {dir,api,open}=await usbLoop(t)
+  const usb={protocol:'usbip-1.1.1',platform:'win32',enabled:true,canExport:true,canImport:true,lifecycle:1}
+  const policy={master:true,ssh:true,cua:false,foreground:false,usb:true,usbReceive:true}
+  const hello={name:'original',tools:[],policy,policyV:2,usb},keypair=identity()
+  const enroll=async s=>introduce(s,{...hello,enroll:true,password:await credential(api)},s===sender?keypair:identity())
+  const sender=await open(),receiver=await open(),source=await enroll(sender),target=await enroll(receiver)
+  const advertise=async(s,info)=>{const pong=once(s,'pong');s.send(JSON.stringify({usb:info}));s.ping();await pong}
+  for(const s of [sender,receiver]){
+    s.on('message',raw=>{
+      const m=JSON.parse(raw).usb;if(!m)return
+      const {op,leaseId,key}=m
+      if(s===sender&&op==='release'){s.terminate();return}
+      s.send(JSON.stringify({usb:{op:({export:'ready',import:'attached',release:'released'})[op],leaseId,key,confirmed:true}}))
+    })
+    await advertise(s,usb)
+  }
+  const args={source:source.paired,target:target.paired,busid:'3-5',bind:true}
+  const {state,leaseId}=await api('usb-move',args);assert.equal(state,'attached')
+  const failed=await api('usb-release',{leaseId});assert.match(failed.error,/未确认/)
+  const pending=()=>JSON.parse(readFileSync(join(dir,'usb-recovery.json'),'utf8'))
+  assert.deepEqual(pending()[0].waiting,[source.paired])
+  const s=await open(),reply=await introduce(s,{...hello,token:source.issued},keypair)
+  assert.equal(reply.paired,source.paired)
+  const arrived=Promise.withResolvers()
+  s.on('message',raw=>{const m=JSON.parse(raw).usb;if(m)arrived.resolve(m)})
+  await advertise(s,{...usb,releaseProofV:1})
+  const m=await arrived.promise;assert.equal(m.op,'receipt');assert.equal(m.leaseId,leaseId)
+  await advertise(s,{op:'receiptResult',key:m.key,leaseId,confirmed:true})
+  assert.deepEqual(pending(),[])
+})
+
 test('USB/IP 经 WSS 和 MCP 热授权、暂停、释放和隔离迟到帧',{timeout:12000},async t=>{
   const {api,open,client,base}=await usbLoop(t)
   async function peer(name,policy){

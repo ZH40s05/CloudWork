@@ -65,6 +65,131 @@ test('端点进程重建后只复核原回执，丢失时保留异常，已完�
   const c=open();await c.manager.receive(request('release',{verify:true}));assert.equal(c.sent.at(-1).usb.confirmed,true)
   assert.deepEqual(seen.slice(1),Array(3).fill(['wait-release',token]))
 })
+test('Windows 设备名称：复合器件按精确父节点合并，显示接口型号和设备产品名',async()=>{
+  const {displayNames}=await import('./packages/protocol/usb-windows-names.mjs')
+  const left='USB\\VID_1234&PID_5678\\A',right=left.slice(0,-1)+'B'
+  const nodes=[{id:left,name:'USB Composite Device',product:'Dev Kit'},
+    {id:right,name:'USB 复合设备',product:'Camera'},
+    {id:'USB\\VID_1234&PID_5678&MI_00\\A',parent:left.toLowerCase(),name:'Sample Probe (JTAG interface)'},
+    {id:'USB\\VID_1234&PID_5678&MI_01\\A',parent:left,name:'Sample Probe (System Console)'},
+    {id:'USB\\VID_1234&PID_5678&MI_00\\B',parent:right,name:'USB Video Device',friendly:'高清相机'},
+    {id:'OTHER',name:'Generic USB Hub',friendly:'  Reader\u202e  2 '},
+    {id:'BAD',name:'USB Composite Device',product:'USB\\VID_1234&PID_5678\\PRIVATE'}]
+  const names=displayNames(nodes)
+  assert.equal(names.get(left),'Sample Probe · Dev Kit');assert.equal(names.get(right),'高清相机')
+  assert.equal(names.get('OTHER'),'Reader 2');assert.equal(names.has('BAD'),false)
+})
+test('Windows USB 名称只缓存展示数据，切换设备刷新；不暴露实例路径，查询失败保留原描述',async t=>{
+  const {nameResolver}=await import('./packages/protocol/usb-windows-names.mjs')
+  let calls=0,now=0,failed=false
+  const device={BusId:busid,InstanceId:'USB\\VID_1234&PID_0001\\SECRET',DeviceName:'1234:0001 USB Composite Device',Stub:false}
+  const {path}=await helper(t,()=>({code:0,out:JSON.stringify({Devices:[device]})}))
+  const windowsDeviceNames=nameResolver(async()=>{
+    calls++;if(failed)throw Error('CIM unavailable')
+    return [{id:device.InstanceId,friendly:'诊断适配器'}]
+  },()=>now)
+  const m=usbManager({helper:path,enabled:true,commands:{platform:'win32',windowsDeviceNames}})
+  const [a,b]=await Promise.all([m.list(),m.list()]);assert.deepEqual(a,b)
+  assert.equal(a[0].displayName,'诊断适配器');assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(a),/SECRET/)
+  device.ClientIPAddress='127.0.0.1';assert.equal((await m.list())[0].attached,true);assert.equal(calls,1)
+  failed=true;device.InstanceId+='-new';const [fallback]=await m.list()
+  assert.equal(calls,2);assert.equal(fallback.displayName,undefined);assert.equal(fallback.raw,device.DeviceName)
+  now+=6000;failed=false;assert.equal((await m.list())[0].displayName,'诊断适配器')
+  now+=31000;device.Stub=true;assert.equal((await m.list())[0].displayName,undefined)
+  assert.equal(calls,3)
+})
+test('Windows 热拔后旧回执一直报错：只由同口唯一、非存根、空闲的原生枚举解锁',async t=>{
+  const token='b'.repeat(32),dir=mkdtempSync(join(tmpdir(),'cw-replug-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const native={BusId:busid,InstanceId:'USB-private',Stub:false,ClientIPAddress:null,Compatibility:'known-driver',Driver:'usbser'}
+  let devices=[],err='USB native device did not return: '+busid
+  const {path,seen}=await helper(t,([cmd])=>{
+    if(cmd==='export')return {code:0,out:'capture:'+token}
+    if(cmd==='wait-release')return {code:1,err}
+    if(cmd==='state')return {code:0,out:JSON.stringify({Devices:devices})}
+    throw Error('unexpected '+cmd)
+  })
+  const open=()=>{
+    const x=endpoint({platform:'win32',helper:path})
+    x.manager.restoreJournal(join(dir,'journal.json'));return x
+  }
+  const release=request('release',{verify:true,retry:true})
+  const a=open();await a.manager.receive(request('export'));await a.manager.receive(release)
+  assert.equal(a.sent.at(-1).usb.error,err)
+  assert.equal(a.manager.descriptor.orphaned[0].nativeRecovery,true)
+  for(devices of [[],[{...native,BusId:'1-3'}],[native,native],[{...native,Stub:true}],
+    [{...native,ClientIPAddress:'127.0.0.1'}],[{...native,ClientIPAddress:undefined}],
+    [{...native,InstanceId:''}],[{...native,Compatibility:'shared'}],[native,{BusId:busid,Stub:true}]]){
+    await a.manager.receive(release);assert.equal(a.sent.at(-1).usb.error,err)
+  }
+  devices=[native];err='USB native device did not return: 1-9'
+  await a.manager.receive(release);assert.equal(a.sent.at(-1).usb.error,err)
+  assert.equal(a.manager.descriptor.orphaned[0].nativeRecovery,undefined)
+  err='USB native device did not return: '+busid
+  const b=open();await b.manager.receive(release)
+  assert.equal(b.sent.at(-1).usb.confirmed,true);assert.deepEqual(b.manager.descriptor.orphaned,[])
+  assert.equal(JSON.stringify(b.sent).includes('USB-private'),false)
+  const c=open();await c.manager.receive(release);assert.equal(c.sent.at(-1).usb.confirmed,true)
+  assert.equal(seen.filter(([op])=>op==='export').length,1)
+  await c.manager.receive(request('export',{leaseId:other}));assert.equal(c.sent.at(-1).usb.op,'ready')
+  await c.manager.receive(request('release',{leaseId:other,verify:true}));assert.equal(c.sent.at(-1).usb.confirmed,true)
+})
+test('Windows 助手重启丢失回执：仅凭旧日志、空清单或助手状态异常都不能签收',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-usb-reboot-')),file=join(dir,'journal.json')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const entry={id,busid,op:'export',platform:'win32',receipt:'a'.repeat(32)}
+  writeFileSync(file,JSON.stringify([entry]))
+  let reply={code:0,out:'{"Devices":[]}'}
+  const {path,seen}=await helper(t,([cmd])=>cmd==='wait-release'?{code:1,err:'Unknown USB export receipt'}:reply)
+  const {sent,manager}=endpoint({platform:'win32',helper:path});manager.restoreJournal(file)
+  assert.equal(manager.descriptor.orphaned[0].nativeRecovery,true)
+  const release=request('release',{verify:true,retry:true})
+  await manager.receive(release);assert.match(sent.at(-1).usb.error,/Unknown USB export receipt/)
+  reply={code:1,err:'state unavailable'};await manager.receive(release);assert.equal(sent.at(-1).usb.op,'error')
+  reply={code:0,out:JSON.stringify({Devices:[{BusId:busid,InstanceId:'native',ClientIPAddress:null,Stub:false,Compatibility:'unverified'}]})}
+  await manager.receive(release);assert.equal(sent.at(-1).usb.confirmed,true)
+  const length=seen.length
+  writeFileSync(file,JSON.stringify([{...entry,receipt:undefined}]))
+  const fresh=endpoint({platform:'win32',helper:path});fresh.manager.restoreJournal(file)
+  assert.equal(fresh.manager.descriptor.orphaned[0].nativeRecovery,undefined)
+  await fresh.manager.receive(release);assert.match(fresh.sent.at(-1).usb.error,/缺少原导出回执/)
+  assert.equal(seen.length,length)
+})
+test('Windows 自动归还复核跨助手短暂离线和捕获等待超时，不把超时当成空闲',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-usb-pipe-')),file=join(dir,'journal.json')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const receipt='c'.repeat(32)
+  writeFileSync(file,JSON.stringify([{id,busid,op:'export',platform:'win32',receipt}]))
+  const pipe=join(dir,'helper.sock'),seen=[]
+  const {sent,manager}=endpoint({platform:'win32',helper:pipe});manager.restoreJournal(file)
+  const release=request('release',{verify:true,retry:true})
+  const expectRetry=async()=>{
+    await manager.receive(release);assert.equal(sent.at(-1).usb.op,'error')
+    assert.equal(manager.descriptor.orphaned[0].nativeRecovery,true)
+  }
+  await expectRetry() // ENOENT: helper is restarting
+  let result={code:1,err:'USB capture cleanup timeout'}
+  const server=createServer(socket=>socket.once('data',chunk=>{
+    seen.push(JSON.parse(chunk).argv);socket.end(JSON.stringify(result)+'\n')
+  }))
+  server.listen(pipe);await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)))
+  await expectRetry();assert.deepEqual(seen,[['wait-release',receipt]])
+  result={code:0,out:''};await manager.receive(release)
+  assert.equal(sent.at(-1).usb.confirmed,true);assert.deepEqual(manager.descriptor.orphaned,[])
+  assert.deepEqual(seen,Array(2).fill(['wait-release',receipt]))
+})
+test('Windows 重连只读补签已保存的清理结果，不能触碰仍待核实的端口',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-usb-issued-')),file=join(dir,'journal.json')
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const {path,seen}=await helper(t,()=>({code:1,err:'unexpected native command'}))
+  writeFileSync(file,JSON.stringify([{id,done:true},{id:other,busid,op:'export',platform:'win32',receipt:'d'.repeat(32)}]))
+  const {manager,sent}=endpoint({platform:'win32',helper:path})
+  manager.restoreJournal(file);assert.equal(manager.descriptor.releaseProofV,1)
+  await manager.receive(request('receipt'));assert.equal(sent.at(-1).usb.confirmed,true)
+  assert.equal(sent.at(-1).usb.op,'receiptResult')
+  await manager.receive(request('receipt',{leaseId:other}));assert.equal(sent.at(-1).usb.confirmed,false)
+  assert.equal(manager.descriptor.orphaned.length,1);assert.deepEqual(seen,[])
+})
 test('Linux 旧助手在导出前被拒绝，其他租约回执不能清除异常',async t=>{
   let version=1,receipt=other
   const {path,seen}=await helper(t,argv=>({code:0,out:argv[0]==='cloudwork-status'?JSON.stringify({cleanupV:version}):

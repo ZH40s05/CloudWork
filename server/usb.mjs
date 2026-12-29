@@ -20,7 +20,29 @@ export function createUsbRouter({live,list,local,journal}={}){
     }
   }
   function finish(id){
+    clearTimeout(rechecks.get(id)?.timer);rechecks.delete(id)
     leases.delete(id);pending.delete(id);participants.delete(id)
+  }
+  // The endpoint opts in only for a Windows export with a local capture receipt.
+  // Recheck the outstanding source, never a live relay or a receiver's slot.
+  const nativeReports=new WeakMap(),rechecks=new Map()
+  function scheduleNativeCheck(lease,peer){
+    if(!peer||peer.temporary||lease.state!=='cleanup_failed')return
+    const {leaseId:id,source,busid}=lease,waiting=pending.get(id)
+    if(source!==peer.id||waiting?.size!==1||!waiting.has(source)||nativeReports.get(peer)?.get(id)!==busid)return
+    const previous=rechecks.get(id)
+    if(previous?.peer===peer&&previous.timer)return
+    clearTimeout(previous?.timer)
+    const delay=previous?.peer===peer?Math.min(previous.delay*3,60000):1000
+    const timer=setTimeout(()=>{
+      rechecks.delete(id)
+      if(endpoint(source)!==peer||peer.usb?.platform!=='win32'||!peer.usb.canExport||
+        nativeReports.get(peer)?.get(id)!==busid||leases.get(id)!==lease||lease.state!=='cleanup_failed')return
+      rechecks.set(id,{peer,delay})
+      void release(id).catch(()=>{}) // release persists the failure and schedules the next check.
+    },delay)
+    timer.unref?.()
+    rechecks.set(id,{peer,delay,timer})
   }
   async function inventory(){
     const rows=[{id:'server',name:'CloudWork 服务器本机',online:true,capabilities:endpoint('server')?['usb']:[]},...list()]
@@ -91,6 +113,7 @@ export function createUsbRouter({live,list,local,journal}={}){
         lease.state='cleanup_failed'
         lease.cleanupError='USB/IP 已停止中继，但未确认端点清理：'+errors.join('；')
         lease.firstError??=lease.cleanupError
+        scheduleNativeCheck(lease,live.get(lease.source))
       }else finish(leaseId)
       persist()
       if(errors.length)throw Error(lease.cleanupError)
@@ -123,6 +146,10 @@ export function createUsbRouter({live,list,local,journal}={}){
     void release(leaseId).catch(()=>{})
   }
   function disconnected(peer,direction){
+    if(direction!=='receive'){
+      nativeReports.delete(peer)
+      for(const [id,r] of rechecks)if(r.peer===peer){clearTimeout(r.timer);rechecks.delete(id)}
+    }
     const work=[]
     for(const [id,ends] of participants){
       const match=direction==='receive'?ends.target===peer:direction==='send'?ends.source===peer:ends.source===peer||ends.target===peer
@@ -132,12 +159,32 @@ export function createUsbRouter({live,list,local,journal}={}){
     // Failed releases stay in the recovery journal; completion is not a receipt.
     return Promise.allSettled(work)
   }
-  function note(peer,value){
+  // If the last WSS reply was lost, the original endpoint can already have a
+  // completed journal entry. Query only that entry once per connection. Never
+  // issue a release as a substitute for a missing local proof.
+  const probed=new WeakSet()
+  async function replayReceipts(peer){
+    const current=()=>endpoint(peer.id)===peer&&peer.usb?.platform==='win32'&&peer.usb.canExport
+    if(!current()||peer.temporary||probed.has(peer))return
+    probed.add(peer)
+    for(const [id,lease] of leases){
+      const pendingSource=()=>current()&&leases.get(id)===lease&&lease.state==='cleanup_failed'&&
+        lease.source===peer.id&&pending.get(id)?.size===1&&pending.get(id).has(peer.id)&&!nativeReports.get(peer)?.has(id)
+      if(!pendingSource())continue
+      const result=await peer.usbCall({op:'receipt',leaseId:id},'receiptResult')
+      if(result?.confirmed!==true||!pendingSource())continue
+      finish(id);persist()
+    }
+  }
+  function note(peer,value,releaseProofV){
     if(!Array.isArray(value)||value.length>64||live.get(peer.id)!==peer)return
+    const reports=new Map()
+    nativeReports.set(peer,reports)
     let changed=false
     for(const x of value){
       if(!x||typeof x.leaseId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x.leaseId)||
          typeof x.busid!=='string'||x.busid.length>31||!/^[0-9]+-[0-9]+(?:\.[0-9]+)*$/.test(x.busid))continue
+      if(x.op==='export'&&x.nativeRecovery===true)reports.set(x.leaseId,x.busid)
       if(leases.has(x.leaseId))continue
       if([...pending.values()].filter(ids=>ids.has(peer.id)).length>=64)break
       const incoming=x.op==='import'
@@ -147,6 +194,9 @@ export function createUsbRouter({live,list,local,journal}={}){
       changed=true
     }
     if(changed)persist()
+    for(const id of reports.keys())if(leases.has(id))scheduleNativeCheck(leases.get(id),peer)
+    // The Hub applies the descriptor's current permissions immediately after note().
+    if(releaseProofV===1)queueMicrotask(()=>{void replayReceipts(peer).catch(()=>{})})
   }
   return {tools:usbTools,inventory,move,release,relay,closed,disconnected,note,leases}
 }

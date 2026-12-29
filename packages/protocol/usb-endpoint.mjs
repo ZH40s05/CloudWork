@@ -41,8 +41,9 @@ function legacyWindowsDevices(out){
   return devices
 }
 const isShared=d=>d.Stub===true||!!d.PersistedGuid||legacyShared.get(d)===true
-function windowsRow(d){
+function windowsRow(d,displayName){
   const row={busid:d.BusId,raw:d.DeviceName||d.Description||d.BusId,shared:isShared(d),attached:!!d.ClientIPAddress}
+  if(displayName)row.displayName=displayName
   if(!['known-driver','unverified','shared'].includes(d.Compatibility))return row
   row.compatibility=d.Compatibility
   if(typeof d.Driver==='string'&&d.Driver)row.driver=d.Driver
@@ -74,8 +75,8 @@ function matchingPorts(out,port,busid){
 function runHelper(path,args,{socket=new Socket(),stream=false,windowsPorts=false,probeOnly=false}={}){
   return new Promise((resolve,reject)=>{
     let buffer=Buffer.alloc(0)
-    const close=()=>fail(Error('USB/IP 助手连接已关闭'))
-    const timeout=()=>fail(Error('USB/IP 助手响应超时'))
+    const close=()=>fail(Object.assign(Error('USB/IP 助手连接已关闭'),{code:'ECONNRESET'}))
+    const timeout=()=>fail(Object.assign(Error('USB/IP 助手响应超时'),{code:'ETIMEDOUT'}))
     const cleanup=()=>{clearTimeout(deadline);socket.off('error',fail);socket.off('close',close);socket.off('timeout',timeout);socket.off('data',data);socket.setTimeout(0)}
     const fail=error=>{cleanup();socket.destroy();reject(error)}
     const deadline=probeOnly?setTimeout(timeout,2500):null
@@ -173,8 +174,11 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
       if(row.done===true){confirmed(id);continue}
       if(!validBusid(busid)||!['export','import'].includes(op))throw Error('USB/IP 恢复记录无效')
       leases.set(id,{id,busid,message:{op},cancelled:true,restored:true,setup:Promise.resolve(),
+        nativeRecovery:windows&&descriptor.builtin&&row.platform==='win32'&&op==='export'&&/^[a-f0-9]{32}$/.test(row.receipt),
         failure:Error('上次连接未确认清理，请核对本机状态')})
     }
+    // Offer a read-only proof scoped to this pairing, not the list of past IDs.
+    if(windows&&descriptor.builtin&&completed.size)descriptor.releaseProofV=1
     if(leases.size){syncCleanup();onLeases?.(true)}
   }
   async function verifyRestored(lease){
@@ -184,7 +188,8 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
       throw Error('原助手或恢复凭据不可用')
     if(row.op==='export'){
       if(windows&&!/^[a-f0-9]{32}$/.test(row.receipt))throw Error('缺少原导出回执')
-      return confirmExport(row)
+      lease.receipt=row.receipt
+      return confirmExport(lease)
     }
     // A restarted helper may forget slot ownership. Never detach by saved slot or port.
     if(!windows)return releaseImport(row)
@@ -193,7 +198,8 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   }
   function syncCleanup(){
     const previousIssues=descriptor.orphaned?.length
-    descriptor.orphaned=[...leases.values()].filter(l=>l.failure).map(l=>({leaseId:l.id,busid:l.busid,op:l.message.op}))
+    descriptor.orphaned=[...leases.values()].filter(l=>l.failure).map(l=>({leaseId:l.id,busid:l.busid,op:l.message.op,
+      ...(l.nativeRecovery?{nativeRecovery:true}:{})}))
     if(descriptor.orphaned.length||previousIssues)notifyReadiness?.()
   }
   function syncCapabilities(){
@@ -264,6 +270,18 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     try{return windowsDevices((await call(descriptor.server,['state'])).out)}
     catch{return legacyWindowsDevices((await call(descriptor.server,['list'])).out)}
   }
+  async function windowsList(){
+    const devices=(await state()).filter(d=>validBusid(d.BusId))
+    let names=[]
+    // Only the Windows client bundle includes the optional local PnP resolver.
+    if(devices.length&&descriptor.builtin&&(commands?.windowsDeviceNames||process.platform==='win32'&&!commands)){
+      try{
+        const resolve=commands?.windowsDeviceNames??(await import('./usb-windows-names.mjs')).windowsDeviceNames
+        names=await resolve(devices)
+      }catch{} // Missing CIM/PowerShell must not block USB use.
+    }
+    return devices.map((d,i)=>windowsRow(d,names[i]))
+  }
   async function list(){
     const current=epoch
     if(!usable())return []
@@ -271,7 +289,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     try{
       if(verifyController&&allowReceive)await refreshController()
       if(!usable()||epoch!==current)return []
-      const devices=windows?(descriptor.canExport?(await state()).filter(d=>validBusid(d.BusId)).map(windowsRow):[]):
+      const devices=windows?(descriptor.canExport?await windowsList():[]):
          descriptor.platform==='linux'&&descriptor.client?linuxDevices((await call(descriptor.client,['list','--local'])).out):[]
       if(verifyController&&allowReceive&&!descriptor.canImport)devices.push({error:'USB/IP 接收主控未就绪'})
       return usable()&&epoch===current?devices:[]
@@ -413,8 +431,33 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   async function confirmExport(lease){
     if(windows){
       if(!lease.receipt)throw Error('没有导出回执，需在本机检查 USB 状态')
-      const {out}=await runHelper(helper,['wait-release',lease.receipt])
-      if(out.startsWith('export-error:'))lease.exportError=out.slice('export-error:'.length).slice(0,512)
+      lease.nativeRecovery=false
+      try{
+        const {out}=await runHelper(helper,['wait-release',lease.receipt])
+        if(out.startsWith('export-error:'))lease.exportError=out.slice('export-error:'.length).slice(0,512)
+      }catch(error){
+        // A restarting pipe or a capture still draining is not evidence of
+        // native return. Keep polling the same receipt, never the port itself.
+        if(error.refused?error.message==='USB capture cleanup timeout':
+          ['ENOENT','EPIPE','EBUSY','ETIMEDOUT','ECONNRESET','ECONNREFUSED'].includes(error.code)){
+          lease.nativeRecovery=true
+          throw error
+        }
+        // The Windows helper caches the 3.5s return timeout forever, even after
+        // replug. A service restart can also evict a previously issued receipt.
+        if(!error.refused||!(error.message==='USB native device did not return: '+lease.busid||
+          error.message==='Unknown USB export receipt'))throw error
+        lease.nativeRecovery=true
+        // State() includes only physical devices and VBox stubs. Prove that the
+        // port is native AND unreserved now. Never bind, cycle or detach by busid.
+        const {out,err}=await runHelper(helper,['state'])
+        const rows=JSON.parse(out)?.Devices
+        const matches=Array.isArray(rows)?rows.filter(d=>d?.BusId===lease.busid):[]
+        const [d]=matches
+        if(err||matches.length!==1||d.Stub!==false||d.ClientIPAddress!==null||
+          typeof d.InstanceId!=='string'||!d.InstanceId.trim()||
+          !['known-driver','unverified'].includes(d.Compatibility))throw error
+      }
       return
     }
     const {out}=await runHelper(helper,['cleanup-result',lease.busid,lease.id])
@@ -486,6 +529,10 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   async function receive(message){
     const m=message?.usb??message
     if(!m)return
+    if(m.op==='receipt'){
+      const confirmed=descriptor.releaseProofV===1&&validLease(m.leaseId)&&completed.has(m.leaseId)&&!leases.has(m.leaseId)
+      return reply(m,'receiptResult',{confirmed})
+    }
     if(m.op==='release'){
       try{
         if(!validLease(m.leaseId))throw Error('USB/IP 租约标识无效')

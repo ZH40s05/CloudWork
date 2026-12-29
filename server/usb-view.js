@@ -21,12 +21,14 @@ function renderUsb(box,id=null){
   const receives=h=>usable(h)&&h.usb.canImport===true
   const devices=h=>Array.isArray(h?.usb?.devices)?h.usb.devices:[]
   const valid=d=>typeof d?.busid==='string'&&/^[A-Za-z0-9_.:-]{1,64}$/.test(d.busid)
-  const desc=d=>typeof d?.raw==='string'&&d.raw.trim()?clean(d.raw.slice(0,220)):'USB 设备'
+  const titleFor=d=>typeof d?.displayName==='string'?clean(d.displayName.slice(0,180)).trim():''
+  const desc=d=>titleFor(d)||(typeof d?.raw==='string'&&d.raw.trim()?clean(d.raw.slice(0,220)):'USB 设备')
+  const port=d=>'端口 '+d.busid+(titleFor(d)&&typeof d.vidPid==='string'&&/^[a-f0-9]{4}:[a-f0-9]{4}$/i.test(d.vidPid)?' · '+d.vidPid.toUpperCase():'')
   function driverHint(d){
     if(!['known-driver','unverified'].includes(d.compatibility))return ''
     const hint=d.compatibility==='known-driver'?'已识别驱动':'兼容性未验证'
     const names=Array.isArray(d.functionDrivers)&&d.functionDrivers.length?d.functionDrivers:[d.driver]
-    const drivers=names.filter(x=>typeof x==='string'&&x).join(', ')
+    const drivers=[...new Set(names.filter(x=>typeof x==='string'&&x))].join(', ')
     return ' · '+(drivers?clean(drivers.slice(0,160))+' · ':'')+hint
   }
   const leases=()=>new Map(rows.flatMap(h=>h.leases||[]).map(l=>[l.leaseId,l]))
@@ -72,7 +74,7 @@ function renderUsb(box,id=null){
     select.add(new Option('选择接收主机','',true,true))
     for(const target of targets)select.add(new Option(name(target),target.id))
     const dest=node('label','','接收主机');dest.append(select)
-    const details=[node('strong','uv-name',desc(d)),node('p','uv-name','来自 '+name(h)+'　·　端口 '+d.busid),dest]
+    const details=[node('strong','uv-name',desc(d)),node('p','uv-name','来自 '+name(h)+'　·　'+port(d)),dest]
     if(d.shared!==true){
       const accept=node('label','uv-accept'),input=node('input')
       input.type='checkbox';input.required=d.shared===false;input.name='bind'
@@ -86,7 +88,7 @@ function renderUsb(box,id=null){
       const matches=devices(source).filter(x=>x?.busid===d.busid),item=matches[0]
       if(!current()||!source||!usable(source)||!source.usb.canExport||source.name!==h.name||
          !to||!receives(to)||to.name!==host(target)?.name||matches.length!==1||item.attached||item.error||
-         item.raw!==d.raw||item.vidPid!==d.vidPid||item.shared!==d.shared||source.leases?.some(l=>l.busid===d.busid&&l.source===h.id))
+         item.raw!==d.raw||item.displayName!==d.displayName||item.vidPid!==d.vidPid||item.shared!==d.shared||source.leases?.some(l=>l.busid===d.busid&&l.source===h.id))
         throw Error('主机或设备状态发生变化，未提交流转。')
       const result=await api('usb-move',{source:h.id,target,busid:d.busid,bind:d.shared!==true&&bind==='on'})
       if(result.state!=='attached')throw Error('未确认目标主机已接收。')
@@ -135,7 +137,7 @@ function renderUsb(box,id=null){
           const lease=all.find(l=>l.source===h.id&&l.busid===d.busid)
           const reason=lease?'流转至 '+label(lease.target):d.attached?'已被占用':!targets.length?'暂无可接收的其他主机':d.shared===true?'已共享':d.shared===false?'需绑定':'共享状态未知'
           const button=lease||d.attached||!targets.length?null:btn(incoming?'接收到此主机':'流转',()=>move(h,d,targets))
-          group.append(line(desc(d),'端口 '+d.busid+' · '+reason+driverHint(d),button))
+          group.append(line(desc(d),port(d)+' · '+reason+driverHint(d),button))
         }
       }
       content.append(group)

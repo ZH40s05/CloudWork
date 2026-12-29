@@ -423,7 +423,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
             const m=msg.usb,descriptor=usbDescriptor(m)
             if(descriptor&&m.op===undefined){
               peer.reportedUsb=descriptor;peer.usbPaused=m.paused===true
-              peer.id=id;usb.note(peer,m.orphaned)
+              peer.id=id;usb.note(peer,m.orphaned??[],m.releaseProofV)
               applyAccess(peer,devices.find(d=>d.id===id)?.access)
               if(peer.usbPaused)usb.disconnected(peer)
             }else if(m&&typeof m.op==='string')peer.usbReply(m)
