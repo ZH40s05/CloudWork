@@ -1,7 +1,43 @@
 import {execFileSync} from 'node:child_process'
 import {createHash,createPrivateKey,generateKeyPairSync,randomUUID,X509Certificate} from 'node:crypto'
 import {lstatSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
+
+const windows=process.platform==='win32'
+function windowsIdentity(data){
+  const program=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
+  const code=readFileSync(new URL('./identity-win.ps1',import.meta.url),'utf8')
+  return execFileSync(program,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(code,'utf16le').toString('base64')],{
+    input:JSON.stringify(data),timeout:20000,windowsHide:true,stdio:'pipe',encoding:'utf8'
+  })
+}
+
+export function prepareHome(path){
+  if(!windows)return mkdirSync(path,{recursive:true,mode:0o700})
+  try{
+    windowsIdentity({action:'protect',folder:resolve(path)})
+    if(!lstatSync(path).isDirectory())throw Error()
+  }catch{throw Error('无法验证 Windows 服务端数据目录，请指定仅当前用户可访问的独立 CW_HOME 目录。')}
+}
+
+function issueLeaf(folder,key,san){
+  if(windows){
+    const der=createPrivateKey(key).export({type:'pkcs8',format:'der'}).toString('base64')
+    const raw=windowsIdentity({action:'issue',der,san})
+    return Buffer.from(new X509Certificate(Buffer.from(raw,'base64')).toString())
+  }
+  // macOS ships LibreSSL; an explicit config works even without -addext.
+  const config=['[req]','distinguished_name=subject','[subject]','[leaf]',
+    'basicConstraints=critical,CA:FALSE','keyUsage=critical,digitalSignature',
+    'extendedKeyUsage=serverAuth','subjectAltName='+san.join(','),''].join('\n')
+  const openssl=process.platform==='darwin'?'/usr/bin/openssl':'openssl'
+  const file=join(folder,randomUUID()+'.cnf')
+  writeFileSync(file,config,{mode:0o600,flag:'wx'})
+  try{
+    return execFileSync(openssl,['req','-new','-x509','-sha256','-days','365','-config',file,'-extensions','leaf',
+      '-key',join(folder,'key.pem'),'-passin','pass:','-subj','/CN=CloudWork'],{stdio:'pipe',timeout:10000})
+  }finally{rmSync(file,{force:true})}
+}
 
 function digest(cert){
   const spki=cert.publicKey.export({type:'spki',format:'der'})
@@ -27,12 +63,9 @@ export function automaticTLS(home,bind,dns){
   function issue(folder,key){
     let cert
     try{
-      cert=execFileSync('openssl',['req','-new','-x509','-sha256','-days','365','-config','/dev/null',
-        '-key',join(folder,'key.pem'),'-passin','pass:','-subj','/CN=CloudWork',
-        '-addext','basicConstraints=critical,CA:FALSE','-addext','keyUsage=critical,digitalSignature',
-        '-addext','extendedKeyUsage=serverAuth','-addext','subjectAltName='+san.join(',')],
-        {stdio:'pipe',timeout:10000})
-    }catch{throw Error('自动签发设备证书失败，请检查 OpenSSL 1.1.1+ 或指定 CW_CERT 和 CW_KEY')}
+      if(san.some(name=>!/^(?:IP|DNS):[a-z0-9.-]+$/i.test(name)))throw Error('设备证书名称无效')
+      cert=issueLeaf(folder,key,san)
+    }catch{throw Error('自动签发设备证书失败，请检查'+(windows?' Windows PowerShell 5.1 和 .NET Framework 4.8':' OpenSSL / LibreSSL')+' 或指定 CW_CERT 和 CW_KEY')}
     check(cert,key)
     const tmp=join(folder,randomUUID()+'.tmp')
     writeFileSync(tmp,cert,{flag:'wx',mode:0o600,flush:true})
@@ -41,7 +74,7 @@ export function automaticTLS(home,bind,dns){
   }
 
   // Publish the initial pair together. Never replace a partial or unreadable identity.
-  mkdirSync(home,{recursive:true,mode:0o700})
+  prepareHome(home)
   const remembered=lstatSync(marker,{throwIfNoEntry:false})
   if(!lstatSync(dir,{throwIfNoEntry:false})){
     if(remembered)throw Error('自动设备身份目录丢失，请恢复 device-tls 备份')
@@ -57,7 +90,7 @@ export function automaticTLS(home,bind,dns){
 
   function secure(path,directory=false){
     const stat=lstatSync(path)
-    if(!(directory?stat.isDirectory():stat.isFile())||(stat.mode&0o077)||stat.uid!==process.getuid())
+    if(!(directory?stat.isDirectory():stat.isFile())||(!windows&&((stat.mode&0o077)||stat.uid!==process.getuid())))
       throw Error('自动设备证书目录必须归当前用户所有，目录权限 700、文件权限 600，不能使用符号链接')
     return path
   }
@@ -75,6 +108,7 @@ export function automaticTLS(home,bind,dns){
   function renew(edge){
     if(Date.parse(new X509Certificate(tls.cert).validTo)>Date.now()+renewBefore)return
     // Never adopt a changed key from disk during an in-process renewal.
+    if(windows)prepareHome(home)
     secure(dir,true)
     if(!readFileSync(secure(join(dir,'key.pem'))).equals(key))throw Error('自动设备私钥已更换')
     const next=issue(dir,key)

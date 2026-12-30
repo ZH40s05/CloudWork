@@ -10,7 +10,7 @@ import metadata from '../package.json' with {type:'json'}
 import {isIPv4} from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
-import {readFileSync, mkdirSync, writeFileSync, renameSync, existsSync} from 'node:fs'
+import {readFileSync, writeFileSync, renameSync, existsSync} from 'node:fs'
 import {randomBytes, createHash, createPublicKey, verify} from 'node:crypto'
 import {join} from 'node:path'
 import {WebSocketServer} from 'ws'
@@ -24,7 +24,7 @@ import {autoNamed,hostLabel,tailDirectory} from './names.mjs'
 import {displayName} from '../packages/protocol/discovery.mjs'
 import {adminSettings,adminAuth,page} from './admin.mjs'
 import {advertise,advertisedHost} from './advertise.mjs'
-import {automaticTLS,identityCode} from './identity.mjs'
+import {automaticTLS,identityCode,prepareHome} from './identity.mjs'
 import {usbManager} from '../packages/protocol/usb-endpoint.mjs'
 import {createUsbRouter} from './usb.mjs'
 import {validateUsb} from '../packages/protocol/usb.mjs'
@@ -66,7 +66,7 @@ const json = (res,data,status=200) => {
 }
 
 export function hub(dir, tls, now=Date.now, management=null) {
-  mkdirSync(dir,{recursive:true,mode:0o700})
+  prepareHome(dir)
   const nameFile=join(dir,'server-name.json')
   let label=existsSync(nameFile)?displayName(JSON.parse(readFileSync(nameFile,'utf8'))):''
   const file = join(dir,'devices.json')
@@ -795,4 +795,16 @@ if(import.meta.main){
     ws.close();edge.close();web.close();web.closeAllConnections();remote?.close();remote?.closeAllConnections()
   }
   process.once('SIGINT',stop);process.once('SIGTERM',stop)
+  // Private, per-launch handoff. The Windows manager never sends a signal to a PID.
+  const run=process.platform==='win32'&&process.env.CW_MANAGED_RUN
+  if(run){
+    let announced=false
+    function announce(){
+      if(!announced&&edge.listening&&web.listening&&existsSync(process.env.CW_ADMIN_FILE)){
+        announced=true;writeFileSync(run+'.ready',String(process.pid),{flag:'wx'})
+      }
+    }
+    edge.once('listening',announce);web.once('listening',announce)
+    const timer=setInterval(()=>{if(existsSync(run+'.stop')){clearInterval(timer);stop()}},250).unref()
+  }
 }

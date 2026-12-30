@@ -58,3 +58,19 @@ test('服务端发出的通道密钥始终合规',()=>{
     op.stop()
   }
 })
+
+test('跨平台 SSH：仅内存传输，主机密钥必须与经认证通道的声明一致',{timeout:12000},async()=>{
+  async function run(replace){
+    let client,server
+    const pipe=receive=>({readyState:1,once(){},send(raw){
+      const m=JSON.parse(raw);queueMicrotask(()=>receive(m))
+    }})
+    server=sshEndpoint(pipe(m=>{if(replace&&m.host)m.host=channelKeyPair().publicKey;client.receive(m)}),()=>true)
+    const command=process.platform==='win32'?"[Console]::Write('cloudwork')":'printf cloudwork'
+    client=sshCall(pipe(m=>server.receive(m)),{command})
+    try{return await client.promise}finally{server.close()}
+  }
+  const ok=await run(false);assert.equal(ok.isError,false)
+  assert.equal(JSON.parse(ok.content[0].text).stdout,'cloudwork')
+  assert.equal((await run(true)).isError,true)
+})
