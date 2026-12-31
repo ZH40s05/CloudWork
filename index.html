@@ -29,8 +29,8 @@ button,a,input,textarea,body,aside,dialog,form,header,.segment,.status,.box{tran
 button.primary:disabled:after{content:"";width:11px;height:11px;border:2px solid #fff7;border-top-color:white;border-radius:50%;animation:spin .85s linear infinite}
 html.sleep *,html.sleep ::before,html.sleep ::after{animation-play-state:paused!important;transition:none!important}@media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}button:active,#theme:hover{transform:none!important}}
 @media(max-width:650px){input:not([type=checkbox]),textarea{font-size:16px}}
-body{--rail:218px;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;transition:grid-template-columns .3s var(--ease),background-color .23s}body.closed{grid-template-columns:0 minmax(0,1fr)}main{overflow:auto;min-width:0}aside{display:flex;flex-direction:column;background:var(--sub);width:var(--rail);border-right:1px solid var(--line);padding:0 12px;position:relative;z-index:3;min-height:0;transition:transform .3s var(--ease),background-color .2s}.closed aside{transform:translateX(-100%)}
-.head,.row,.actions,.identity,.crumb,.mast,.brand,.search{display:flex;align-items:center;gap:9px;min-width:0}.row,.head,.actions{flex-wrap:wrap}.head,.mast{justify-content:space-between}.mast{padding:4px 0 0 8px;height:66px;flex:none}.grow{flex:1;min-width:0}.railbody{flex:1;overflow:auto;scrollbar-width:thin}.railbody button,.search,#hub{justify-content:flex-start;width:100%;gap:12px;border:none;border-radius:10px;padding:7px 12px;min-height:38px;font-size:14px;text-align:left}.railbody nav{display:grid;gap:2px}.railbody [aria-pressed=true]{color:var(--accent);background:var(--soft)}
+body{--rail:218px;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;transition:grid-template-columns .3s var(--ease),background-color .23s}body.closed{grid-template-columns:0 minmax(0,1fr)}main{overflow:auto;min-width:0;min-height:0;scrollbar-gutter:stable}aside{display:flex;flex-direction:column;background:var(--sub);width:var(--rail);border-right:1px solid var(--line);padding:0 12px;position:relative;z-index:3;min-height:0;transition:transform .3s var(--ease),background-color .2s}.closed aside{transform:translateX(-100%)}
+.head,.row,.actions,.identity,.crumb,.mast,.brand,.search{display:flex;align-items:center;gap:9px;min-width:0}.row,.head,.actions{flex-wrap:wrap}.head,.mast{justify-content:space-between}.mast{padding:4px 0 0 8px;height:66px;flex:none}.grow{flex:1;min-width:0}.railbody{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}.railbody button,.search,#hub{justify-content:flex-start;width:100%;gap:12px;border:none;border-radius:10px;padding:7px 12px;min-height:38px;font-size:14px;text-align:left}.railbody nav{display:grid;gap:2px}.railbody [aria-pressed=true]{color:var(--accent);background:var(--soft)}
 .search{color:var(--muted);position:relative;margin-bottom:1px}.search:focus-within{background:var(--bg);box-shadow:inset 0 0 0 1px var(--accent)}.search input[type=search]{background:none;border:none;padding:0;outline:none;flex:1}.search:focus-within kbd,.search input:not(:placeholder-shown)+kbd{display:none}kbd{font-size:14px;font-family:inherit;white-space:nowrap}
 .caption{margin:23px 12px 7px;font-size:14px;color:var(--muted)}.railbody [data-device]{gap:11px;font-size:14px}.railbody [aria-current=true]{background:var(--hover)}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bottom{position:relative;padding:9px 0 17px;flex:none}#hub{color:var(--muted)}#hub span{flex:1}#assist,.offline{color:var(--muted)}.dot,.status:before{content:"";display:inline-block;border-radius:50%;height:7px;width:7px;flex:none;background:#a1a7b1}.online .dot,.ok:before{background:var(--blue)}.paused .dot,.warn:before{background:var(--warn)}.guest.online .dot{background:var(--purple)}.guest time{color:var(--purple);font-size:14px;font-variant-numeric:tabular-nums}
 header{height:68px;padding:0 30px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);background:var(--bg);justify-content:space-between;position:sticky;top:0;z-index:2}.crumb{font-size:14px;color:var(--muted);flex:1}.crumb strong{color:var(--text)}#crumbName{flex:1}#add{flex:none}#reopen{display:none}.closed #reopen{display:flex}#shade{display:none}.workspace{max-width:890px;margin:auto;padding:34px clamp(30px,5.5vw,64px) 24px}.workspace>section:not(#devices):not([hidden]){animation:enter .24s var(--ease)}
@@ -61,7 +61,9 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 #keys .server-check{margin-top:13px;padding:13px 15px;border-radius:10px;background:var(--sub)}.server-check>p:first-child{margin:0}.server-check button{min-width:96px;background:var(--bg)}.server-check button:hover{background:var(--hover)}
 .server-check code{display:block;margin-top:4px;font:600 16px/1.5 ui-monospace,Consolas,monospace;color:var(--accent);overflow-wrap:normal;text-wrap:balance;user-select:all}
 .update-status{margin-top:12px;padding:9px 12px;border-radius:9px;background:var(--sub);font-variant-numeric:tabular-nums}.update-id{display:block;overflow-wrap:anywhere;user-select:all}
-#update-toast:not(:empty){position:fixed;inset:auto 0 max(22px,env(safe-area-inset-bottom)) 0;margin:auto;display:flex;align-items:center;gap:7px;width:max-content;max-width:min(440px,92vw);z-index:30;padding:9px 15px;border:1px solid var(--line);border-radius:24px;background:var(--bg);color:var(--text);font-size:14px;box-shadow:0 4px 20px #031b4524;pointer-events:none;white-space:nowrap}
+/* Keep the live region out of the page grid even between notifications. */
+#update-toast{position:fixed;pointer-events:none}
+#update-toast:not(:empty){inset:auto 0 max(22px,env(safe-area-inset-bottom)) 0;margin:auto;display:flex;align-items:center;gap:7px;width:max-content;max-width:min(440px,92vw);z-index:30;padding:9px 15px;border:1px solid var(--line);border-radius:24px;background:var(--bg);color:var(--text);font-size:14px;box-shadow:0 4px 20px #031b4524;white-space:nowrap}
 #update-toast:not(:empty)::before{content:'✓';color:var(--accent);font-weight:700}
 .device-head .actions{max-width:100%}@media(max-width:630px){.device-head>.grow{flex-basis:100%}.device-head>.actions{margin-top:5px}}
 #access-inbox:not([hidden]){display:grid;gap:10px;margin-bottom:20px}
@@ -77,7 +79,6 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 .mt-tools small,.mt-top small,.mt-strip small,.mt-tile>small{font-size:14px}.mt-top strong{overflow-wrap:anywhere}
 @container (max-width:390px){.mt-host>div{padding:10px 5px}.mt-host strong{font-size:17px}.mt-host{gap:6px}}
 
-main:has(.uv){scrollbar-gutter:stable}
 .uv{min-width:0;container-type:inline-size}
 .uv-row{display:flex;align-items:center;gap:12px;min-width:0}
 .uv>.uv-row{flex-wrap:wrap;margin-bottom:9px;gap:9px}
@@ -183,7 +184,7 @@ dialog h2:before{content:'演示 · ';color:var(--blue)}
 <section class="box server-check"></section>
 <section class="box"><div class="head"><div><h3>MCP 接入</h3><p><code id="endpoint"></code></p></div><button id="client">签发统一令牌</button></div></section>
 <section class="box" id="server-usb"><h3>服务器本机 USB/IP</h3><div class="group"><label class="switch">共享本地 USB 设备<input id="server-usb-enabled" type="checkbox" role="switch" disabled></label><label class="switch">接收远端 USB 设备<input id="server-usb-receive" type="checkbox" role="switch" disabled></label></div><small id="server-usb-state">正在读取设置…</small></section>
-<footer>v0.5.15 · 模拟环境</footer></section></div></main>
+<footer>v0.5.16 · 模拟环境</footer></section></div></main>
 <div id="update-toast" role="status" aria-atomic="true"></div>
 <dialog aria-labelledby="heading"><form method="dialog" autocomplete="off"><h2 id="heading"></h2><div id="fields" class="stack"></div><output role="alert"></output><div class="actions"><button type="button" id="cancel">取消</button><button id="submit" class="primary" type="submit">保存</button></div></form></dialog>
 <script type="module">
@@ -230,7 +231,7 @@ function demoMetrics(d,full=false,processes=false){
 function demoSnapshot(d){
   const live=d.online&&!d.paused
   return {...d,access:d.online?{...d.access}:null,usbReady:live&&d.access.usbReceive,usbExportReady:live&&d.access.usb,
-    health:d.online?{version:'0.5.15 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
+    health:d.online?{version:'0.5.16 · 模拟环境',heartbeatSeconds:1,connectedSeconds:Math.floor((Date.now()-demoStart)/1000)+2100}:null,
     preview:{supported:true,allowed:live,control:d.access.foreground,touch:true},monitor:live?demoMetrics(d):null}
 }
 function demoInventory(){
@@ -793,6 +794,7 @@ search.oninput=()=>renderRail()
 search.onkeydown=e=>{if(e.key==='Enter')el('aside [data-device]')?.click()}
 el('#add').onclick=()=>switchView('keys')
 function renderRail(){
+  if(!synced)return // The first /list owns the loading state, not an empty inventory.
   const key=JSON.stringify([selected,view,search.value,devices.map(d=>[d.id,d.name,d.note,d.enrollmentName,d.online,d.paused,d.temporary,d.dev])])
   if(key===railKey)return
   railKey=key
@@ -1055,17 +1057,20 @@ function renderDetail(slide=false){
   if(d.temporary&&tab==='token'||d.dev&&(tab==='usb'||tab==='token'&&!d.devVisible))tab='overview'
   // The live metric and USB panels own their refresh timers. Don't detach them on every /list.
   const metrics=['overview','performance','network'].includes(tab)
-  const key=JSON.stringify([d.id,tab,d.available,d.dev,d.devVisible,d.devBuild,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,metrics&&!!d.monitor?.sample,d.policyV,
-    tab==='access'?[d.access,d.capabilities,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version,d.access?.ssh])
+  const panelKey=JSON.stringify([d.id,tab,d.available,d.dev,d.devVisible,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,d.policyV,d.access?.ssh])
+  const key=JSON.stringify([panelKey,d.devBuild,
+    tab==='access'?[d.access,d.capabilities,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version])
   if(key===detailKey){detail.firstChild?.showUpdate?.(d);showPower(detail.querySelector('.device-head .power'),d);return}
   detailKey=key
   if(opened?.trigger.id==='more')closeMenu()
-  const box=deviceCard(d);replaceCards(detail,[box])
-  const pane=box.querySelector('.pane')
-  if(metrics||tab==='usb'){
-    const area=node('div');pane.append(area)
+  const box=deviceCard(d),pane=box.querySelector('.pane'),previous=detail.querySelector('.pane > div')
+  replaceCards(detail,[box],()=>{
+    if(!metrics&&tab!=='usb')return
+    // A title or note update should not discard live data or restart an in-flight read.
+    if(previous?.panelKey===panelKey){pane.append(previous);return}
+    const area=node('div');area.panelKey=panelKey;pane.append(area)
     if(metrics)renderMetrics(area,d,tab);else renderUsb(area,d.id)
-  }
+  })
   const active=box.querySelector('.tabs [aria-pressed=true]')
   const tabs=active.parentElement
   if(active.offsetLeft+active.offsetWidth>tabs.clientWidth)tabs.scrollLeft=active.offsetLeft-12
@@ -1126,10 +1131,12 @@ function renderDevices(){
   if(selected&&!devices.some(d=>d.id===selected))selected=''
   renderRail();renderDetail()
 }
-function replaceCards(list,cards){
+function replaceCards(list,cards,mount){
   const active=document.activeElement,previous=active.closest('article')
   const before=new Map([...list.children].map(card=>[card.dataset.device,{card,y:card.getBoundingClientRect().top}]))
   list.replaceChildren(...cards)
+  // Measuring a temporarily empty card clamps the scroll position before the panel returns.
+  mount?.()
   if(!list.getClientRects().length)return
   cards.forEach((item,i)=>{
     const old=before.get(item.dataset.device)
@@ -1244,18 +1251,28 @@ function switchView(next){
   }
   el('#section').textContent=el('[data-view='+next+']').textContent
   el('#add').hidden=view==='keys'
-  if(view==='keys'||view==='settings')showServerCheck(null,'','正在读取服务器身份…')
-  if(view==='keys')keyListNote('正在读取接入密码…')
-  el('main').scrollTop=0;closeMenu();renderRail();renderDetail()
+  if(changed&&(view==='keys'||view==='settings'))showServerCheck(null,'','正在读取服务器身份…')
+  if(changed&&view==='keys')keyListNote('正在读取接入密码…')
+  if(changed||selected!==(el('#detail > article')?.dataset.device||''))el('main').scrollTop=0
+  closeMenu();renderRail();renderDetail()
   if(narrow.matches)rail(false)
   refresh()
 }
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>b.dataset.view==='devices'?showFleet():switchView(b.dataset.view)
 // Ignore reads started before a permission change or before switching tabs.
 let refreshError='',currentDisplay=0
+function initialListLoading(active){
+  for(const selector of ['#list','#fleetRows']){
+    const list=el(selector),bar=list.querySelector('.skeleton')
+    list.setAttribute('aria-busy',String(active))
+    if(active&&!bar)list.replaceChildren(node('div','skeleton'))
+    if(!active)bar?.remove()
+  }
+}
 async function refresh(force=false){
   if(saving)return
   const n=++epoch;el('#refresh').disabled=true
+  if(!synced)initialListLoading(true)
   const initial=view==='devices'&&!selected&&!synced&&!document.hidden&&fleetRows.classList.contains('covers')
   const requests=[api('list',initial?{covers:true}:{}).then(async rows=>{
     if(initial&&n===epoch)await prepareCovers(rows)
@@ -1290,7 +1307,7 @@ async function refresh(force=false){
   el('#refresh').disabled=false
   const failed=replies.find(result=>result.status==='rejected')
   if(failed){
-    document.querySelectorAll('.skeleton').forEach(item=>item.remove())
+    if(!synced)initialListLoading(false)
     refreshError=failed.reason.message;message(refreshError);renderFleet()
   }
 }
@@ -1329,7 +1346,10 @@ function serverMetrics(root){
   const tabs=node('div','mt-switch'),panel=node('div','server-data'),head=node('div','head')
   tabs.setAttribute('role','group');tabs.setAttribute('aria-label','服务器监控')
   head.append(node('h3','','运行状态'),tabs);root.append(head,panel)
+  let current
   function select(key){
+    if(current===key)return
+    current=key
     for(const item of tabs.children)item.setAttribute('aria-pressed',String(key===item.dataset.metric))
     const box=node('div');panel.replaceChildren(box);renderMetrics(box,null,key)
   }
@@ -1358,11 +1378,6 @@ function renderMetrics(box,d,tab){
   }
   const speed=n=>num(n)?bytes(n)+'/s':'—',ms=n=>num(n)?fmt(n)+' ms':'—'
   const ratio=(x,total)=>num(x)&&total>0?100*x/total:null
-  function section(name,items){
-    const list=el('dl','mt-list')
-    for(const [key,value] of items)list.append(el('dt','',key),el('dd','',value??'—'))
-    content.append(el('h3','',name),list)
-  }
   function plot(grid,name,points,format,unitMax=0){
     const tile=el('div','mt-tile'),top=el('div','mt-top'),latest=points.at(-1)?.[1]
     top.append(dim(name),el('strong','',format(latest)));tile.append(top);grid.append(tile)
@@ -1381,12 +1396,21 @@ function renderMetrics(box,d,tab){
     tile.append(chart,dim('峰值 '+format(Math.max(...valid.map(p=>p[1])))))
   }
   function draw(){
+    const next=document.createDocumentFragment()
+    render(next)
+    content.replaceChildren(next)
+  }
+  function render(content){
+    function section(name,items){
+      const list=el('dl','mt-list')
+      for(const [key,value] of items)list.append(el('dt','',key),el('dd','',value??'—'))
+      content.append(el('h3','',name),list)
+    }
     const age=num(data.ageMs)?data.ageMs+Date.now()-received:null
     stamp.textContent=failed?'同步失败，正在重试':!num(age)?'采样中…':age>15000?'数据已过期':Math.floor(age/1000)+' 秒前'
     stamp.classList.toggle('mt-warn',failed||age>15000)
     const info=data.info||{},s=data.sample||{},history=data.history?.length?data.history:s.at?[s]:[]
     const end=history.at(-1)?.at||0,rows=history.filter(r=>r.at>=end-range*60000)
-    content.replaceChildren()
     const grid=el('div','mt-grid')
     const chart=(label,key,format=speed,max=0)=>plot(grid,label,rows.map(r=>[r.at,typeof key==='function'?key(r):r[key]]),format,max)
     if(tab==='overview'){
