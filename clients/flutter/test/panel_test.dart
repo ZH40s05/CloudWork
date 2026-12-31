@@ -1,9 +1,188 @@
-import 'package:flutter/material.dart' show SwitchListTile, TextField;
+import 'dart:io';
+
+import 'package:flutter/material.dart' show SizedBox, SwitchListTile, TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
 
 void main() {
+  group('新手引导', () {
+    late Directory home;
+    final sent = <Message>[];
+    const fresh = <String, dynamic>{
+      'type': 'status',
+      'state': 'offline',
+      'bound': false,
+      'history': [],
+    };
+
+    setUp(() {
+      home = Directory.systemTemp.createTempSync('cloudwork-guide-');
+      sent.clear();
+    });
+    tearDown(() => home.deleteSync(recursive: true));
+
+    Future<void> emit(WidgetTester t, Message data) async {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+        bridge.name,
+        bridge.codec.encodeMessage(data),
+        (_) {},
+      );
+      await t.pumpAndSettle();
+    }
+
+    Future<void> open(WidgetTester t, [Message status = fresh]) async {
+      // Recreate the entire panel, retaining only the local channel directory.
+      await t.pumpWidget(const SizedBox.shrink());
+      t.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(bridge, (
+        m,
+      ) async {
+        sent.add(Message.from(m));
+        return null;
+      });
+      await t.pumpWidget(CloudWork(localAppData: home.path));
+      await emit(t, status);
+    }
+
+    Future<void> tap(WidgetTester t, String text) async {
+      await t.tap(find.text(text));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('首次引导可前后翻页，收起不算完成，重看不触发连接或改变授权', (t) async {
+      t.view.physicalSize = const Size(378, 418);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await open(t);
+      expect(find.text('添加服务器'), findsOneWidget);
+      expect(find.textContaining('手动添加'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(sent.map((m) => m['action']), ['ready', 'browser']);
+      expect(sent.last['op'], 'status');
+      sent.clear();
+      await tap(t, '下一步');
+      await emit(t, {'type': 'hidden'});
+      await emit(t, {'type': 'visibility', 'visible': false});
+      await emit(t, {'type': 'visibility', 'visible': true});
+      await emit(t, fresh);
+      expect(find.text('核对服务器身份'), findsOneWidget);
+      expect(find.textContaining('核对并信任'), findsOneWidget);
+      await tap(t, '上一步');
+      expect(find.text('1 / 4'), findsOneWidget);
+      await tap(t, '下一步');
+      await tap(t, '下一步');
+      expect(find.textContaining('长期绑定'), findsOneWidget);
+      expect(find.textContaining('临时协助'), findsOneWidget);
+      await tap(t, '下一步');
+      expect(find.textContaining('仅终端'), findsOneWidget);
+      expect(find.textContaining('暂停控制'), findsOneWidget);
+      expect(sent, isEmpty);
+      expect(home.listSync(), isEmpty);
+      await tap(t, '完成');
+      expect(sent.single, {'action': 'discover'});
+      expect(find.text('服务器'), findsOneWidget);
+      expect(
+        File.fromUri(
+          home.uri.resolve('CloudWork/data/guide-seen'),
+        ).lengthSync(),
+        0,
+      );
+      await open(t);
+      await emit(t, {'type': 'servers', 'urls': []});
+      expect(find.text('手动添加'), findsOneWidget);
+      sent.clear();
+      await t.tap(find.byTooltip('设置'));
+      await t.pumpAndSettle();
+      await tap(t, '新手引导');
+      expect(find.text('添加服务器'), findsOneWidget);
+      for (var i = 0; i < 3; i++) {
+        await tap(t, '下一步');
+      }
+      await tap(t, '返回设置');
+      expect(find.text('设置'), findsOneWidget);
+      expect(sent, isEmpty);
+    });
+
+    testWidgets('普通版跳过不影响 Dev，Dev 仅展示长期绑定，两者各自记住选择', (t) async {
+      t.binding.platformDispatcher.platformBrightnessTestValue =
+          Brightness.dark;
+      addTearDown(
+        t.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+      );
+      t.binding.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        t.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await open(t);
+      await tap(t, '跳过');
+      await open(t);
+      expect(find.text('跳过'), findsNothing);
+      const dev = {...fresh, 'dev': true};
+      await open(t, dev);
+      expect(find.text('Dev 新手引导'), findsOneWidget);
+      await tap(t, '下一步');
+      await tap(t, '下一步');
+      expect(find.textContaining('临时协助'), findsNothing);
+      expect(find.textContaining('Dev 只支持长期绑定'), findsOneWidget);
+      await tap(t, '跳过');
+      await open(t, dev);
+      await emit(t, {'type': 'servers', 'urls': []});
+      expect(find.text('CloudWork Dev'), findsOneWidget);
+      expect(
+        File.fromUri(
+          home.uri.resolve('CloudWorkDev/data/guide-seen'),
+        ).lengthSync(),
+        0,
+      );
+    });
+
+    testWidgets('本地标记不可写时不阻断连接入口', (t) async {
+      File.fromUri(home.uri.resolve('CloudWork')).createSync();
+      await open(t);
+      await tap(t, '跳过');
+      await emit(t, {'type': 'servers', 'urls': []});
+      expect(find.textContaining('未能保存引导进度'), findsOneWidget);
+      expect(find.text('手动添加'), findsOneWidget);
+    });
+
+    testWidgets('有历史、已配对、会话中的用户不被打断，手动查看后可返回会话', (t) async {
+      const host = 'wss://sample.lan:7576/device';
+      await open(t, {
+        ...fresh,
+        'history': [
+          {'name': '办公室', 'url': host},
+        ],
+      });
+      expect(find.text('已保存'), findsOneWidget);
+      await open(t, {...fresh, 'bound': true, 'host': host});
+      expect(find.text('已配对'), findsOneWidget);
+      const session = {
+        'type': 'status',
+        'state': 'online',
+        'host': host,
+        'temporary': true,
+      };
+      await open(t, session);
+      expect(find.text('结束协助'), findsOneWidget);
+      sent.clear();
+      await t.tap(find.byTooltip('设置'));
+      await t.pumpAndSettle();
+      await tap(t, '新手引导');
+      await emit(t, session);
+      expect(find.text('添加服务器'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('设置'), findsOneWidget);
+      await t.tap(find.byTooltip('返回'));
+      await t.pumpAndSettle();
+      expect(find.text('暂停控制'), findsOneWidget);
+      expect(home.listSync(), isEmpty);
+      expect(sent, isEmpty);
+    });
+  });
+
   testWidgets('长期控制：主开关首次引导，配置后直连启停，断线仍可撤回', (t) async {
     t.view.physicalSize = const Size(414, 460);
     t.view.devicePixelRatio = 1;

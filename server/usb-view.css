@@ -1,4 +1,3 @@
-main:has(.uv){scrollbar-gutter:stable}
 .uv{min-width:0;container-type:inline-size}
 .uv-row{display:flex;align-items:center;gap:12px;min-width:0}
 .uv>.uv-row{flex-wrap:wrap;margin-bottom:9px;gap:9px}

@@ -10,7 +10,10 @@ function serverMetrics(root){
   const tabs=node('div','mt-switch'),panel=node('div','server-data'),head=node('div','head')
   tabs.setAttribute('role','group');tabs.setAttribute('aria-label','服务器监控')
   head.append(node('h3','','运行状态'),tabs);root.append(head,panel)
+  let current
   function select(key){
+    if(current===key)return
+    current=key
     for(const item of tabs.children)item.setAttribute('aria-pressed',String(key===item.dataset.metric))
     const box=node('div');panel.replaceChildren(box);renderMetrics(box,null,key)
   }
@@ -39,11 +42,6 @@ function renderMetrics(box,d,tab){
   }
   const speed=n=>num(n)?bytes(n)+'/s':'—',ms=n=>num(n)?fmt(n)+' ms':'—'
   const ratio=(x,total)=>num(x)&&total>0?100*x/total:null
-  function section(name,items){
-    const list=el('dl','mt-list')
-    for(const [key,value] of items)list.append(el('dt','',key),el('dd','',value??'—'))
-    content.append(el('h3','',name),list)
-  }
   function plot(grid,name,points,format,unitMax=0){
     const tile=el('div','mt-tile'),top=el('div','mt-top'),latest=points.at(-1)?.[1]
     top.append(dim(name),el('strong','',format(latest)));tile.append(top);grid.append(tile)
@@ -62,12 +60,21 @@ function renderMetrics(box,d,tab){
     tile.append(chart,dim('峰值 '+format(Math.max(...valid.map(p=>p[1])))))
   }
   function draw(){
+    const next=document.createDocumentFragment()
+    render(next)
+    content.replaceChildren(next)
+  }
+  function render(content){
+    function section(name,items){
+      const list=el('dl','mt-list')
+      for(const [key,value] of items)list.append(el('dt','',key),el('dd','',value??'—'))
+      content.append(el('h3','',name),list)
+    }
     const age=num(data.ageMs)?data.ageMs+Date.now()-received:null
     stamp.textContent=failed?'同步失败，正在重试':!num(age)?'采样中…':age>15000?'数据已过期':Math.floor(age/1000)+' 秒前'
     stamp.classList.toggle('mt-warn',failed||age>15000)
     const info=data.info||{},s=data.sample||{},history=data.history?.length?data.history:s.at?[s]:[]
     const end=history.at(-1)?.at||0,rows=history.filter(r=>r.at>=end-range*60000)
-    content.replaceChildren()
     const grid=el('div','mt-grid')
     const chart=(label,key,format=speed,max=0)=>plot(grid,label,rows.map(r=>[r.at,typeof key==='function'?key(r):r[key]]),format,max)
     if(tab==='overview'){

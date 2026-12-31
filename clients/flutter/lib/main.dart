@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,10 +10,17 @@ const bridge = BasicMessageChannel<dynamic>(
   'cloudwork/panel',
   JSONMessageCodec(),
 );
-void main() => runApp(const CloudWork());
+void main() => runApp(
+  CloudWork(
+    localAppData: Platform.isWindows
+        ? Platform.environment['LOCALAPPDATA']
+        : null,
+  ),
+);
 
 class CloudWork extends StatelessWidget {
-  const CloudWork({super.key});
+  const CloudWork({super.key, this.localAppData});
+  final String? localAppData;
   ThemeData theme(Brightness b) {
     final dark = b == Brightness.dark;
     final colors =
@@ -58,17 +66,27 @@ class CloudWork extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    home: const Panel(),
+    home: Panel(localAppData: localAppData),
   );
 }
 
 class Panel extends StatefulWidget {
-  const Panel({super.key});
+  const Panel({super.key, this.localAppData});
+  final String? localAppData;
   @override
   State<Panel> createState() => _PanelState();
 }
 
-enum _Screen { servers, manual, verify, authorize, session, settings, browser }
+enum _Screen {
+  servers,
+  manual,
+  verify,
+  authorize,
+  session,
+  settings,
+  browser,
+  guide,
+}
 
 class _PanelState extends State<Panel> {
   final address = TextEditingController();
@@ -104,6 +122,8 @@ class _PanelState extends State<Panel> {
 
   _Screen screen = _Screen.servers, beforeSettings = _Screen.servers;
   _Screen beforeBrowser = _Screen.settings;
+  int guideStep = 0;
+  File? guideMarker;
   String mode = 'starting', machine = '', chosen = '', error = '';
   bool get paired => bound && chosen == pairedUrl;
   bool get replacing => bound && !paired && !assisting;
@@ -240,7 +260,41 @@ class _PanelState extends State<Panel> {
     });
   }
 
+  // The tray's first status identifies the channel. Never store user state in
+  // the Flutter bundle or share it between the two installations.
+  bool startGuide() {
+    final root = widget.localAppData;
+    if (root == null || root.isEmpty || bound || history.isNotEmpty)
+      return false;
+    final product = dev ? 'CloudWorkDev' : 'CloudWork';
+    final marker = File.fromUri(
+      Directory(root).uri.resolve('$product/data/guide-seen'),
+    );
+    if (marker.existsSync()) return false;
+    guideMarker = marker;
+    screen = _Screen.guide;
+    return true;
+  }
+
+  void finishGuide() {
+    if (screen != _Screen.guide) return;
+    final marker = guideMarker;
+    if (marker == null) {
+      setState(() => screen = _Screen.settings);
+      return;
+    }
+    try {
+      marker.createSync(recursive: true);
+    } on FileSystemException {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('未能保存引导进度，下次打开时可能再次显示。')));
+    }
+    setState(() => navigate(_Screen.servers, refresh: true));
+  }
+
   void back() {
+    if (screen == _Screen.guide) return finishGuide();
     if (committing || busy) return;
     setState(() {
       if (screen == _Screen.verify && fromManual) {
@@ -452,13 +506,16 @@ class _PanelState extends State<Panel> {
           serverName = m['serverName'] ?? '';
           busy = false;
           if (live || temporary) submitted = null;
-          if ((temporary && screen != _Screen.settings) ||
+          if ((temporary &&
+                  screen != _Screen.settings &&
+                  screen != _Screen.guide) ||
               ((wasIdle || first) && !idle) ||
               (screen == _Screen.session && live)) {
             if (temporary || live || chosen.isEmpty) chosen = m['host'] ?? '';
             if (screen != _Screen.session) navigate(_Screen.session);
           } else if (idle && (previous || screen == _Screen.session || first)) {
-            navigate(_Screen.servers, refresh: true);
+            if (!first || !startGuide())
+              navigate(_Screen.servers, refresh: true);
           } else if (onList) {
             chosen = pairedUrl;
             checkRows();
@@ -482,7 +539,8 @@ class _PanelState extends State<Panel> {
           submitted = null;
           hiddenDuringAttempt = true;
           password.clear();
-          if (!committing && !temporary) {
+          final guiding = screen == _Screen.guide && guideMarker != null;
+          if (!committing && !temporary && !guiding) {
             navigate(currentSession ? _Screen.session : _Screen.servers);
           }
           Navigator.of(context).popUntil((r) => r.isFirst);
@@ -852,10 +910,10 @@ class _PanelState extends State<Panel> {
     onPressed: committing || busy ? null : back,
   );
 
-  Widget pageBar(String title) => header(
+  Widget pageBar(String title, {Widget? action}) => header(
     leading: backButton(),
     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-    action: const SizedBox.shrink(),
+    action: action ?? const SizedBox.shrink(),
   );
 
   static const browsers = {
@@ -1063,7 +1121,190 @@ class _PanelState extends State<Panel> {
     ]);
   }
 
-  Widget settings() => panel(pageBar('设置'), [
+  Widget guide() {
+    final pages = [
+      (
+        from: Icons.laptop_mac_rounded,
+        to: Icons.cloud_outlined,
+        title: '添加服务器',
+        text: '在首页选择附近的服务器。找不到时，点「手动添加」，输入管理员提供的 IP 或主机名。',
+        tip: '设备端口默认为 7576。要指定其他端口，请输入「主机名:端口」。',
+      ),
+      (
+        from: Icons.fingerprint_rounded,
+        to: Icons.verified_user_outlined,
+        title: '核对服务器身份',
+        text: '若出现核对码，请与管理页「服务器设置」中的核对码逐组比对。完全一致才点「核对并信任」。',
+        tip: '服务器保存后，在首页点选它，进入「授权与连接」。',
+      ),
+      (
+        from: Icons.link_rounded,
+        to: dev ? Icons.key_rounded : Icons.support_agent_rounded,
+        title: dev ? '绑定开发版' : '选择连接方式',
+        text: dev
+            ? '输入管理员提供的设备接入密码，再点「连接并绑定」。以后重连无需再输。'
+            : '自己的电脑选「长期绑定」，输入管理员提供的设备接入密码。以后重连无需再输。',
+        tip: dev ? 'Dev 只支持长期绑定，和普通版分开配对。' : '请人帮忙时，选「临时协助」。生成的协助码只私下发给你信任的人。',
+      ),
+      (
+        from: Icons.desktop_windows_outlined,
+        to: Icons.pause_circle_outline_rounded,
+        title: '控制与暂停',
+        text: '「仅终端」也允许对方以你的身份执行命令。需要操作桌面时再选「后台控制」或「完整控制」。',
+        tip: '要暂时停止远程操作，请点「暂停控制」。收起到托盘不会暂停。',
+      ),
+    ];
+    final step = guideStep;
+    final page = pages[step];
+    final last = step == pages.length - 1;
+    final replay = guideMarker == null;
+    return panel(
+      header(
+        title: Text(
+          dev ? 'Dev 新手引导' : '新手引导',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        action: TextButton(
+          style: TextButton.styleFrom(foregroundColor: link),
+          onPressed: finishGuide,
+          child: Text(replay ? '关闭' : '跳过'),
+        ),
+      ),
+      [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
+          child: Row(
+            children: [
+              for (var i = 0; i < pages.length; i++)
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: motion(context, 180),
+                    height: 4,
+                    margin: const EdgeInsets.only(right: 7),
+                    decoration: BoxDecoration(
+                      color: i <= step ? link : colors.outlineVariant,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+              Text(
+                '${step + 1} / ${pages.length}',
+                style: TextStyle(color: muted, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            key: ValueKey(step),
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            child: _Rise(
+              index: 0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    height: (MediaQuery.sizeOf(context).height - 358).clamp(
+                      76.0,
+                      126.0,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      gradient: LinearGradient(
+                        colors: [
+                          link.withValues(alpha: .14),
+                          const Color(0xff21b8ab).withValues(alpha: .12),
+                        ],
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(page.from, color: link, size: 37),
+                        for (var i = 0; i < 5; i++)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Icon(
+                              Icons.circle,
+                              size: 4,
+                              color: link.withValues(alpha: .28 + .14 * i),
+                            ),
+                          ),
+                        CircleAvatar(
+                          radius: 25,
+                          backgroundColor: accent,
+                          child: Icon(page.to, color: Colors.white, size: 28),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Semantics(
+                    header: true,
+                    liveRegion: true,
+                    child: Text(
+                      page.title,
+                      style: const TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    page.text,
+                    style: TextStyle(fontSize: 14, height: 1.55, color: muted),
+                  ),
+                  const SizedBox(height: 12),
+                  hintCard(page.tip, icon: Icons.lightbulb_outline_rounded),
+                ],
+              ),
+            ),
+          ),
+        ),
+        formActions(
+          Row(
+            children: [
+              if (step != 0) ...[
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(foregroundColor: link),
+                  onPressed: () => setState(() => guideStep = step - 1),
+                  child: const Text('上一步'),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: FilledButton(
+                  onPressed: last
+                      ? finishGuide
+                      : () => setState(() => guideStep = step + 1),
+                  child: Text(last ? (replay ? '返回设置' : '完成') : '下一步'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget settingsBar() => pageBar(
+    '设置',
+    action: widget.localAppData == null
+        ? null
+        : TextButton.icon(
+            style: TextButton.styleFrom(foregroundColor: link),
+            onPressed: () => setState(() {
+              guideMarker = null;
+              guideStep = 0;
+              screen = _Screen.guide;
+            }),
+            icon: const Icon(Icons.explore_outlined, size: 17),
+            label: const Text('新手引导'),
+          ),
+  );
+
+  Widget settings() => panel(settingsBar(), [
     Expanded(
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 22),
@@ -2285,6 +2526,7 @@ class _PanelState extends State<Panel> {
                 _Screen.servers => picker(),
                 _Screen.manual => manual(),
                 _Screen.verify => verification(),
+                _Screen.guide => guide(),
                 _Screen.settings => settings(),
                 _Screen.browser => browserSettings(),
                 _Screen.authorize || _Screen.session => connection(),

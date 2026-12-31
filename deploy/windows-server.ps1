@@ -4,7 +4,7 @@ param(
   [ValidateSet('Menu','Install','Configure','Start','Open','Status','Stop','Upgrade','Rollback','LoginOn','LoginOff')]
   [string]$Action='Menu',
   [string]$Root=(Join-Path $env:LOCALAPPDATA 'CloudWorkHub'),
-  [string]$Bind, [int]$WebPort, [int]$DevicePort, [string]$PublicName
+  [string]$Bind, [int]$WebPort, [int]$DevicePort, [string]$PublicName, [switch]$Tray
  )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -22,6 +22,7 @@ $entry = Join-Path $Root 'windows-server.ps1'
 $argumentsForLogin = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$entry+'" -Action Start'
 $powershell = Join-Path $PSHOME 'powershell.exe'
 $loginCommand = '"'+$powershell+'" '+$argumentsForLogin
+$trayLogin = $loginCommand+' -Tray'
 $boundOptions = $PSBoundParameters
 
 function Assert-Plain([string]$Path) {
@@ -92,7 +93,10 @@ function Add-Release {
   $name = 'release-'+[guid]::NewGuid().ToString('N')
   $dest = Join-Path $Root $name
   [void][IO.Directory]::CreateDirectory($dest)
-  foreach ($file in @('node.exe','package.json','Node-LICENSE.txt','PLATFORMS.md','mobile-platforms.md','cloudwork-server.cmd','windows-server.cmd','windows-server.ps1','server','node_modules','packages','windows-usb')) {
+  $desktop = @('CloudWorkServer.exe','data','flutter_windows.dll','LICENSE.windows_flutter.md','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')
+  $payload = @('node.exe','package.json','Node-LICENSE.txt','PLATFORMS.md','mobile-platforms.md','cloudwork-server.cmd','windows-server.cmd','windows-server.ps1','server','node_modules','packages','windows-usb')
+  if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'CloudWorkServer.exe')) { $payload += $desktop }
+  foreach ($file in $payload) {
     $source = Join-Path $PSScriptRoot $file
     if ($file -in @('windows-usb','mobile-platforms.md') -and !(Test-Path -LiteralPath $source)) { continue }
     Assert-Plain $source; $to = Join-Path $dest $file
@@ -117,8 +121,18 @@ function Install-Manager($conf) {
   [IO.File]::Copy($src,$entry,$true)
   if ($Root -eq $defaultRoot) {
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'CloudWork Server.lnk'))
-    $link.TargetPath = $powershell; $link.WorkingDirectory = $Root
-    $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$entry+'" -Action Menu'
+    $gui = Join-Path (Get-App $conf.current) 'CloudWorkServer.exe'
+    if ([IO.File]::Exists($gui)) {
+      $link.TargetPath = $gui; $link.WorkingDirectory = Split-Path $gui; $link.Arguments = ''
+    } else {
+      $link.TargetPath = $powershell; $link.WorkingDirectory = $Root
+      $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$entry+'" -Action Menu'
+    }
+    $login = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).CloudWorkHub
+    if ($login -in @($loginCommand,$trayLogin)) {
+      $new = if ([IO.File]::Exists($gui)) { $trayLogin } else { $loginCommand }
+      if ($new -ne $login) { Set-ItemProperty -LiteralPath $registry -Name CloudWorkHub -Value $new }
+    }
     $link.Save()
   }
 }
@@ -191,7 +205,7 @@ function Open-Hub($conf) {
 function Hub-Status($conf) {
   $online = [bool](Get-Hub)
   $pkg = Load-File (Join-Path (Get-App $conf.current) 'package.json')
-  $login = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).CloudWorkHub -eq $loginCommand
+  $login = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).CloudWorkHub -in @($loginCommand,$trayLogin)
   return [ordered]@{running=$online;version=$pkg.version;build=$pkg.build;bind=$conf.bind;device=$conf.device;web=$conf.web;discovery=$conf.publicName;login=$login;rollback=[bool]$conf.previous}
 }
 function Invoke-Manager($op) {
@@ -234,9 +248,11 @@ function Invoke-Manager($op) {
     {$_ -in @('LoginOn','LoginOff')} {
       if ($Root -ne $defaultRoot) { throw '自启动仅用于默认用户目录。' }
       $value = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).CloudWorkHub
-      if ($value -and $value -ne $loginCommand) { throw '现有登录项不属于本安装。' }
+      if ($value -and $value -notin @($loginCommand,$trayLogin)) { throw '现有登录项不属于本安装。' }
       if ($op -eq 'LoginOn') {
-        [void](New-ItemProperty -LiteralPath $registry -Name CloudWorkHub -Value $loginCommand -PropertyType String -Force)
+        $gui = Join-Path (Get-App $conf.current) 'CloudWorkServer.exe'
+        $command = if ([IO.File]::Exists($gui)) { $trayLogin } else { $loginCommand }
+        [void](New-ItemProperty -LiteralPath $registry -Name CloudWorkHub -Value $command -PropertyType String -Force)
       } elseif ($value) { Remove-ItemProperty -LiteralPath $registry -Name CloudWorkHub }
     }
   }
@@ -251,7 +267,14 @@ function Run-Locked($op) {
     try { Invoke-Manager $op } finally { $lock.ReleaseMutex() }
   } finally { $lock.Dispose() }
 }
-if ($Action -ne 'Menu') { Run-Locked $Action | ConvertTo-Json -Compress; exit 0 }
+if ($Action -ne 'Menu') {
+  $status = Run-Locked $Action
+  if ($Tray -and $Action -eq 'Start' -and $Root -eq $defaultRoot) {
+    $gui = Join-Path (Get-App (Require-Install).current) 'CloudWorkServer.exe'
+    if ([IO.File]::Exists($gui)) { Start-Process -FilePath $gui -ArgumentList '--tray' -WorkingDirectory (Split-Path $gui) }
+  }
+  $status | ConvertTo-Json -Compress; exit 0
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing

@@ -38,6 +38,24 @@ with tempfile.TemporaryDirectory() as temp:
     for name in ('cloudwork-server.cmd', 'windows-server.cmd', 'windows-server.ps1'):
         shutil.copyfile(root / 'deploy' / name, app / name)
     shutil.copyfile(root / 'deploy/WINDOWS.md', app / 'PLATFORMS.md')
+    from windows_ui import check
+    desktop = root / "apps/windows-server"
+    native = desktop / "build"
+    flutter = desktop / "flutter"
+    ui = flutter / "build/runtime"
+    check(native / "desktop.inputs.json", {name: desktop / name for name in (
+        "ServerApp.cs", "build.ps1", "../../clients/windows/CloudWork.ico", "build/CloudWorkServer.exe")})
+    check(ui / "flutter.inputs.json", {name: flutter / name for name in (
+        "lib/main.dart", "pubspec.lock", "pubspec.yaml", "build.ps1", "build/runtime/data/app.so")})
+    for name in ("CloudWorkServer.exe", "WebView2Loader.dll", "Microsoft.Web.WebView2.Core.dll",
+                 "Microsoft.Web.WebView2.WinForms.dll", "WebView2-LICENSE.txt", "WebView2-NOTICE.txt"):
+        shutil.copyfile(native / name, app / name)
+    for name in ("flutter_windows.dll", "LICENSE.windows_flutter.md"):
+        shutil.copyfile(ui / name, app / name)
+    for name in ("icudtl.dat", "app.so", "flutter_assets/AssetManifest.bin"):
+        if not (ui / "data" / name).is_file():
+            raise FileNotFoundError(name)
+    shutil.copytree(ui / "data", app / "data", ignore=shutil.ignore_patterns(".last_build_id"))
     install_runtime(app)
     (app / 'package-lock.json').unlink()
     if any((app / 'node_modules').rglob('*.node')):
