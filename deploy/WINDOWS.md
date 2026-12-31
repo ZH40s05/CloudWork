@@ -1,21 +1,31 @@
-# CloudWork 服务端 · Windows x64 · 0.5.16
+# CloudWork 服务端 · Windows x64 · 0.5.22
 
-适用于有交互式桌面的 Windows x64。需要 Windows PowerShell 5.1、.NET Framework 4.8。内嵌管理工作台使用 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，缺少时可按提示使用浏览器。安装包自带 Flutter 和 Node.js，不要求安装 OpenSSL 或另配 SSH 服务。
+适用于有交互式桌面的 Windows x64。需要 Windows PowerShell 5.1、.NET Framework 4.8。窗口操作与网页顶栏共用一行；拖动顶栏空白处可移动窗口，双击可最大化或还原。窄窗可用服务器图标进入本机服务。Flutter 只绘制窗口操作按钮、本机服务与入门指南。启动服务后，设备管理区完整显示本机网页，包括原侧栏、搜索、空状态、图标、过渡和弹窗，不再用桌面样式或另一套导航替换。管理区使用 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，缺少时可按提示使用浏览器。安装包自带 Flutter 和 Node.js，不要求安装 OpenSSL 或另配 SSH 服务。
 
 ## 第一次使用
 
-1. 用 `Get-FileHash .\CloudWork-Server-0.5.16-win-x64.zip -Algorithm SHA256` 核对同名 `.sha256`。完整解压到一个新文件夹，不要从压缩包内直接运行，也不要只复制 EXE。
-2. 双击 `cloudwork-server\CloudWorkServer.exe`，跟随教学进入「本机服务」。选择可信局域网或组网 IPv4，确认端口后点击「安装并启动」。`0.0.0.0` 会监听所有 IPv4 网卡；只向可信来源开放设备端口 TCP 7576。
-3. 在应用内「管理工作台」或网页中创建接入密码。Windows 客户端输入 `wss://服务器地址:7576/device`，对照「服务器设置」中的身份码后配对。默认本机管理端口 7575 不对外开放；管理链接含凭据，不要分享。
-4. 应用顶部「教程」和客户端「设置 → 新手引导」可再次打开教学。已有配对的客户端不会强制重看。普通客户端与 Dev 互不影响。
+1. **推荐安装版**：用 `Get-FileHash .\CloudWork-Server-<版本>-win-x64-Setup.exe -Algorithm SHA256` 与同名 `.sha256` 核对。双击安装程序，不用解压，也不需要管理员权限。安装完成后可直接打开，或从桌面和开始菜单打开 CloudWork Server。
+2. 在「本机服务」选择可信局域网或组网 IPv4，确认端口，按「保存设置」和「启动服务」。首次安装不自动监听、不改防火墙。`0.0.0.0` 会监听所有 IPv4 网卡；只向可信来源开放设备端口 TCP 7576。使用 ZIP 版时需将整个压缩包解压到新目录，双击 `cloudwork-server\CloudWorkServer.exe`，首次点击「安装并启动」。
+3. 从侧栏或顶栏进入「接入设备」，按提示在 Windows 客户端添加服务器并核对身份。长期绑定时新建接入密码；仅需一次协助时，选择「临时协助」并输入客户端的六位协助码。默认管理端口 7575 仅本机可访问，管理链接含凭据，请勿分享。
+4. 应用右上角的问号（F1）和客户端「设置 → 新手引导」可再次打开教学。已有配对的客户端不会强制重看。普通客户端与 Dev 互不影响。
 
 ## 日常运行
+
+侧栏可收起，窄窗口使用抽屉。按 Ctrl+K 搜索，回车打开首个匹配的设备；F5 刷新。管理页从左下角服务器菜单切换明暗主题。顶栏右侧的「本机服务」管理监听地址、启动和停止；「服务器设置」管理名称、身份核对和 MCP 接入。外部打开按钮可在浏览器中继续使用管理页。
 
 安装后从开始菜单打开 CloudWork Server。重复双击会唤起已有窗口；关闭或最小化窗口会收进托盘，双击托盘图标恢复。退出管理应用不会结束已运行的服务；如要停机，请明确选择「停止服务」。在「本机服务」或托盘菜单可选择登录 Windows 时启动，默认关闭。该选项对当前用户登录后生效，并非无人登录时运行的系统服务。
 
 ## 升级和兼容性
 
-默认安装目录 `%LOCALAPPDATA%\CloudWorkHub`，配对和证书在 `data`。建议升级前备份整个目录。先退出旧版管理应用，再从新解压目录运行 `CloudWorkServer.exe`，选择「本机服务 → 升级至 0.5.16」。沿用原管理器的配置、凭据和登录选择。升级会短暂断开连接，切换前创建 `backup-*`。回退只切换程序，不覆盖现有数据。
+安装、升级与卸载均在当前用户权限下完成，不打开命令行窗口。若旧管理窗口以管理员权限运行，安装器才会通过 Windows 请求授权，让独立的 `PrepareUpgrade.exe` 退出本账户旧窗口。安装、文件写入与服务重启仍由普通权限进程完成，无需右键以管理员身份运行整个安装程序。向导显示解压、切换和注册进度。仅退出本机安装目录对应的服务端界面，不操作 Windows 客户端或其他用户的实例。新版若有未完成的管理弹窗，请先完成或取消后重试；无法确认退出时不会强制杀进程。
+
+升级后恢复服务原先的运行或停止状态。正常安装在完成页选择是否打开界面；`/S` 静默升级会恢复原来打开的窗口或托盘。系统关闭动画时，页面和侧栏会直接切换。
+
+若静默升级遇到高权限旧窗口，安装器会返回 17，不会弹出授权提示。请改为直接双击安装程序并允许同一账户授权，或先从旧版托盘退出管理应用再重试。若显示错误 18，表示无法核实旧进程身份，请用原账户在旧版「本机服务」停止服务后再试。其他失败请提供错误码和提示所列的 `%TEMP%\CloudWork-Server-Setup-*.log` 日志；日志仅记录时间、版本、操作、阶段、错误类型、代码与脚本行号。请勿发送 `data` 或管理链接。
+
+默认安装在 `%LOCALAPPDATA%\CloudWorkHub`，配对和证书在 `data`。升级前建议备份整个目录。安装器会自动退出当前用户安装的旧版管理窗口和托盘，无须手动结束进程。双击新安装程序即可升级旧安装，保留原配置、配对和登录选择。若使用 ZIP 包升级，请从新解压目录打开应用，选择「本机服务 → 升级至对应版本」。升级会短暂断开连接，切换前创建 `backup-*`。回退只切换程序，不覆盖现有数据。
+
+卸载安装版时，直接在 Windows「设置 → 应用 → 已安装的应用」卸载「CloudWork 服务端」。卸载会停止该服务并移除程序、管理快捷方式和该服务的登录启动项。配置、证书、配对数据和备份仍保留在用户目录；用安装版重装时恢复原配置，登录自启需重新开启。
 
 如需免安装模式，在 PowerShell 设置 `$env:CW_DEVICE_BIND` 为本机 IPv4，再运行 `.\cloudwork-server.cmd`。控制台模式默认数据在 `%LOCALAPPDATA%\CloudWorkServer`，与管理器相互独立。不要让两个实例占用同一端口或共用数据。
 
@@ -25,4 +35,6 @@
 
 在 Windows x64 使用 Flutter 3.50.3，在干净工作区运行 `apps\windows-server\flutter\build.ps1`。从 NuGet 下载 Microsoft.Web.WebView2 1.0.2903.40 原始 nupkg，再执行 `apps\windows-server\build.ps1 -WebViewSdk 包路径`。构建脚本校验固定 SDK 的 SHA-256。
 
-将官方 `node-v24.22.3-win-x64.zip` 放入输入目录，使用 Node.js 24、npm 和 Python 3 运行 `python deploy/build-windows-server.py 输入目录`，生成 `dist` 下的 ZIP 和 SHA-256。打包要求桌面宿主和 Flutter 源码校验一致。
+将官方 `node-v24.22.3-win-x64.zip` 放入输入目录。使用 Node.js 24、npm、Python 3 和 NSIS 3（`makensis` 加入 PATH）运行 `python deploy/build-windows-server.py 输入目录`，默认生成 `dist` 下的 `-Setup.exe`、ZIP 和各自的 SHA-256。只构建 ZIP 可传 `--zip-only`。桌面宿主和 Flutter 源码必须通过校验。
+
+已有同版可信 ZIP 及同目录 `.zip.sha256` 时，可直接运行 `python deploy/build-windows-installer.py ZIP文件路径` 生成安装版，无须重新编译 Flutter 或下载运行库。校验文件只验证传输完整性，不替代代码签名。

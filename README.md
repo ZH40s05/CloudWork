@@ -16,7 +16,7 @@ Windows 客户端内置[独立浏览器扩展](docs/browser.md)。在长期连�
 
 ## 快速开始
 
-Windows x64 服务端：完整解压 [0.5.16 正式包](https://github.com/ZH40s05/CloudWork/releases/download/v0.5.16/CloudWork-Server-0.5.16-win-x64.zip)，双击 `CloudWorkServer.exe`。从「本机服务」安装并启动，登录自启可选。应用内「管理工作台」与网页共用管理界面。详见 [Windows 部署说明](deploy/WINDOWS.md)。
+Windows x64 服务端：[下载安装程序](https://github.com/ZH40s05/CloudWork/releases/download/v0.5.22/CloudWork-Server-0.5.22-win-x64-Setup.exe)，或完整解压 [ZIP 包](https://github.com/ZH40s05/CloudWork/releases/download/v0.5.22/CloudWork-Server-0.5.22-win-x64.zip) 后打开 `CloudWorkServer.exe`。在顶栏「本机服务」配置并启动。设备管理直接使用网页界面；详见 [Windows 部署说明](deploy/WINDOWS.md)。
 
 1. **部署服务端**：在 Linux x64 上解压。用 `CW_DEVICE_BIND=本机局域网或尾网IPv4 ./cloudwork-server` 启动，设备证书自动生成（需 OpenSSL）。打开终端显示的本机管理链接，详见[部署说明](deploy/START.md)。
 2. **连接电脑**：在 Windows 首页选择发现的服务器或手动添加。自签名首次使用时，与可信管理页「服务器设置」逐组比对核对码后再保存。选择已保存服务器，输入管理员在「接入设备」创建的自定义或随机密码进行长期绑定，或选「临时协助」。保存地址不等于授予控制权。

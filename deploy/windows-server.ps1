@@ -80,10 +80,11 @@ function Require-Install {
 }
 function Copy-Tree($Source,$Destination) {
   $dir = [IO.Directory]::CreateDirectory($Destination)
-  foreach ($f in (Get-ChildItem -LiteralPath $Source -Force)) {
+  # Avoid a provider lookup and Join-Path pipeline for every runtime file.
+  foreach ($f in ([IO.DirectoryInfo]::new($Source)).EnumerateFileSystemInfos()) {
     if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '拒绝复制重解析点。' }
-    $to = Join-Path $dir.FullName $f.Name
-    if ($f.PSIsContainer) { Copy-Tree $f.FullName $to } else { [IO.File]::Copy($f.FullName,$to,$false) }
+    $to = [IO.Path]::Combine($dir.FullName,$f.Name)
+    if ($f.Attributes -band [IO.FileAttributes]::Directory) { Copy-Tree $f.FullName $to } else { [IO.File]::Copy($f.FullName,$to,$false) }
   }
 }
 function Add-Release {
@@ -136,6 +137,54 @@ function Install-Manager($conf) {
     $link.Save()
   }
 }
+# PowerShell 5.1 may leave .Path empty for a process started with UAC.
+# A limited read-only handle can still identify it. Never infer ownership from a name or PID.
+function Initialize-HubQuery {
+  if ('CloudWorkProcessInfo' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class CloudWorkProcessInfo {
+  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
+  [DllImport("kernel32.dll")] static extern void CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+  static extern bool QueryFullProcessImageName(IntPtr handle,uint flags,StringBuilder path,ref int count);
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr handle,int access,out IntPtr token);
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int info,out int value,int length,out int returned);
+  static IntPtr Open(int id) {
+    var handle=OpenProcess(0x1000,false,id); // PROCESS_QUERY_LIMITED_INFORMATION
+    if(handle==IntPtr.Zero)throw new Win32Exception();
+    return handle;
+  }
+  public static string Image(int id) {
+    var handle=Open(id);
+    try {
+      int size=32768;var path=new StringBuilder(size);
+      if(!QueryFullProcessImageName(handle,0,path,ref size))throw new Win32Exception();
+      return path.ToString();
+    } finally {CloseHandle(handle);}
+  }
+  public static bool Elevated(int id) {
+    var handle=Open(id);
+    try {
+      IntPtr token; int value, count;
+      if(!OpenProcessToken(handle,8,out token))throw new Win32Exception(); // TOKEN_QUERY
+      try {
+        if(!GetTokenInformation(token,20,out value,4,out count))throw new Win32Exception(); // TokenElevation
+        return value!=0;
+      } finally {CloseHandle(token);}
+    } finally {CloseHandle(handle);}
+  }
+}
+'@
+}
+function Get-HubImage($proc) {
+  try { $image=$proc.Path; if ($image) { return $image } } catch {}
+  Initialize-HubQuery
+  return [CloudWorkProcessInfo]::Image($proc.Id)
+}
 function Get-Hub {
   if (![IO.File]::Exists($state)) { return $null }
   $record = Load-File $state
@@ -143,7 +192,7 @@ function Get-Hub {
   $proc = Get-Process -Id $record.id -ErrorAction SilentlyContinue
   if (!$proc -or $proc.HasExited) { return $null }
   $node = Join-Path (Get-App $record.release) 'node.exe'
-  if ($proc.Path -ne $node -or [string]$proc.StartTime.ToUniversalTime().Ticks -ne $record.started) { throw '进程身份不匹配，未操作该进程。' }
+  if ((Get-HubImage $proc) -ne $node -or [string]$proc.StartTime.ToUniversalTime().Ticks -ne $record.started) { throw '进程身份不匹配，未操作该进程。' }
   return $proc
 }
 function Stop-Hub {
@@ -228,9 +277,10 @@ function Invoke-Manager($op) {
       Set-Options $conf; Save-File $meta $conf
     }
     {$_ -in @('Upgrade','Rollback')} {
+      # Verify the existing process before allocating a release directory.
       $old = Load-File $meta
-      if ($op -eq 'Upgrade') { $next = Add-Release } else { $next = $conf.previous; [void](Get-App $next) }
       $active = [bool](Get-Hub)
+      if ($op -eq 'Upgrade') { $next = Add-Release } else { $next = $conf.previous; [void](Get-App $next) }
       Stop-Hub
       try {
         $backup = Join-Path $Root ('backup-'+[guid]::NewGuid().ToString('N'))
@@ -267,6 +317,8 @@ function Run-Locked($op) {
     try { Invoke-Manager $op } finally { $lock.ReleaseMutex() }
   } finally { $lock.Dispose() }
 }
+# The installer imports these functions under the same per-user manager mutex.
+if ($MyInvocation.InvocationName -eq '.') { return }
 if ($Action -ne 'Menu') {
   $status = Run-Locked $Action
   if ($Tray -and $Action -eq 'Start' -and $Root -eq $defaultRoot) {

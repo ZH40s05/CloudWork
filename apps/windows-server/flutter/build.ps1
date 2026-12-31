@@ -27,7 +27,7 @@ try {
   & .\build\engine\gen_snapshot.exe --deterministic --snapshot_kind=app-aot-elf --elf=build/runtime/data/app.so --strip ".dart_tool/flutter_build/$id/app.dill"
   if ($LASTEXITCODE) { throw 'AOT compilation failed' }
   $hashes = [ordered]@{}
-  foreach ($file in @('lib/main.dart', 'pubspec.lock', 'pubspec.yaml', 'build.ps1', 'build/runtime/data/app.so')) {
+  foreach ($file in @('lib/main.dart', 'lib/shell.dart', 'lib/local.dart', 'pubspec.lock', 'pubspec.yaml', 'build.ps1', 'build/runtime/data/app.so')) {
     $hashes[$file] = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
   }
   $hashes | ConvertTo-Json | Set-Content -Encoding Ascii 'build/runtime/flutter.inputs.json'

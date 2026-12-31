@@ -26,19 +26,27 @@ static class Program {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool tray = args.Length == 1 && args[0] == "--tray";
-        string instance = @"Local\CloudWork.Server.App." + WindowsIdentity.GetCurrent().User.Value;
+        const string prefix=@"Local\CloudWork.Server.App.";
+        string user=WindowsIdentity.GetCurrent().User.Value;
+        string instance=prefix+user;
+        try { using(EventWaitHandle.OpenExisting(prefix+"Installing."+user))return; }
+        catch(WaitHandleCannotBeOpenedException) {}
         bool first;
         using(var signal = new EventWaitHandle(false,EventResetMode.AutoReset,instance,out first)) {
             if(!first) { if(!tray)signal.Set();return; }
             try {
-                using(var host = new ServerWindow(tray)) {
+                using(var host = new ServerWindow(tray))
+                using(var quit = new EventWaitHandle(false,EventResetMode.AutoReset,prefix+"Upgrade."+user+"."+Process.GetCurrentProcess().Id)) {
                     var wait = ThreadPool.RegisterWaitForSingleObject(signal,delegate {
                         try { host.BeginInvoke(new Action(host.Restore)); } catch(InvalidOperationException) {}
                     },null,-1,false);
-                    try { if(!tray)host.Show(); Application.Run(); } finally { wait.Unregister(null); }
+                    var shutdown=ThreadPool.RegisterWaitForSingleObject(quit,delegate {
+                        try { host.BeginInvoke(new Action(host.ExitForSetup)); } catch(InvalidOperationException) {}
+                    },null,-1,false);
+                    try { if(!tray)host.Show(); Application.Run(); } finally { shutdown.Unregister(null);wait.Unregister(null); }
                 }
             } catch(Exception) {
-                MessageBox.Show("启动失败，请完整解压 Windows 服务端压缩包。也可使用 windows-server.cmd -Action Menu 打开维护工具。","CloudWork 服务端",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                MessageBox.Show("请检查应用文件是否完整，或使用安装程序重新安装。","CloudWork 服务端启动失败",MessageBoxButtons.OK,MessageBoxIcon.Error);
             }
         }
     }
@@ -150,7 +158,7 @@ sealed class ServerWindow : Form {
     IntPtr controller,child,messenger;
     WebView2 browser;
     string activeRun="",error="",webError="";
-    bool ready,busy,showWeb,webReady,exiting,guideDone,initialized;
+    bool ready,busy,holdSetup,showWeb,webReady,exiting,guideDone,initialized;
     const string Preferences=@"Software\CloudWork\ServerUI";
     public ServerWindow(bool startHidden) {
         Text="CloudWork 服务端";StartPosition=FormStartPosition.CenterScreen;
@@ -158,7 +166,7 @@ sealed class ServerWindow : Form {
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         callback=Receive;var parent=Handle;
         var work=Screen.FromControl(this).WorkingArea;double scale=GetDpiForWindow(parent)/96.0;
-        MinimumSize=new Size(Math.Min(work.Width,(int)(920*scale)),Math.Min(work.Height,(int)(620*scale)));
+        int round=2;DwmSetWindowAttribute(parent,33,ref round,sizeof(int));
         Size=new Size(Math.Min(work.Width,(int)(1230*scale)),Math.Min(work.Height,(int)(824*scale)));
         Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
         guideDone=Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\"+Preferences,"Tutorial1",0))==1;
@@ -200,8 +208,14 @@ sealed class ServerWindow : Form {
         controller=FlutterDesktopViewControllerCreate(ClientSize.Width,ClientSize.Height,engine);
         if(controller==IntPtr.Zero)throw new Exception("Flutter 窗口初始化失败");
         child=FlutterDesktopViewGetHWND(FlutterDesktopViewControllerGetView(controller));
-        SetParent(child,parent);
+        SetParent(child,parent);childFrame=new ChildFrame(this,child);
         Arrange();FlutterDesktopViewControllerForceRedraw(controller);
+    }
+    public void ExitForSetup() {
+        // The installer already owns the hub manager mutex. Do not interrupt
+        // an operation or dispose a modal workflow. The installer times out safely.
+        if(exiting||busy||holdSetup||webModal||!Enabled)return;
+        exiting=true;timer.Stop();Close();Application.ExitThread();
     }
     public void Restore() {
         InitFlutter();Show();
@@ -220,35 +234,220 @@ sealed class ServerWindow : Form {
     }
     protected override void OnResize(EventArgs e) {
         base.OnResize(e);
+        bool zoom=WindowState==FormWindowState.Maximized;
+        if(ready&&zoom!=wasMaximized){wasMaximized=zoom;Emit(new {@event="frame",maximized=zoom});}
         if(WindowState==FormWindowState.Minimized && Visible && notify!=null)Hide();
         Arrange();
     }
-    protected override void OnVisibleChanged(EventArgs e) {base.OnVisibleChanged(e);Arrange();}
-    protected override void WndProc(ref Message m) {
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);Arrange();
+        if(ready&&!exiting)Emit(new { @event="visibility", visible=Visible });
+    }
+    [DllImport("user32")] static extern bool ReleaseCapture();
+    [DllImport("user32")] static extern short GetKeyState(int key);
+    [DllImport("user32")] static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+    protected override CreateParams CreateParams {
+        get {
+            var p=base.CreateParams;
+            // Native resize, Win+arrows and Snap; Flutter paints the full client area.
+            p.Style=(p.Style&0x7fffffff)|0x00cf0000; // WS_OVERLAPPEDWINDOW, not WS_POPUP
+            return p;
+        }
+    }
+    // The Flutter child covers all pixels. Delegate only the native frame hit areas
+    // to its same-thread parent; normal pointer input remains with Flutter.
+    const int WmHitTest=0x84, HitMaxButton=9;
+    sealed class ChildFrame : NativeWindow {
+        readonly ServerWindow owner;
+        public ChildFrame(ServerWindow form,IntPtr hwnd){owner=form;AssignHandle(hwnd);}
+        protected override void WndProc(ref Message m){
+            if(m.Msg==WmHitTest && owner.FrameHit(m.LParam)!=0){m.Result=new IntPtr(-1);return;} // HTTRANSPARENT
+            base.WndProc(ref m);
+        }
+    }
+    ChildFrame childFrame;
+    static double ScaleFor(IntPtr hwnd){return Math.Max(96u,GetDpiForWindow(hwnd))/96.0;}
+    int FrameHit(IntPtr packed){
+        int pos=unchecked((int)packed.ToInt64());
+        var p=PointToClient(new Point(unchecked((short)pos),pos>>16));
+        var size=ClientSize;if(!ClientRectangle.Contains(p))return 0;
+        double scale=ScaleFor(Handle);
+        if(WindowState==FormWindowState.Normal){
+            int edge=(int)Math.Ceiling(6*scale);
+            bool left=p.X<edge,right=p.X>=size.Width-edge;
+            if(p.Y<edge)return left?13:right?14:12; // HTTOPLEFT / HTTOPRIGHT / HTTOP
+            if(p.Y>=size.Height-edge)return left?16:right?17:15;
+            if(left||right)return left?10:11;
+        }
+        // Button centres align with the page header, inside the resize border.
+        double inset=(size.Width-p.X)/scale,y=p.Y/scale;
+        double center=HeaderHeight/2+(browser!=null&&browser.Visible&&WindowState==FormWindowState.Normal?6:0);
+        return inset>46 && inset<=78 && Math.Abs(y-center)<16 ? HitMaxButton : 0;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MinMaxInfo { public Point reserved,maxSize,maxPosition,minTrack,maxTrack; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int left,top,right,bottom; }
+    static Size MinSize(double scale){return new Size((int)Math.Ceiling(760*scale),(int)Math.Ceiling(500*scale));}
+    static Rectangle Fit(Rectangle bounds,Rectangle work,double scale){
+        var min=MinSize(scale);
+        int w=Math.Min(work.Width,Math.Max(min.Width,bounds.Width));
+        int h=Math.Min(work.Height,Math.Max(min.Height,bounds.Height));
+        return new Rectangle(Math.Max(work.X,Math.Min(bounds.X,work.Right-w)),
+            Math.Max(work.Y,Math.Min(bounds.Y,work.Bottom-h)),w,h);
+    }
+    public void DragHeader(){
+        // Only enter the native move loop while the primary button is held.
+        if(!Visible||GetKeyState(1)>=0)return;
+        var pos=Cursor.Position;ReleaseCapture();
+        SendMessage(Handle,0xA1,new IntPtr(2),new IntPtr((pos.Y<<16)|(pos.X&65535))); // WM_NCLBUTTONDOWN / HTCAPTION
+    }
+    // WM_NCCALCSIZE removes native chrome. During WM_WINDOWPOSCHANGED WinForms
+    // can add it back to an already restored rectangle. Ignore only that exact echo.
+    bool applyingPosition;
+    protected override void SetBoundsCore(int x,int y,int width,int height,BoundsSpecified specified){
+        if(applyingPosition && WindowState==FormWindowState.Normal && x==Left && y==Top &&
+           new Size(width,height)==SizeFromClientSize(Size))return;
+        base.SetBoundsCore(x,y,width,height,specified);
+    }
+    protected override void WndProc(ref Message m){
+        switch(m.Msg){
+            case 0x83: // WM_NCCALCSIZE: no system caption or frame in the client area.
+                // Windows may expand a maximized WS_THICKFRAME beyond the monitor
+                // by the invisible resize borders. Keep the whole caption on screen.
+                if(IsZoomed(m.HWnd)){
+                    var outer=(Rect)Marshal.PtrToStructure(m.LParam,typeof(Rect));
+                    var workArea=Screen.FromHandle(m.HWnd).WorkingArea;
+                    outer.left=Math.Max(outer.left,workArea.Left);
+                    outer.top=Math.Max(outer.top,workArea.Top);
+                    outer.right=Math.Min(outer.right,workArea.Right);
+                    outer.bottom=Math.Min(outer.bottom,workArea.Bottom);
+                    if(outer.right>outer.left && outer.bottom>outer.top)
+                        Marshal.StructureToPtr(outer,m.LParam,false);
+                }
+                m.Result=IntPtr.Zero;return;
+            case WmHitTest:
+                int hit=FrameHit(m.LParam);
+                m.Result=new IntPtr(hit==0?1:hit);return; // HTCLIENT or native resize / maximize
+            case 0x24: // WM_GETMINMAXINFO: maximize on this monitor, excluding its taskbar.
+                base.WndProc(ref m);
+                var info=(MinMaxInfo)Marshal.PtrToStructure(m.LParam,typeof(MinMaxInfo));
+                var screen=Screen.FromHandle(m.HWnd);var area=screen.WorkingArea;
+                info.maxPosition=new Point(area.X-screen.Bounds.X,area.Y-screen.Bounds.Y);
+                info.maxSize=new Point(area.Width,area.Height);
+                var min=MinSize(ScaleFor(m.HWnd));
+                info.minTrack=new Point(Math.Min(min.Width,area.Width),Math.Min(min.Height,area.Height));
+                Marshal.StructureToPtr(info,m.LParam,false);return;
+            case 0x2e0: // WM_DPICHANGED: Windows suggests a rectangle in physical pixels.
+                if(WindowState==FormWindowState.Normal){
+                    var rect=(Rect)Marshal.PtrToStructure(m.LParam,typeof(Rect));
+                    var next=Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom);
+                    Bounds=Fit(next,Screen.FromRectangle(next).WorkingArea,(m.WParam.ToInt64()&0xffff)/96.0);
+                    Arrange();return;
+                }
+                break;
+            case 0x7e: // WM_DISPLAYCHANGE
+            case 0x1a: // WM_SETTINGCHANGE / SPI_SETWORKAREA
+                if((m.Msg==0x7e||m.WParam.ToInt64()==47) && IsHandleCreated && WindowState==FormWindowState.Normal)
+                    Bounds=Fit(Bounds,Screen.FromRectangle(Bounds).WorkingArea,ScaleFor(m.HWnd));
+                break;
+        }
         IntPtr result;
         if(controller!=IntPtr.Zero&&FlutterDesktopViewControllerHandleTopLevelWindowProc(controller,m.HWnd,(uint)m.Msg,m.WParam,m.LParam,out result)!=0){m.Result=result;return;}
-        base.WndProc(ref m);
-        if(m.Msg==0x02E0)Arrange();
+        if(m.Msg!=0x47){base.WndProc(ref m);return;}
+        bool wasApplying=applyingPosition;applyingPosition=true;
+        try{base.WndProc(ref m);}finally{applyingPosition=wasApplying;}
+    }
+    // WebView owns the full page. Cut out only the part of its sticky header
+    // occupied by the real Flutter controls. This keeps Win32 hit testing and
+    // privilege boundaries intact; the page cannot invoke a window action.
+    const int HeaderHeight=60, WideTools=300, CompactTools=192, CompactWidth=900;
+    Rectangle lastDock; Size lastPageSize;
+    void DockControls(double scale) {
+        var size=browser.ClientSize;
+        int width=(int)Math.Ceiling((ClientSize.Width < CompactWidth*scale ? CompactTools : WideTools)*scale);
+        int height=(int)Math.Round((HeaderHeight-2)*scale);
+        var dock=webModal ? Rectangle.Empty : new Rectangle(Math.Max(0,size.Width-width),0,width,height);
+        if(size==lastPageSize && dock==lastDock)return;
+        var clip=new Region(new Rectangle(Point.Empty,size));
+        if(!dock.IsEmpty)clip.Exclude(dock);
+        browser.Region=clip;
+        lastDock=dock;lastPageSize=size;
     }
     void Arrange() {
         bool active=Visible&&WindowState!=FormWindowState.Minimized;
-        if(child!=IntPtr.Zero && active)MoveWindow(child,0,0,ClientSize.Width,ClientSize.Height,true);
+        if(child!=IntPtr.Zero && active && lastFlutterSize!=ClientSize){
+            lastFlutterSize=ClientSize;MoveWindow(child,0,0,ClientSize.Width,ClientSize.Height,true);
+        }
         if(browser==null||browser.IsDisposed)return;
         bool visible=active&&showWeb&&webReady&&hub.Running;
         if(!visible){browser.Visible=false;return;}
-        int h=(int)Math.Round(56*GetDpiForWindow(Handle)/96.0);
-        browser.Bounds=new Rectangle(0,h,ClientSize.Width,Math.Max(1,ClientSize.Height-h));
-        browser.Visible=true;
-        SetWindowPos(browser.Handle,IntPtr.Zero,0,0,0,0,0x13); // Above Flutter, without activation.
+        double scale=ScaleFor(Handle);
+        int edge=WindowState==FormWindowState.Maximized?0:(int)Math.Ceiling(6*scale);
+        var bounds=new Rectangle(edge,edge,Math.Max(1,ClientSize.Width-2*edge),Math.Max(1,ClientSize.Height-2*edge));
+        if(browser.Bounds!=bounds)browser.Bounds=bounds;
+        DockControls(scale);
+        if(!browser.Visible){
+            browser.Visible=true;
+            SetWindowPos(browser.Handle,IntPtr.Zero,0,0,0,0,0x13);
+            if(ContainsFocus)browser.Focus();
+        }
     }
     void ResetWeb() {
-        var old=browser; browser=null;webReady=false;webError="";
+        var old=browser;browser=null;webReady=false;webError="";
+        workspaceReady=pageLoaded=webModal=false;
+        lastPageSize=Size.Empty;lastDock=Rectangle.Empty;
         if(old!=null){Controls.Remove(old);old.Dispose();}
     }
     void WebFailure(WebView2 view) {
         if(browser!=view||IsDisposed)return;
         webReady=false;webError="内嵌管理页未能打开。请检查 Edge WebView2 运行时，或使用浏览器。";
         Arrange();Report();
+    }
+    Size lastFlutterSize;
+    bool workspaceReady, pageLoaded, webModal;
+    bool? wasMaximized;
+    string currentTheme="light";
+    // The web document only reports its theme and whether a dialog is open.
+    // The privileged Flutter command channel is never exposed to web content.
+    static string TextResource(string name) {
+        using(var reader=new StreamReader(typeof(ServerWindow).Assembly.GetManifestResourceStream(name),Encoding.UTF8))return reader.ReadToEnd();
+    }
+    void WebState(WebView2 view,Uri link,CoreWebView2WebMessageReceivedEventArgs ev) {
+        if(view!=browser || IsDisposed || !hub.Running)return;
+        try {
+            var src=new Uri(ev.Source);
+            if(src.Scheme!=link.Scheme||src.Host!=link.Host||src.Port!=link.Port||src.AbsolutePath!="/"||src.UserInfo.Length!=0)return;
+            var content=ev.WebMessageAsJson;
+            if(content.Length>256)return;
+            var packet=json.Deserialize<Dictionary<string,object>>(content);
+            var type=packet["type"] as string;
+            if(type=="help") {
+                if(Visible&&showWeb&&!webModal){SetFocus(child);Emit(new {@event=type});}
+                return;
+            }
+            if(type!="workspace")return;
+            var theme=packet["theme"] as string;
+            if(theme!="dark" && theme!="light")return;
+            webModal=(bool)packet["modal"];workspaceReady=true;
+            Emit(new {@event="workspace",modal=webModal,theme});
+            FinishLoading(); Arrange();
+        } catch(Exception) { /* Discard malformed data; never invoke a manager action here. */ }
+    }
+    void FinishLoading() {
+        if(!pageLoaded||!workspaceReady||webReady)return;
+        webReady=true;webError="";Report();
+    }
+    void WebCommand(string command) {
+        if(!webReady||browser==null)return;
+        try { browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new {command,theme=currentTheme})); }
+        catch(InvalidOperationException){ WebFailure(browser); }
+    }
+    async void WatchNavigation(WebView2 view) {
+        await Task.Delay(6000);
+        if(view==browser&&!IsDisposed&&!webReady)WebFailure(view);
     }
     async void OpenWeb() {
         if(browser!=null||!hub.Running||!showWeb||busy||IsDisposed)return;
@@ -264,20 +463,32 @@ sealed class ServerWindow : Form {
             await view.EnsureCoreWebView2Async(env,options);
             if(view!=browser||IsDisposed)return;
             var core=view.CoreWebView2;
+            view.DefaultBackgroundColor=currentTheme=="dark"?Color.FromArgb(32,33,35):Color.White;
             core.Settings.AreDevToolsEnabled=false;core.Settings.AreDefaultContextMenusEnabled=false;
-            core.Settings.IsWebMessageEnabled=false;core.Settings.AreHostObjectsAllowed=false;
+            core.Settings.IsWebMessageEnabled=true;core.Settings.AreHostObjectsAllowed=false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            core.Settings.IsZoomControlEnabled=false;
+            // Chromium routes CSS app-region through Windows (move, double-click, Snap).
+            core.Settings.IsNonClientRegionSupportEnabled=true;
+            core.WebMessageReceived+=(s,e)=>WebState(view,link,e);
+            var frame=new {height=HeaderHeight,wide=WideTools,compact=CompactTools,breakpoint=CompactWidth};
+            var resource="(function(initialTheme,frame){\n"+TextResource("desktop.js")+"\n})("+json.Serialize(currentTheme)+","+json.Serialize(frame)+");";
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(resource);
+            if(view!=browser||IsDisposed)return;
             core.Settings.IsPasswordAutosaveEnabled=false;core.Settings.IsGeneralAutofillEnabled=false;
             core.Settings.IsStatusBarEnabled=false;
             core.NewWindowRequested+=(s,e)=>{e.Handled=true;};
             core.PermissionRequested+=(s,e)=>{e.State=CoreWebView2PermissionState.Deny;};
             core.NavigationStarting+=(s,e)=>{
+                if(view!=browser){e.Cancel=true;return;}
                 Uri dest;
                 if(!Uri.TryCreate(e.Uri,UriKind.Absolute,out dest)||dest.Scheme!="http"||dest.Host!="127.0.0.1"||dest.Port!=link.Port||dest.AbsolutePath!="/"||dest.UserInfo!="")e.Cancel=true;
             };
             core.NavigationCompleted+=(s,e)=>{
                 if(browser!=view||IsDisposed)return;
                 if(!e.IsSuccess){WebFailure(view);return;}
-                webReady=true;webError="";Arrange();Report();
+                pageLoaded=true;FinishLoading();Arrange();
+                if(!webReady)WatchNavigation(view);
             };
             core.ProcessFailed+=(s,e)=>{if(e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited||e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited)WebFailure(view);};
             if(hub.RunId!=hub.ActiveId()){WebFailure(view);return;}
@@ -346,9 +557,30 @@ sealed class ServerWindow : Form {
             var op=msg["action"] as string;
             switch(op) {
                 case "ready":
-                    ready=true;Report();
+                    ready=true;Report();Emit(new { @event="visibility",visible=Visible });
+                    Emit(new { @event="frame", maximized=WindowState==FormWindowState.Maximized,
+                        theme=Registry.GetValue(@"HKEY_CURRENT_USER\"+Preferences,"Theme","") as string });
                     if(pendingPage!=null){Navigate(pendingPage);pendingPage=null;}return;
-                case "view":showWeb=(bool)msg["visible"];Arrange();OpenWeb();return;
+                case "setupGuard":holdSetup=(bool)msg["hold"];return;
+                case "view":
+                    showWeb=(bool)msg["visible"];
+                    if(!showWeb)SetFocus(child);
+                    Arrange();OpenWeb();return;
+                case "drag":DragHeader();return;
+                case "maximize":WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;return;
+                case "minimize":WindowState=FormWindowState.Minimized;return;
+                case "hide":Hide();return;
+                case "layout":
+                    var next=(msg["theme"] as string)=="dark"?"dark":"light";
+                    if(next!=currentTheme){
+                        currentTheme=next;BackColor=next=="dark"?Color.FromArgb(32,33,35):Color.White;
+                        if(browser!=null)browser.DefaultBackgroundColor=BackColor;
+                        WebCommand("theme");
+                    }
+                    Arrange();return;
+                case "rememberTheme":
+                    using(var key=Registry.CurrentUser.CreateSubKey(Preferences))key.SetValue("Theme",(bool)msg["dark"]?"dark":"light");return;
+                case "refreshWeb":WebCommand("refresh");return;
                 case "retryWeb":ResetWeb();OpenWeb();Report();return;
                 case "guideDone":
                     guideDone=true;using(var key=Registry.CurrentUser.CreateSubKey(Preferences))key.SetValue("Tutorial1",1);Report();return;
@@ -377,6 +609,7 @@ sealed class ServerWindow : Form {
             exiting=true;timer.Dispose();ResetWeb();
             if(notify!=null){notify.Visible=false;notify.Dispose();}menu.Dispose();
             if(controller!=IntPtr.Zero) {
+                if(childFrame!=null)childFrame.ReleaseHandle();
                 ready=false;var old=controller;controller=child=IntPtr.Zero;
                 FlutterDesktopMessengerSetCallback(messenger,Channel,null,IntPtr.Zero);FlutterDesktopViewControllerDestroy(old);
             }

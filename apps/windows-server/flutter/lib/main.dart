@@ -5,12 +5,15 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+part 'shell.dart';
+part 'local.dart';
 
 const serverChannel = BasicMessageChannel<String>(
   'cloudwork/server',
   StringCodec(),
 );
-const toolbarHeight = 56.0; // The native WebView begins immediately below it.
+const toolbarHeight = 60.0;
+final _appearance = ValueNotifier(ThemeMode.system);
 
 void main() => runApp(const ServerApp());
 
@@ -21,25 +24,25 @@ class ServerApp extends StatelessWidget {
     final dark = brightness == Brightness.dark;
     final colors =
         ColorScheme.fromSeed(
-          seedColor: const Color(0xff2463eb),
+          seedColor: const Color(0xff2164f5),
           brightness: brightness,
         ).copyWith(
-          primary: dark ? const Color(0xff96bbff) : const Color(0xff215ee3),
-          onPrimary: dark ? const Color(0xff0a255a) : Colors.white,
-          primaryContainer: dark
-              ? const Color(0xff22395f)
-              : const Color(0xffeaf1ff),
-          onSurface: dark ? const Color(0xffedf1f8) : const Color(0xff182234),
+          primary: dark ? const Color(0xff377af6) : const Color(0xff2166f6),
+          onPrimary: Colors.white,
+          onSurface: dark ? const Color(0xfff5f6f8) : const Color(0xff171c25),
           onSurfaceVariant: dark
-              ? const Color(0xffadbbcc)
-              : const Color(0xff59697e),
-          surface: dark ? const Color(0xff1d222b) : Colors.white,
+              ? const Color(0xffa9b0ba)
+              : const Color(0xff606a7b),
+          surface: dark ? const Color(0xff202123) : Colors.white,
           surfaceContainer: dark
-              ? const Color(0xff272e39)
-              : const Color(0xfff1f4f9),
+              ? const Color(0xff2f3135)
+              : const Color(0xfff2f4f7),
           outlineVariant: dark
-              ? const Color(0xff343f50)
-              : const Color(0xffdfe5ee),
+              ? const Color(0xff37393e)
+              : const Color(0xffe6e9ef),
+          primaryContainer: dark
+              ? const Color(0xff25395a)
+              : const Color(0xffe2ecff),
         );
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(9),
@@ -49,26 +52,34 @@ class ServerApp extends StatelessWidget {
       brightness: brightness,
       fontFamily: 'Segoe UI',
       fontFamilyFallback: const ['Microsoft YaHei UI', 'Noto Sans CJK SC'],
-      scaffoldBackgroundColor: dark
-          ? const Color(0xff141922)
-          : const Color(0xfff6f8fc),
+      scaffoldBackgroundColor: colors.surface,
+      dividerColor: colors.outlineVariant,
+      tooltipTheme: const TooltipThemeData(
+        waitDuration: Duration(milliseconds: 500),
+      ),
       splashFactory: NoSplash.splashFactory,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 40),
+          minimumSize: const Size(0, 36),
+          visualDensity: VisualDensity.standard,
           shape: shape,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(0, 40),
+          foregroundColor: dark ? const Color(0xff80acff) : colors.primary,
+          minimumSize: const Size(0, 36),
+          visualDensity: VisualDensity.standard,
           shape: shape,
           side: BorderSide(color: colors.outlineVariant),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(shape: shape),
+        style: TextButton.styleFrom(
+          shape: shape,
+          foregroundColor: dark ? const Color(0xff80acff) : colors.primary,
+        ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -95,12 +106,25 @@ class ServerApp extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false,
-    title: 'CloudWork 服务端',
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: const ServerPanel(),
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: _appearance,
+    builder: (_, mode, child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'CloudWork 服务端',
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      themeMode: mode,
+      themeAnimationDuration:
+          WidgetsBinding
+              .instance
+              .platformDispatcher
+              .accessibilityFeatures
+              .disableAnimations
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      themeAnimationCurve: Curves.easeOutCubic,
+      home: const ServerPanel(),
+    ),
   );
 }
 
@@ -138,7 +162,20 @@ class ServerPanel extends StatefulWidget {
 
 class _ServerPanelState extends State<ServerPanel> {
   _Status status = const _Status({});
-  bool received = false, login = false, edited = false, confirming = false;
+  bool received = false, login = false;
+  bool _edited = false, _confirming = false;
+  bool get edited => _edited;
+  bool get confirming => _confirming;
+  set edited(bool value) => _guardSetup(dirty: value, dialog: confirming);
+  set confirming(bool value) => _guardSetup(dirty: edited, dialog: value);
+
+  void _guardSetup({required bool dirty, required bool dialog}) {
+    final changed = (edited || confirming) != (dirty || dialog);
+    _edited = dirty;
+    _confirming = dialog;
+    if (changed) _send('setupGuard', {'hold': dirty || dialog});
+  }
+
   bool? lastView;
   String? pending, problem;
   final bind = TextEditingController(),
@@ -151,11 +188,16 @@ class _ServerPanelState extends State<ServerPanel> {
   ColorScheme get colors => Theme.of(context).colorScheme;
   TextStyle get caption =>
       TextStyle(fontSize: 13, height: 1.55, color: colors.onSurfaceVariant);
-  Color get health => status.running
-      ? (Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xff62d6ac)
-            : const Color(0xff087955))
-      : colors.onSurfaceVariant;
+  bool get dark => colors.brightness == Brightness.dark;
+  Color get success => dark ? const Color(0xff6dd7ab) : const Color(0xff087751);
+  Color get link => dark ? const Color(0xff80acff) : colors.primary;
+  Color get subtle => dark ? const Color(0xff191a1c) : const Color(0xfff6f7f9);
+  Color get health => status.running ? success : colors.onSurfaceVariant;
+  bool maximized = false, modal = false;
+  bool visible = true;
+  bool onboarding = false;
+  String? sentLayout;
+  void _update(VoidCallback fn) => setState(fn);
 
   @override
   void initState() {
@@ -216,7 +258,32 @@ class _ServerPanelState extends State<ServerPanel> {
       return '';
     }
     if (packet is! Packet) return '';
-    if (packet['event'] == 'navigate') {
+    if (packet['event'] == 'workspace') {
+      if (status.running) {
+        final open = packet['modal'] == true;
+        setState(() => modal = open);
+        final theme = packet['theme'];
+        if (theme == 'dark' || theme == 'light') {
+          _appearance.value = theme == 'dark'
+              ? ThemeMode.dark
+              : ThemeMode.light;
+          if (sentLayout != theme)
+            _send('rememberTheme', {'dark': theme == 'dark'});
+        }
+      }
+    } else if (packet['event'] == 'visibility') {
+      final shown = packet['visible'] == true;
+      if (visible != shown) setState(() => visible = shown);
+    } else if (packet['event'] == 'frame') {
+      final zoom = packet['maximized'] == true;
+      setState(() => maximized = zoom);
+      if (packet['theme'] == 'dark' || packet['theme'] == 'light')
+        _appearance.value = packet['theme'] == 'dark'
+            ? ThemeMode.dark
+            : ThemeMode.light;
+    } else if (packet['event'] == 'help') {
+      if (!confirming && !modal) _navigate(_Page.guide);
+    } else if (packet['event'] == 'navigate') {
       switch (packet['page']) {
         case 'admin':
           _navigate(_Page.admin);
@@ -230,6 +297,7 @@ class _ServerPanelState extends State<ServerPanel> {
       setState(() {
         final previous = status;
         status = next;
+        if (!next.running || next.webError.isNotEmpty) modal = false;
         final saved =
             !status.busy &&
             status.error.isEmpty &&
@@ -238,10 +306,11 @@ class _ServerPanelState extends State<ServerPanel> {
           _resetFields();
         if (!status.busy) pending = null;
         if (!received &&
-            !status.installed &&
+            status.data['canUpgrade'] != true &&
             !status.running &&
             status.data['guideDone'] != true) {
           page = _Page.guide;
+          onboarding = true;
         } else if (page != _Page.guide) {
           if (status.running && !previous.running && status.error.isEmpty) {
             page = _Page.admin;
@@ -257,9 +326,12 @@ class _ServerPanelState extends State<ServerPanel> {
   }
 
   void _navigate(_Page target) {
+    // A tray command must not strand a dialog in a hidden management view.
+    if (modal && page == _Page.admin) return;
     final leaving = page == _Page.guide && target != _Page.guide;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
+      if (leaving) onboarding = false;
       if (target == _Page.guide) {
         if (page != _Page.guide) backTo = page;
         step = 0;
@@ -282,7 +354,26 @@ class _ServerPanelState extends State<ServerPanel> {
     final snapshot = status;
     final route = DialogRoute<bool>(
       context: context,
+      animationStyle: AnimationStyle(
+        duration: _motion(context, 180),
+        reverseDuration: _motion(context, 150),
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      ),
       builder: (dialog) => AlertDialog(
+        backgroundColor: colors.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        titleTextStyle: TextStyle(
+          fontFamily: 'Segoe UI',
+          fontFamilyFallback: const ['Microsoft YaHei UI'],
+          fontSize: 19,
+          fontWeight: FontWeight.w600,
+          color: colors.onSurface,
+        ),
         title: Text(title),
         content: Text(explanation),
         actions: [
@@ -291,6 +382,12 @@ class _ServerPanelState extends State<ServerPanel> {
             child: const Text('取消'),
           ),
           FilledButton(
+            style: action == 'stop'
+                ? FilledButton.styleFrom(
+                    backgroundColor: const Color(0xffc63241),
+                    foregroundColor: Colors.white,
+                  )
+                : null,
             onPressed: () => Navigator.pop(dialog, true),
             child: Text(submit),
           ),
@@ -357,144 +454,67 @@ class _ServerPanelState extends State<ServerPanel> {
     problem = null;
   });
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Column(
-        children: [
-          SizedBox(
-            key: const ValueKey('toolbar'),
-            height: toolbarHeight,
-            child: _header(),
-          ),
-          Expanded(
-            child: !received
-                ? const Center(child: CircularProgressIndicator())
-                : switch (page) {
-                    _Page.admin => _workspace(),
-                    _Page.service => _service(),
-                    _Page.guide => _guide(),
-                  },
-          ),
-        ],
-      ),
-    );
+  void _layout() {
+    final tone = dark ? 'dark' : 'light';
+    if (tone == sentLayout) return;
+    sentLayout = tone;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && sentLayout == tone) _send('layout', {'theme': tone});
+    });
   }
 
-  Widget _header() {
-    final compact = MediaQuery.sizeOf(context).width < 880;
-    Widget tab(_Page target, IconData icon, String text) {
-      final active = page == target;
-      return Semantics(
-        selected: active,
-        child: TextButton.icon(
-          key: ValueKey(target.name),
-          onPressed: !received || target == _Page.admin && !status.running
-              ? null
-              : () => _navigate(target),
-          style: TextButton.styleFrom(
-            foregroundColor: active ? colors.primary : colors.onSurfaceVariant,
-            backgroundColor: active ? colors.primaryContainer : null,
-            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 15),
-            minimumSize: const Size(0, 36),
-          ),
-          icon: Icon(icon, size: 18),
-          label: Text(
-            text,
-            style: TextStyle(
-              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-            ),
-          ),
-        ),
-      );
-    }
+  void _toggleTheme() {
+    _send('rememberTheme', {'dark': !dark});
+    _appearance.value = dark ? ThemeMode.light : ThemeMode.dark;
+  }
 
-    return Material(
-      color: colors.surface,
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: colors.outlineVariant)),
-        ),
-        padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 23),
-        child: Row(
-          children: [
-            // Fit navigation to the space left by the live status and tutorial.
-            Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xff5086fb), Color(0xff1851d8)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                      child: const SizedBox.square(
-                        dimension: 32,
-                        child: Icon(
-                          Icons.cloud_rounded,
-                          color: Colors.white,
-                          size: 22,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'CloudWork 服务端',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 16,
-                      ),
-                    ),
-                    SizedBox(width: compact ? 20 : 34),
-                    tab(_Page.admin, Icons.space_dashboard_outlined, '管理工作台'),
-                    const SizedBox(width: 4),
-                    tab(_Page.service, Icons.dns_outlined, '本机服务'),
-                  ],
-                ),
-              ),
+  Widget _content() {
+    if (!received) return const Center(child: CircularProgressIndicator());
+    final identity = page == _Page.admin && !status.webReady
+        ? 'connecting'
+        : page.name;
+    return _PageChange(identity, switch (page) {
+      _Page.service => _service(),
+      _Page.guide => _guide(),
+      _Page.admin => _workspace(),
+    }, fill: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _layout();
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (page == _Page.guide)
+            _navigate(backTo);
+          else if (page == _Page.service && status.running && !edited)
+            _navigate(_Page.admin);
+        },
+        const SingleActivator(LogicalKeyboardKey.f1): () {
+          if (!modal && !confirming) _navigate(_Page.guide);
+        },
+        const SingleActivator(LogicalKeyboardKey.f5): () {
+          if (!modal && !busy) {
+            if (page == _Page.admin)
+              _send('refreshWeb');
+            else
+              _send('refresh');
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: TickerMode(
+          enabled: visible,
+          child: Scaffold(
+            body: Column(
+              children: [
+                _titleBar(),
+                Expanded(child: _content()),
+              ],
             ),
-            const SizedBox(width: 12),
-            if (received) ...[
-              if (busy)
-                const SizedBox.square(
-                  dimension: 13,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: health,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              const SizedBox(width: 8),
-              Text(
-                busy
-                    ? '处理中'
-                    : status.running
-                    ? '运行中'
-                    : status.installed
-                    ? '已停止'
-                    : '未安装',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: busy ? colors.primary : health,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            const VerticalDivider(indent: 18, endIndent: 18, width: 30),
-            tab(_Page.guide, Icons.help_outline_rounded, '教程'),
-          ],
+          ),
         ),
       ),
     );
@@ -558,515 +578,6 @@ class _ServerPanelState extends State<ServerPanel> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _surface(Widget child, {double padding = 22}) => Container(
-    padding: EdgeInsets.all(padding),
-    decoration: BoxDecoration(
-      color: colors.surface,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: colors.outlineVariant),
-    ),
-    child: child,
-  );
-
-  Widget _section(IconData icon, String title) => Row(
-    children: [
-      Icon(icon, color: colors.primary, size: 20),
-      const SizedBox(width: 9),
-      Text(
-        title,
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-      ),
-    ],
-  );
-
-  Widget _notice(String text, {bool error = false}) {
-    final color = error ? colors.error : colors.onSurfaceVariant;
-    return Semantics(
-      liveRegion: error,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(
-              error ? Icons.error_outline : Icons.info_outline,
-              size: 16,
-              color: color,
-            ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(text, style: caption.copyWith(color: color)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _field(TextEditingController control, String text, {Widget? end}) {
-    final port = control != bind;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(text, style: const TextStyle(fontWeight: FontWeight.w500)),
-        const SizedBox(height: 7),
-        TextField(
-          key: ValueKey(text),
-          controller: control,
-          enabled: editable,
-          keyboardType: port ? TextInputType.number : TextInputType.text,
-          inputFormatters: port
-              ? [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(5),
-                ]
-              : null,
-          onChanged: _changed,
-          textInputAction: TextInputAction.next,
-          style: TextStyle(fontSize: 15, color: colors.onSurface),
-          decoration: InputDecoration(
-            hintText: port ? null : '选择或输入本机地址',
-            suffixIcon: end,
-            fillColor: editable ? colors.surface : colors.surfaceContainer,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _network() {
-    final addresses = {...status.addresses, '0.0.0.0'};
-    return _surface(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _section(Icons.lan_outlined, '网络设置'),
-          const SizedBox(height: 18),
-          _field(
-            bind,
-            '设备监听 IPv4',
-            end: PopupMenuButton<String>(
-              enabled: editable,
-              tooltip: '选择本机地址',
-              icon: const Icon(Icons.expand_more_rounded),
-              onSelected: (address) {
-                bind.text = address;
-                _changed(address);
-              },
-              itemBuilder: (_) => [
-                for (final ip in addresses)
-                  PopupMenuItem(
-                    value: ip,
-                    child: Text(ip == '0.0.0.0' ? '0.0.0.0  ·  所有网卡' : ip),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 9),
-          if (bind.text.trim() == '0.0.0.0')
-            _notice('将监听所有 IPv4 网卡，请仅向可信网络开放设备端口。')
-          else
-            Text('其他电脑通过这个地址和设备端口接入。', style: caption),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(child: _field(device, '设备端口')),
-              const SizedBox(width: 14),
-              Expanded(child: _field(web, '管理端口')),
-            ],
-          ),
-          const SizedBox(height: 9),
-          Text('管理端口仅供本机访问。', style: caption),
-          if (problem != null) ...[
-            const SizedBox(height: 12),
-            _notice(problem!, error: true),
-          ],
-          if (status.installed) ...[
-            const SizedBox(height: 18),
-            if (status.running)
-              _notice('如需修改网络设置，请先停止服务。')
-            else
-              Row(
-                children: [
-                  FilledButton(
-                    onPressed: edited && editable ? _save : null,
-                    child: const Text('保存设置'),
-                  ),
-                  const SizedBox(width: 12),
-                  TextButton(
-                    onPressed: edited && editable
-                        ? () => setState(_resetFields)
-                        : null,
-                    child: const Text('撤销修改'),
-                  ),
-                ],
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _controls() {
-    final running = status.running;
-    final installed = status.installed;
-    final canUpgrade = status.data['canUpgrade'] == true,
-        rollback = status.data['rollback'] == true;
-    final version = installed ? status.version : status.bundle;
-    return _surface(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _section(Icons.tune_rounded, '服务控制'),
-          const SizedBox(height: 15),
-          Row(
-            children: [
-              const Expanded(child: Text('登录 Windows 时启动')),
-              Switch(
-                key: const ValueKey('login'),
-                value: installed ? status.login : login,
-                onChanged: busy
-                    ? null
-                    : (value) {
-                        if (installed) {
-                          _request('login', {'enabled': value});
-                        } else {
-                          setState(() {
-                            login = value;
-                            edited = true;
-                          });
-                        }
-                      },
-              ),
-            ],
-          ),
-          const SizedBox(height: 11),
-          if (!installed)
-            FilledButton.icon(
-              key: const ValueKey('install'),
-              onPressed: busy ? null : _save,
-              icon: const Icon(Icons.download_rounded, size: 19),
-              label: const Text('安装并启动'),
-            )
-          else if (running)
-            OutlinedButton.icon(
-              key: const ValueKey('stop'),
-              onPressed: busy
-                  ? null
-                  : () => _confirm(
-                      'stop',
-                      '停止本机服务？',
-                      '所有已连接的设备将断开，进行中的操作也会中断。',
-                      '确认停止',
-                    ),
-              icon: const Icon(Icons.stop_circle_outlined, size: 19),
-              label: const Text('停止服务'),
-            )
-          else
-            FilledButton.icon(
-              key: const ValueKey('start'),
-              onPressed: busy || edited ? null : () => _request('start'),
-              icon: const Icon(Icons.play_arrow_rounded, size: 19),
-              label: const Text('启动服务'),
-            ),
-          if (installed && !running && edited) ...[
-            const SizedBox(height: 8),
-            Text('请先保存或撤销网络设置。', style: caption),
-          ],
-          if (running)
-            TextButton.icon(
-              onPressed: busy ? null : () => _send('browser'),
-              icon: const Icon(Icons.open_in_new, size: 16),
-              label: const Text('在浏览器打开'),
-            ),
-          const Divider(height: 30),
-          if (version.isNotEmpty)
-            Row(
-              children: [
-                Text(installed ? '当前版本' : '安装包版本', style: caption),
-                const Spacer(),
-                Flexible(
-                  child: Text(
-                    'v$version',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-          if (installed && (canUpgrade || rollback)) ...[
-            const SizedBox(height: 8),
-            if (canUpgrade)
-              OutlinedButton(
-                onPressed: busy || edited
-                    ? null
-                    : () => _confirm(
-                        'upgrade',
-                        '升级至 ${status.bundle}？',
-                        running ? '升级会中断当前连接，请先结束正在进行的操作。' : '将使用此安装包升级本机服务。',
-                        '确认升级',
-                      ),
-                child: Text('升级至 ${status.bundle}'),
-              ),
-            if (rollback)
-              TextButton(
-                onPressed: busy || edited
-                    ? null
-                    : () => _confirm(
-                        'rollback',
-                        '回退到上一版本？',
-                        running ? '回退时会断开所有设备连接。' : '将切换到上一个服务端版本。',
-                        '确认回退',
-                      ),
-                child: const Text('回退到上一版本'),
-              ),
-          ],
-          const SizedBox(height: 14),
-          _notice('最小化到托盘后服务继续运行，可从托盘返回窗口。'),
-        ],
-      ),
-    );
-  }
-
-  Widget _service() => SingleChildScrollView(
-    key: const ValueKey('settings'),
-    padding: const EdgeInsets.fromLTRB(28, 20, 28, 24),
-    child: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 960),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    status.installed ? '本机服务' : '设置 CloudWork 服务端',
-                    style: const TextStyle(
-                      fontSize: 23,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '刷新状态',
-                  onPressed: busy ? null : () => _send('refresh'),
-                  icon: const Icon(Icons.refresh_rounded, size: 21),
-                ),
-              ],
-            ),
-            if (status.error.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: _notice(status.error, error: true),
-              ),
-            const SizedBox(height: 16),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(flex: 11, child: _network()),
-                const SizedBox(width: 18),
-                Expanded(flex: 9, child: _controls()),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-
-  Widget _guide() {
-    final ip = status.bind.isNotEmpty && status.bind != '0.0.0.0'
-        ? status.bind
-        : status.addresses.firstOrNull ?? '192.168.1.10';
-    final tutorial = [
-      (
-        Icons.dns_outlined,
-        '安装服务',
-        '在这台电脑上运行 CloudWork',
-        '在「本机服务」中设置监听地址和端口，选择「安装并启动」。服务启动后会自动打开管理工作台。',
-        '登录时启动可按需开启。',
-      ),
-      (
-        Icons.lan_outlined,
-        '内网接入',
-        '让另一台电脑找到服务端',
-        '选择本机局域网 IPv4，在同一网络的客户端添加服务器。只向可信网络放行设备端口，不要将本机管理链接发给其他人。',
-        '设备地址示例    wss://$ip:${status.device}/device',
-      ),
-      (
-        Icons.verified_user_outlined,
-        '核对身份',
-        '确认连接的是这台服务器',
-        '第一次连接时，在管理工作台打开「接入设备」，将服务器核对码与客户端显示的核对码逐组比对。',
-        '完全一致后，再在客户端保存服务器。',
-      ),
-      (
-        Icons.key_rounded,
-        '接入密码',
-        '绑定第一台设备',
-        '在管理工作台选择「接入设备」→「新建接入密码」。在客户端选择已保存的服务器，输入接入密码完成长期绑定。',
-        '连接后，可在「设备总览」查看设备。',
-      ),
-      (
-        Icons.keyboard_arrow_down_rounded,
-        '托盘运行',
-        '把服务留在后台',
-        '将窗口最小化到系统托盘，设备仍可连接。要修改地址或停止服务，请从托盘返回「本机服务」。',
-        '随时点击顶部「教程」重新查看操作步骤。',
-      ),
-    ];
-    final item = tutorial[step];
-    final last = step == tutorial.length - 1;
-    void done() => _navigate(status.running ? backTo : _Page.service);
-    return LayoutBuilder(
-      builder: (context, size) {
-        final inset = size.maxHeight < 500 ? 20.0 : 34.0;
-        return Center(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(inset),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 850),
-              child: _surface(
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 190,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Padding(
-                            padding: EdgeInsets.only(left: 12, bottom: 18),
-                            child: Text(
-                              '入门指南',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          for (var i = 0; i < tutorial.length; i++)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: Semantics(
-                                selected: i == step,
-                                child: TextButton.icon(
-                                  key: ValueKey('step-$i'),
-                                  onPressed: () => setState(() => step = i),
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: i == step
-                                        ? colors.primary
-                                        : colors.onSurfaceVariant,
-                                    backgroundColor: i == step
-                                        ? colors.primaryContainer
-                                        : null,
-                                    alignment: Alignment.centerLeft,
-                                    minimumSize: const Size.fromHeight(41),
-                                  ),
-                                  icon: Icon(tutorial[i].$1, size: 19),
-                                  label: Text(tutorial[i].$2),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 22),
-                    Expanded(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            left: BorderSide(color: colors.outlineVariant),
-                          ),
-                        ),
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(inset, 4, 8, 4),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    item.$1,
-                                    size: 29,
-                                    color: colors.primary,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Text(
-                                    '${step + 1} / ${tutorial.length}',
-                                    style: TextStyle(
-                                      color: colors.primary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  TextButton(
-                                    onPressed: done,
-                                    child: Text(
-                                      status.installed ? '返回' : '跳过教程',
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 19),
-                              Text(
-                                item.$3,
-                                style: const TextStyle(
-                                  fontSize: 23,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 15),
-                              Text(
-                                item.$4,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  height: 1.65,
-                                ),
-                              ),
-                              const SizedBox(height: 18),
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(13),
-                                decoration: BoxDecoration(
-                                  color: colors.surfaceContainer,
-                                  borderRadius: BorderRadius.circular(9),
-                                ),
-                                child: Text(item.$5, style: caption),
-                              ),
-                              const SizedBox(height: 24),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  if (step > 0)
-                                    TextButton(
-                                      onPressed: () => setState(() => step--),
-                                      child: const Text('上一步'),
-                                    ),
-                                  const SizedBox(width: 12),
-                                  FilledButton(
-                                    onPressed: last
-                                        ? done
-                                        : () => setState(() => step++),
-                                    child: Text(last ? '完成' : '下一步'),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                padding: 24,
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }

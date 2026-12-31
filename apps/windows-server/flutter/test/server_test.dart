@@ -57,8 +57,8 @@ class Host {
       );
     });
     await tester.pumpWidget(const ServerApp());
-    expect(messages.single, {'action': 'ready'});
-    expect(tester.getSize(key('toolbar')), Size(size.width, 56));
+    expect(messages.first, {'action': 'ready'});
+    expect(tester.getSize(key('toolbar')), Size(size.width, 60));
   }
 
   Future<void> send(Packet packet) async {
@@ -119,9 +119,9 @@ void main() {
       await host.tap(key('guide'));
       await host.click('下一步');
       await host.click('上一步');
-      await host.click('跳过教程');
+      await host.click('返回');
       expect(host.messages.last, {'action': 'guideDone'});
-      expect(tester.getSize(key('toolbar')), Size(size.width, 56));
+      expect(tester.getSize(key('toolbar')), Size(size.width, 60));
       expect(tester.takeException(), isNull);
     });
   }
@@ -217,14 +217,17 @@ void main() {
     await host.update({'login': true});
     expect(tester.widget<Switch>(key('login')).value, isTrue);
     await host.tap(key('stop'));
+    expect(host.messages.last, {'action': 'setupGuard', 'hold': true});
     expect(host.views.last, isFalse);
     await host.click('取消');
+    expect(host.messages.last, {'action': 'setupGuard', 'hold': false});
     expect(host.messages.where((p) => p['action'] == 'stop'), isEmpty);
     await host.tap(key('stop'));
     await host.click('确认停止');
     expect(host.messages.last, {'action': 'stop'});
     await host.update({'running': false});
     await host.edit('设备端口', '8787');
+    expect(host.messages.last, {'action': 'setupGuard', 'hold': true});
     await host.update();
     await host.navigate('guide');
     await host.click('返回');
@@ -237,6 +240,7 @@ void main() {
       'device': 8787,
     });
     await host.update({'device': 8787});
+    expect(host.messages.last, {'action': 'setupGuard', 'hold': false});
     await host.tap(key('start'));
     expect(host.messages.last, {'action': 'start'});
     await host.update({'busy': true});
@@ -246,7 +250,11 @@ void main() {
   testWidgets('仅在宿主允许时展示升级回退，确认框之前保持视图隐藏', (tester) async {
     final host = Host(tester);
     await host.launch(const Size(920, 600));
-    await host.update({'installed': true, 'version': '0.5.15'});
+    await host.update({
+      'installed': true,
+      'version': '0.5.15',
+      'guideDone': true,
+    });
     expect(find.text('回退到上一版本'), findsNothing);
     expect(find.text('升级至 0.5.16'), findsNothing);
     await host.update({'rollback': true, 'canUpgrade': true});
@@ -299,6 +307,117 @@ void main() {
     await host.launch(const Size(800, 500));
     await host.update();
     await host.click('跳过教程');
-    expect(tester.getSize(key('toolbar')), const Size(800, 56));
+    expect(tester.getSize(key('toolbar')), const Size(800, 60));
+  });
+  testWidgets('网页独占管理区，空数据也不重画侧栏、设备或引导', (tester) async {
+    final host = Host(tester);
+    await host.launch(const Size(1120, 700));
+    await host.update({'installed': true, 'running': true, 'webReady': true});
+    await host.send({
+      'event': 'workspace',
+      'empty': true,
+      'theme': 'dark',
+      'modal': false,
+    });
+    expect(host.views.last, isTrue);
+    expect(key('sidebar'), findsNothing);
+    expect(key('choose-keys'), findsNothing);
+    expect(key('theme'), findsNothing);
+    expect(key('service'), findsOneWidget);
+    expect(host.messages.where((p) => p['action'] == 'layout').last, {
+      'action': 'layout',
+      'theme': 'dark',
+    });
+    await host.tap(key('service'));
+    expect(host.views.last, isFalse);
+    await host.tap(key('admin'));
+    expect(host.views.last, isTrue);
+    expect(host.messages.any((m) => m['action'] == 'page'), isFalse);
+  });
+  testWidgets('管理页对话框阻止跳到本机设置与教程', (tester) async {
+    final host = Host(tester);
+    await host.launch(const Size(800, 500));
+    await host.update({'installed': true, 'running': true, 'webReady': true});
+    await host.send({'event': 'workspace', 'modal': true});
+    await host.navigate('service');
+    expect(host.views, [true]);
+    expect(tester.widget<IconButton>(key('service')).onPressed, isNull);
+    await host.send({'event': 'workspace', 'modal': false});
+    await host.navigate('service');
+    expect(host.views, [true, false]);
+  });
+  testWidgets('首次安装版教程与窗框、主题同步', (tester) async {
+    final host = Host(tester);
+    await host.launch(const Size(1120, 700));
+    await host.update({'installed': true, 'version': '0.5.16'});
+    expect(find.text('入门指南'), findsOneWidget);
+    expect(find.textContaining('安装并启动'), findsNothing);
+    await host.tap(key('service'));
+    await host.tap(key('maximize'));
+    expect(host.messages.last['action'], 'maximize');
+    await host.send({'event': 'frame', 'maximized': true, 'theme': 'light'});
+    expect(find.byTooltip('还原'), findsOneWidget);
+    await host.tap(key('theme'));
+    expect(host.messages.last['theme'], 'dark');
+    await host.tap(key('theme'));
+    await host.tap(key('hide'));
+    expect(host.messages.last['action'], 'hide');
+  });
+  testWidgets('本机切换保留过渡，状态刷新不重建页面', (tester) async {
+    final host = Host(tester);
+    await host.launch(const Size(960, 610));
+    await host.update({'installed': true, 'running': true, 'webReady': true});
+    await tester.tap(key('service'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(key('stop'), findsOneWidget);
+    await tester.pumpAndSettle();
+    final before = tester.element(key('stop'));
+    await host.update();
+    expect(tester.element(key('stop')), same(before));
+  });
+  testWidgets('减弱动画直接切换，后台托盘暂停动画，首次与回看分离', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final host = Host(tester);
+    await host.launch(const Size(975, 600));
+    await host.update({'installed': true, 'running': false});
+    expect(find.text('跳过教程'), findsOneWidget);
+    await tester.tap(find.text('下一步'));
+    await tester.pump();
+    expect(find.text('让另一台电脑找到服务端'), findsOneWidget);
+    expect(find.text('在这台电脑上运行 CloudWork'), findsNothing);
+    await host.click('跳过教程');
+    await host.tap(key('guide'));
+    expect(find.text('返回'), findsOneWidget);
+    await host.send({'event': 'visibility', 'visible': false});
+    expect(
+      TickerMode.valuesOf(tester.element(key('toolbar'))).enabled,
+      isFalse,
+    );
+    await host.send({'event': 'visibility', 'visible': true});
+    expect(TickerMode.valuesOf(tester.element(key('toolbar'))).enabled, isTrue);
+  });
+  testWidgets('页面右侧为原生按钮预留空间，窄窗不重叠、最大化不留空栏', (tester) async {
+    final host = Host(tester);
+    await host.launch(const Size(980, 680));
+    await host.update({'installed': true, 'running': true, 'webReady': true});
+    expect(
+      tester.getRect(key('service')).left,
+      greaterThanOrEqualTo(980 - 300),
+    );
+    expect(tester.getCenter(key('maximize')).dy, 36);
+    tester.view.physicalSize = const Size(760, 500);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(key('service')).left,
+      greaterThanOrEqualTo(760 - 192),
+    );
+    expect(find.byTooltip('本机服务'), findsOneWidget);
+    expect(key('browser'), findsNothing);
+    await host.send({'event': 'frame', 'maximized': true});
+    expect(tester.getCenter(key('maximize')).dy, 30);
+    expect(tester.getCenter(key('maximize')).dx, 760 - 62);
   });
 }
