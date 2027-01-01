@@ -2,6 +2,7 @@ import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {createServer,Socket} from 'node:net'
 import {frame} from './usb.mjs'
 
+export const USB_HELPER_PIPE='\\\\.\\pipe\\CloudWorkUsbHelper'
 const host='127.0.0.1'
 const validBusid=x=>typeof x==='string'&&/^[0-9]+-[0-9]+(?:\.[0-9]+)*$/.test(x)&&x.length<=31
 const validLease=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x)
@@ -44,11 +45,12 @@ const isShared=d=>d.Stub===true||!!d.PersistedGuid||legacyShared.get(d)===true
 function windowsRow(d,displayName){
   const row={busid:d.BusId,raw:d.DeviceName||d.Description||d.BusId,shared:isShared(d),attached:!!d.ClientIPAddress}
   if(displayName)row.displayName=displayName
-  if(!['known-driver','unverified','shared'].includes(d.Compatibility))return row
-  row.compatibility=d.Compatibility
-  if(typeof d.Driver==='string'&&d.Driver)row.driver=d.Driver
-  if(Array.isArray(d.FunctionDrivers)&&d.FunctionDrivers.length)
-    row.functionDrivers=d.FunctionDrivers.filter(x=>typeof x==='string')
+  // Driver names are observed PnP facts, not a USB/IP compatibility verdict.
+  if(typeof d.Driver==='string'&&d.Driver.trim())row.driver=d.Driver.trim()
+  if(Array.isArray(d.FunctionDrivers)){
+    const names=d.FunctionDrivers.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim())
+    if(names.length)row.functionDrivers=names
+  }
   if([d.VendorId,d.ProductId].every(x=>Number.isInteger(x)&&x>=0&&x<=65535))
     row.vidPid=[d.VendorId,d.ProductId].map(x=>x.toString(16).padStart(4,'0')).join(':')
   if(Number.isInteger(d.DeviceClass))row.deviceClass=d.DeviceClass
@@ -115,11 +117,14 @@ function runHelper(path,args,{socket=new Socket(),stream=false,windowsPorts=fals
   })
 }
 // Local diagnostics never bind devices, enable permissions or install a driver.
-export async function windowsUsbState(helper,request=runHelper){
+export async function windowsUsbPresent(helper,request=runHelper){
   try{
     const info=await request(helper,['cloudwork-status'],{probeOnly:true})
-    if(JSON.parse(info.out).helper!==true)throw Error()
-  }catch{return 'missing'}
+    return JSON.parse(info.out).helper===true
+  }catch{return false}
+}
+export async function windowsUsbState(helper,request=runHelper){
+  if(!await windowsUsbPresent(helper,request))return 'missing'
   try{
     await request(helper,['port'],{windowsPorts:true,probeOnly:true})
     return 'ready'
@@ -127,9 +132,9 @@ export async function windowsUsbState(helper,request=runHelper){
 }
 export async function probeWindowsUsb(helper,request=runHelper){
   const state=await windowsUsbState(helper,request)
-  if(state==='missing')return 'USB 助手未响应。请在托盘的「USB 组件」中选择「安装或修复助手」。'
-  if(state==='controller')return 'USB 助手正常，接收主控未就绪。请重新开启「接收远端 USB 设备」。'
-  return 'USB 助手和接收主控均正常。'
+  if(state==='missing')return 'USB 系统服务未响应。请在托盘的「USB 组件」中选择「安装或修复共享组件」。'
+  if(state==='controller')return 'USB 系统服务正常，接收主控未就绪。请重新开启「接收远端 USB 设备」。'
+  return 'USB 系统服务和接收主控均正常。'
 }
 
 const inactive=()=>Error('USB/IP 未启用，或端点已暂停、断开或取消')
@@ -454,9 +459,11 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
         const rows=JSON.parse(out)?.Devices
         const matches=Array.isArray(rows)?rows.filter(d=>d?.BusId===lease.busid):[]
         const [d]=matches
-        if(err||matches.length!==1||d.Stub!==false||d.ClientIPAddress!==null||
-          typeof d.InstanceId!=='string'||!d.InstanceId.trim()||
-          !['known-driver','unverified'].includes(d.Compatibility))throw error
+        // Older helpers did not return Physical: their state schema only
+        // distinguished native entries from capture stubs via Compatibility.
+        const native=d?.Physical===undefined?['known-driver','unverified'].includes(d?.Compatibility):d.Physical===true
+        if(err||matches.length!==1||!native||d.Stub!==false||d.ClientIPAddress!==null||
+          typeof d.InstanceId!=='string'||!d.InstanceId.trim()||d.Compatibility==='shared')throw error
       }
       return
     }
@@ -512,11 +519,19 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason)
     if(errors.length)throw new AggregateError(errors,errors.map(error=>error.message).join('; '))
   }
-  function releaseAll(){
+  async function releaseAll({disconnected=false}={}){
     epoch++;importEpoch++
     pendingPorts=undefined
     if(verifyController){descriptor.canImport=false;syncCapabilities()}
-    return releaseDirection()
+    try{await releaseDirection()}catch(error){
+      // Report only settled failures from a permanently closed connection.
+      // The local UI can later compare these IDs to its own completed journal.
+      if(disconnected&&windows&&descriptor.builtin&&journal&&leases.size&&
+         [...leases.values()].every(l=>l.failure&&!l.cleanup&&l.cancelled)){
+        onLeases?.(true,{journal,ids:[...leases.keys()]})
+      }
+      throw error
+    }
   }
   function receiveBinary(data){
     const lease=leases.get(data?.leaseId)
@@ -599,7 +614,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     probes.clear()
     return refreshDescriptor()
   },onReadinessChange(notify){
-    // Only the paired client may publish descriptor changes.
+    // A live client or the Hub local endpoint publishes readiness changes.
     notifyReadiness=notify
     return refreshController()
   },setEnabled(value){

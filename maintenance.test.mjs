@@ -23,12 +23,12 @@ test('旧版或不匹配的助手不可运行，组件维护仅允许固定命�
   await assert.rejects(maintainUsb(app,'install',run))
   writeFileSync(meta,JSON.stringify({usbMaintenanceSha256:createHash('sha256').update('fixture').digest('hex')}))
   await assert.rejects(maintainUsb(app,'--service',run))
-  assert.equal(await maintainUsb(app,'install',run),'USB 助手已安装。')
-  assert.equal(await maintainUsb(app,'remove',run),'USB 助手已移除。')
+  assert.equal(await maintainUsb(app,'install',run),'USB 系统服务已安装。')
+  assert.equal(await maintainUsb(app,'remove',run),'USB 系统服务已移除。')
   assert.deepEqual(calls.map(([file,args,o])=>[file,args,o.shell]),[[exe,['--install','--app',app],false],[exe,['--uninstall'],false]])
   writeFileSync(exe,'changed');await assert.rejects(maintainUsb(app,'install',run));assert.equal(calls.length,2)
 })
-test('组件探测区分未安装、仅助手和主控就绪，不执行附加操作',async()=>{
+test('组件探测区分未安装、仅系统服务和主控就绪，不执行附加操作',async()=>{
   for(let i=0;i<3;i++){
     const calls=[]
     const info=await probeWindowsUsb('test',async (_,args)=>{
@@ -36,9 +36,9 @@ test('组件探测区分未安装、仅助手和主控就绪，不执行附加�
       if(calls.length>i)throw Error()
       return {out:'{"helper":true}'}
     })
-    if(i===0)assert.match(info,/助手未响应.*安装或修复助手/)
+    if(i===0)assert.match(info,/系统服务未响应.*安装或修复共享组件/)
     if(i===1)assert.match(info,/接收主控未就绪.*接收远端 USB 设备/)
-    if(i===2)assert.equal(info,'USB 助手和接收主控均正常。')
+    if(i===2)assert.equal(info,'USB 系统服务和接收主控均正常。')
     assert.deepEqual(calls,[['cloudwork-status'],['port']].slice(0,i+1))
   }
 })
@@ -51,6 +51,24 @@ test('本机主动开启接收只检查一次；远程、重连、关闭无安�
   await ui.setPermission('usbReceive',true);await toggle(false);assert.equal(calls.length,0)
   await toggle(true);await toggle(true);await toggle(false);assert.equal(calls.length,1)
   await ctl.command({action:'disconnect'})
+})
+test('接收主控失败后可显式重试，重试不修改接收权限也不安装共享服务',async t=>{
+  const events=[],root=folder(t);let calls=0,finish
+  const ctl=controller(root,m=>events.push(m),{platform:'win32',
+    maintenance:()=>assert.fail('不应安装共享组件'),
+    prepare:async(_,pipe,current,options)=>{
+      if(++calls===1)throw Error('已取消管理员授权')
+      assert.ok(current());assert.equal(options.installed(),true)
+      await new Promise(resolve=>{finish=resolve})
+    }})
+  const last=()=>events.filter(m=>m.type==='status').at(-1)
+  await assert.rejects(ctl.command({action:'permissions',key:'usbReceive',value:true}),/取消/)
+  assert.equal(last().receiverFailed,true);assert.equal(last().usbReceive,false)
+  const retry={action:'usbComponent',operation:'receiver'}
+  const first=ctl.command(retry);await ctl.command(retry)
+  assert.equal(calls,2);finish();await first
+  assert.equal(last().receiverFailed,false);assert.equal(last().usbReceive,false)
+  assert.equal(last().upgradeBusy,false)
 })
 test('主控已就绪不提权，缺少时单次启动，授权取消不重试',async()=>{
   let starts=0,state='ready',exit=3
@@ -67,7 +85,7 @@ test('主控已就绪不提权，缺少时单次启动，授权取消不重试',
 test('安装完成后助手仍未响应，开启接收不能把安装成功当作失败原因',async()=>{
   await assert.rejects(prepareReceiver('app','pipe',()=>true,{
     inspect:async()=>'missing',installed:()=>false,install:async()=>0
-  }),/助手未响应/)
+  }),/系统服务未响应/)
   await assert.rejects(prepareReceiver('app','pipe',()=>true,{
     inspect:async()=>'missing',installed:()=>false,install:async()=>3
   }),/已取消管理员授权/)

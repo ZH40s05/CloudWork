@@ -203,6 +203,8 @@ extension _LocalScreens on _ServerPanelState {
     final canUpgrade = status.data['canUpgrade'] == true,
         rollback = status.data['rollback'] == true;
     final version = installed ? status.version : status.bundle;
+    final issue = status.data['usbIssue'] as String? ?? '';
+    final receiver = status.data['receiverFailed'] == true;
     return _surface(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -231,6 +233,17 @@ extension _LocalScreens on _ServerPanelState {
             ],
           ),
           Text('开启后，登录当前账户时自动在后台启动服务。', style: caption),
+          if (issue.isNotEmpty || receiver)
+            Row(
+              children: [
+                Expanded(child: Text(issue.isNotEmpty ? issue : 'USB 接收主控未安装成功', style: caption)),
+                IconButton(
+                  tooltip: issue.isNotEmpty ? '重新安装 USB 组件' : '重新安装 USB 接收主控',
+                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                  onPressed: busy || edited ? null : () => _send(issue.isNotEmpty ? 'retryUsb' : 'retryReceiver'),
+                ),
+              ],
+            ),
           if (running)
             Padding(
               padding: const EdgeInsets.only(top: 14),

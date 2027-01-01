@@ -1,4 +1,4 @@
-"""Verified Windows USB payload shared by client and development server builds."""
+"""One verified native USB component for CloudWork clients and servers."""
 import hashlib
 import json
 import shutil
@@ -22,7 +22,7 @@ def stage_usbip(root, stage):
     if not isinstance(sources, dict) or set(sources) != source_names:
         raise ValueError(f'{manifest_path} does not bind the exact helper source set')
     for name, expected in sources.items():
-        path = (out_dir/name) if name == 'PinnedHashes.g.cs' else (root/'clients/windows'/name)
+        path = (out_dir/name) if name == 'PinnedHashes.g.cs' else (root/'packages/windows-usb'/name)
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError(f'{manifest_path} is stale for source {name}')
     helper_record = manifest.get('helper')
@@ -78,7 +78,8 @@ def stage_usbip(root, stage):
     source_dest = stage/'licenses'/'usbip'/'source'
     source_dest.mkdir(parents=True, exist_ok=True)
     for name in sources:
-        source = (out_dir/name) if name == 'PinnedHashes.g.cs' else (root/'clients/windows'/name)
+        source = (out_dir/name) if name == 'PinnedHashes.g.cs' else (root/'packages/windows-usb'/name)
         if not source.is_file():
             raise FileNotFoundError(f'{source} is missing: the helper source package is incomplete')
         shutil.copyfile(source, source_dest/name)
+    return helper_hash

@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart' show SizedBox, SwitchListTile, TextField;
+import 'package:flutter/material.dart' show IconButton, SizedBox, SwitchListTile, TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cloudwork_panel/main.dart';
@@ -716,6 +716,21 @@ void main() {
     await emit({...state(receive: true), 'usbReady': false});
     await t.tap(find.textContaining('检查 USB 组件'));
     expect(sent.last, {'action': 'checkUsb'});
+    await t.tap(find.byTooltip('重新安装 USB 接收主控'));
+    expect(sent.last, {'action': 'retryReceiver'});
+    await emit({'type': 'usbMaintenance', 'issue': 'USB 组件版本不匹配'});
+    final repair = find.byTooltip('USB 组件版本不匹配 · 重新安装 USB 组件');
+    expect(find.byTooltip('重新安装 USB 接收主控'), findsNothing);
+    await t.tap(repair);
+    expect(sent.last, {'action': 'retryUsb'});
+    await emit({'type': 'usbMaintenance', 'issue': 'USB 组件版本不匹配', 'busy': true});
+    expect(t.widget<IconButton>(find.ancestor(of: repair, matching: find.byType(IconButton))).onPressed, isNull);
+    await emit({'type': 'usbMaintenance', 'issue': ''});
+    await emit({...state(), 'receiverFailed': true});
+    expect(find.byTooltip('重新安装 USB 接收主控'), findsOneWidget);
+    await emit(state());
+    expect(repair, findsNothing);
+    expect(find.byTooltip('重新安装 USB 接收主控'), findsNothing);
     await emit({...state(), 'ssh': false});
     final locked = sent.length;
     await t.tap(find.text('完整控制'));

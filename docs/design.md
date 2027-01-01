@@ -5,10 +5,10 @@
 | 角色 | 参考实现 | 平台如何复用 |
 | --- | --- | --- |
 | 服务端 | [管理网页](../server/index.html) · [登录页](../server/login.html) | Windows、Linux、macOS 使用同一管理页面和视图资源。Windows 桌面嵌入原页面，只在顶栏为系统控件留位。 |
-| 客户端 | [桌面主面板](../clients/flutter/lib/main.dart) | 桌面图形端共用 Flutter 主面板。Android 原生界面使用同一客户端色表，保留系统权限页和触控布局。 |
+| 客户端 | [桌面主面板](../clients/flutter/lib/main.dart) | Windows、Linux、macOS 图形版共用 Flutter 主面板。Android [原生界面](../clients/android/src/io/cloudwork/client/MainActivity.java) 使用同一客户端色表，保留系统权限页和触控布局。 |
 | 系统入口 | 托盘、菜单栏、通知、安装器、CLI | 保留系统约定和键盘行为，使用对应角色的品牌、术语与状态。无图形界面的入口不模拟图形布局。 |
 
-以上是设计和验收约定，不是平台上线清单。正式安装包以[发行页](https://github.com/ZH40s05/CloudWork/releases/latest)为准；仅有设计资源不代表提供该平台应用。新增平台先确定角色，不新增第三套配色或页面流程。
+这是实现和验收约定，不是平台上线清单。支持范围见[多平台指南](platforms.md)。新增平台先确定角色，不新增第三套配色或页面流程。
 
 ## 共同规则
 

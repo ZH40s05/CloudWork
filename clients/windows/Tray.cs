@@ -243,100 +243,6 @@ sealed class Tray : ApplicationContext {
         return 0;
     }
     RegisteredWaitHandle activation;
-    // Only a local receive opt-in can request this fixed, one-shot administrator operation.
-    static class Receiver {
-        const string Hardware=@"ROOT\USBIP_WIN2\UDE";
-        const string Marker=@"SOFTWARE\CloudWork\Receiver";
-        static Guid usb=new Guid("36fc9e60-c465-11cf-8056-444553540000");
-        [StructLayout(LayoutKind.Sequential)] struct Device { public int size; public Guid type; public uint dev; public IntPtr reserved; }
-        [DllImport("setupapi.dll",SetLastError=true)] static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid type,IntPtr owner);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool SetupDiCreateDeviceInfoW(IntPtr set,string name,ref Guid type,string desc,IntPtr owner,uint flags,ref Device dev);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set,ref Device dev,uint prop,byte[] value,int size);
-        [DllImport("setupapi.dll",SetLastError=true)] static extern bool SetupDiCallClassInstaller(uint operation,IntPtr set,ref Device dev);
-        [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool SetupCopyOEMInfW(string inf,string dir,uint type,uint flags,StringBuilder dest,int count,out int size,out IntPtr part);
-        [DllImport("newdev.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool UpdateDriverForPlugAndPlayDevicesW(IntPtr owner,string id,string inf,uint flags,out bool reboot);
-        static readonly string[] files={"usbip2_ude.inf","usbip2_ude.cat","usbip2_ude.sys"};
-        static readonly string[] hashes={"1ae9e8dc497929de1a6be1291ae1dca6a19e7fd6c0351e8c266f65dd91f15073","84dd6cc5985857adf1514a9ee202210ff3ee1384c9be40fd49d6810e23e25f3a","abd4fc43dce40e027e4acc884cbfe92433e026206f6565c5ee5284a39441169a"};
-        static bool Verified(string dir){
-            if(!Plain(dir))return false;
-            for(int i=0;i<files.Length;i++){
-                string path=Path.Combine(dir,files[i]);
-                if(!File.Exists(path)||!Plain(path)||Fingerprint(path)!=hashes[i])return false;
-            }
-            return true;
-        }
-        static string Stored(){
-            foreach(string dir in Directory.GetDirectories(Path.Combine(Environment.SystemDirectory,@"DriverStore\FileRepository"),"usbip2_ude.inf_amd64_*"))
-                if(Verified(dir))return Path.Combine(dir,files[0]);
-            return null;
-        }
-        static string Stage(){
-            string inf=Stored();if(inf!=null)return inf;
-            // Never install from a user-writable directory. Verify the private copy before staging.
-            string source=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"usbip\Drivers");
-            if(!Verified(source))return null;
-            string temp=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"CloudWork-UDE-"+Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(temp);
-            try{
-                foreach(string file in files)File.Copy(Path.Combine(source,file),Path.Combine(temp,file));
-                if(!Verified(temp))return null;
-                int size;IntPtr part;var result=new StringBuilder(1024);
-                if(!SetupCopyOEMInfW(Path.Combine(temp,files[0]),temp,1,0,result,result.Capacity,out size,out part))return null;
-                return Stored();
-            }finally{foreach(string file in files)File.Delete(Path.Combine(temp,file));Directory.Delete(temp);}
-        }
-        static bool Existing(){
-            using(var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\USB")){
-                if(root==null)return false;
-                foreach(string name in root.GetSubKeyNames())using(var dev=root.OpenSubKey(name)){
-                    if(dev==null)return true;
-                    foreach(var id in dev.GetValue("HardwareID") as string[]??new string[0])
-                        if(String.Equals(id,Hardware,StringComparison.OrdinalIgnoreCase))return true;
-                }
-            }
-            return false;
-        }
-        static int Bind(){
-            using(var mutex=new Mutex(false,@"Global\CloudWorkUsbHelper.Install")){
-                if(!mutex.WaitOne(0))return 7;
-                try{
-                    if(Existing())return 10;
-                    using(var state=Registry.LocalMachine.CreateSubKey(Marker)){
-                        if(state.GetValue("Pending")!=null)return 11;
-                        string inf=Stage();if(inf==null)return 12;
-                        IntPtr set=SetupDiCreateDeviceInfoList(ref usb,IntPtr.Zero);
-                        if(set==new IntPtr(-1))return 13;
-                        try{
-                            var dev=new Device{size=Marshal.SizeOf(typeof(Device))};
-                            byte[] data=Encoding.Unicode.GetBytes(Hardware+"\0\0");
-                            if(!SetupDiCreateDeviceInfoW(set,"USB",ref usb,null,IntPtr.Zero,1,ref dev)||
-                                !SetupDiSetDeviceRegistryPropertyW(set,ref dev,1,data,data.Length))return 14;
-                            // Persist before registering. Never repeat a failed or interrupted kernel transition.
-                            state.SetValue("Pending",DateTime.UtcNow.ToString("o"));state.Flush();
-                            if(!SetupDiCallClassInstaller(0x19,set,ref dev))return 15;
-                            bool reboot;
-                            if(!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero,Hardware,inf,4,out reboot))return 16;
-                            state.DeleteValue("Pending");return reboot?17:0;
-                        }finally{SetupDiDestroyDeviceInfoList(set);}
-                    }
-                }finally{mutex.ReleaseMutex();}
-            }
-        }
-        public static int Run(string mode){
-            try{
-                if(mode=="--receiver-check")return Existing()?10:Stored()==null?12:0;
-                if(mode=="--receiver-admin"){
-                    var user=new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent());
-                    return user.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator)?Bind():5;
-                }
-                if(Existing())return 10;
-                using(var state=Registry.LocalMachine.OpenSubKey(Marker))if(state!=null&&state.GetValue("Pending")!=null)return 11;
-                using(var elevated=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--receiver-admin"){
-                    WorkingDirectory=Environment.SystemDirectory,UseShellExecute=true,Verb="runas"})) { elevated.WaitForExit();return elevated.ExitCode; }
-            }catch(System.ComponentModel.Win32Exception e){return e.NativeErrorCode==1223?3:1;}catch{return 1;}
-        }
-    }
     [STAThread] static void Main() {
         var args=Environment.GetCommandLineArgs();
 #if CLOUDWORK_DEV
@@ -504,14 +410,23 @@ sealed class Tray : ApplicationContext {
         try { dispatch.BeginInvoke(a); } catch(InvalidOperationException) {}
     }
     bool usbBusy;
+    void ReportUsb(){
+#if !CLOUDWORK_DEV
+        if(window!=null&&window.Ready)window.Emit(new {type="usbMaintenance",issue=Receiver.ServiceIssue(),busy=usbBusy});
+#endif
+    }
     void UsbAction(string operation){
         if(usbBusy || !ready)return;
-        if(operation!="check"){
+        if(operation!="check" && operation!="receiver"){
             if(mode!="offline"){Tell("请先断开连接，再维护 USB 组件。");return;}
-            string notice=operation=="install"?"安装或修复 USB 助手和导出驱动？":"移除 USB 助手服务？";
+            string notice=operation=="install"?"服务端与客户端共用此组件。请先归还全部 USB 设备并停止本机服务端。安装或修复 USB 系统服务和共享驱动？":"这也会停用本机服务端的 USB 功能。请先归还全部设备并停止本机服务端。移除 USB 系统服务？";
             if(MessageBox.Show(notice,"CloudWork · USB 组件",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
-        usbBusy=true;Send(new {action="usbComponent",operation=operation});
+        if(operation=="receiver" && !MessageBoxReceiver())return;
+        usbBusy=true;ReportUsb();Send(new {action="usbComponent",operation=operation});
+    }
+    bool MessageBoxReceiver(){
+        return MessageBox.Show("重新安装 USB 接收主控？此操作不会打开接收权限。","CloudWork · USB 组件",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
     }
     void AddMode(string value,string label){
         var choice=new ToolStripMenuItem(label){Tag=value};
@@ -548,9 +463,9 @@ sealed class Tray : ApplicationContext {
         silentUpdate.Click+=delegate{Send(new {action="silentUpdate",value=!silentUpdate.Checked});};
         menu.Items.Add(silentUpdate);
         var usbMenu=new ToolStripMenuItem("USB 组件");
-        usbMenu.DropDownItems.Add("检查助手和接收主控",null,delegate{UsbAction("check");});
-        usbMenu.DropDownItems.Add("安装或修复助手…",null,delegate{UsbAction("install");});
-        usbMenu.DropDownItems.Add("移除助手…",null,delegate{UsbAction("remove");});
+        usbMenu.DropDownItems.Add("检查系统服务和接收主控",null,delegate{UsbAction("check");});
+        usbMenu.DropDownItems.Add("安装或修复共享组件…",null,delegate{UsbAction("install");});
+        usbMenu.DropDownItems.Add("移除系统服务…",null,delegate{UsbAction("remove");});
         menu.Items.Add(usbMenu);
         menu.Opening+=delegate{usbMenu.Enabled=ready && !usbBusy;};
 #endif
@@ -622,7 +537,7 @@ sealed class Tray : ApplicationContext {
                 break;
             case "end":activity.End(Convert.ToInt32(m["id"]));break;
             case "idle":activity.Clear();break;
-            case "usbComponent":usbBusy=false;MessageBox.Show((string)m["text"],"CloudWork · USB 组件");break;
+            case "usbComponent":usbBusy=false;ReportUsb();MessageBox.Show((string)m["text"],"CloudWork · USB 组件");break;
             case "upgradeBusy":upgradeBusy=(bool)m["value"];break;
             case "status":
                 upgradeBusy=m.ContainsKey("upgradeBusy") && (bool)m["upgradeBusy"];
@@ -687,7 +602,7 @@ sealed class Tray : ApplicationContext {
                 if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;window.Emit(new {type="hidden"});window.Hide();}
             };
         }
-        window.ShowPanel();
+        window.ShowPanel();ReportUsb();
     }
     void PanelCommand(Dictionary<string,object> m){
         if(exiting)return;
@@ -697,6 +612,7 @@ sealed class Tray : ApplicationContext {
                 window.Ready=true;window.Emit(new {type="info",machine=Environment.MachineName});
                 window.ReportVisibility(true);
                 if(lastStatus!=null)window.Push(lastStatus);
+                ReportUsb();
                 if(pickOnReady){pickOnReady=false;window.Emit(new {type="pick"});}break;
             case "drag":window.DragHeader();break;
             case "maximize":window.ToggleMaximize();break;
@@ -704,6 +620,10 @@ sealed class Tray : ApplicationContext {
             case "hide":window.Close();break;
             case "check":DesktopCheck();break;
             case "checkUsb":UsbAction("check");break;
+#if !CLOUDWORK_DEV
+            case "retryUsb":if(!temporary)UsbAction("install");break;
+            case "retryReceiver":if(!temporary)UsbAction("receiver");break;
+#endif
             case "forget":forget.PerformClick();break;
             case "removeHistory":Send(m);break;
             case "removePair":case "switch":

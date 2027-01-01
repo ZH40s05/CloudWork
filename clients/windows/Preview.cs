@@ -12,7 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-internal static unsafe class Preview {
+internal static unsafe partial class Preview {
     const int Limit=1048576;
     static int requestKey;
     static long slowUntil;
@@ -341,6 +341,10 @@ internal static unsafe class Preview {
         }
     }
     // Rebuild capture and the encoder on a size change; preserve the stream clock and sequence.
+    const int NormalFps=12;
+    static int Bitrate(int width,int height,int fps){
+        return fps==4?220000:Math.Max(500000,Math.Min(4000000,width*height*3/2));
+    }
     static int CaptureAt(Rectangle rect,int limit,Stream output,bool test,bool hd){
         double scale=(double)limit/Math.Max(rect.Width,rect.Height);
         int w=(int)Math.Round(rect.Width*scale/2)*2,h=(int)Math.Round(rect.Height*scale/2)*2;
@@ -350,7 +354,7 @@ internal static unsafe class Preview {
         try{
             if(!test&&!SystemInformation.TerminalServerSession){try{dx=new Duplication(rect);}catch(COMException){}}
             using(var image=new Bitmap(w,h,PixelFormat.Format32bppRgb)){
-                bool havePixels=false,waiting=true;int fps=8,attempts=0;
+                bool havePixels=false,waiting=true;int fps=NormalFps,attempts=0;
                 Action<byte[],bool> emit=delegate(byte[] bytes,bool key){
                     if(waiting&&!key)throw new InvalidDataException("no IDR");
                     if(!test&&!Interactive())throw new UnauthorizedAccessException();
@@ -361,10 +365,10 @@ internal static unsafe class Preview {
                     if(!test&&(!Interactive()||Screen.PrimaryScreen.Bounds!=rect))return 2;
                     if(limit!=Target(rect))return 5;
                     // A transient backlog must not pin the whole session to low quality.
-                    int target=start<Interlocked.Read(ref slowUntil)?4:8;
+                    int target=start<Interlocked.Read(ref slowUntil)?4:NormalFps;
                     if(Interlocked.Exchange(ref requestKey,0)!=0||fps!=target||encoder==null){
                         if(encoder!=null)encoder.Dispose();
-                        int bitrate=target==4?220000:Math.Max(500000,Math.Min(4000000,w*h*3/2));
+                        int bitrate=Bitrate(w,h,target);
                         fps=target;encoder=new Encoder(w,h,fps,bitrate);waiting=true;attempts=0;
                     }
                     bool updated=false;

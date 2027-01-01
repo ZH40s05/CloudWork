@@ -32,9 +32,22 @@ const preview = await watch(id, canvas, status, csrf)
 window.addEventListener('pagehide', () => preview.close(), {once: true})
 ```
 
-`openPreview` 同步返回 `{close()}`；`close()` 可重复调用。使用独占的 `<canvas>`，切换设备前先关闭旧句柄，异步换票期间若组件已销毁就不要再打开。状态为 `connecting → waiting → playing`，断序或积压可能重新进入 `waiting`。结束时先释放资源并清空画布，再通知 `closed`，异常结束另通知 `onError(Error)`。不会自动重连，重试须重新换票。不要在 `closed` 回调中先销毁错误提示区域。
+`openPreview` 同步返回 `{close(), diagnostics()}`；`close()` 可重复调用。使用独占的 `<canvas>`，切换设备前先关闭旧句柄，异步换票期间若组件已销毁就不要再打开。状态为 `connecting → waiting → playing`，断序或积压可能重新进入 `waiting`。结束时先释放资源并清空画布，再通知 `closed`，异常结束另通知 `onError(Error)`。不会自动重连，重试须重新换票。不要在 `closed` 回调中先销毁错误提示区域。
 
 同一订阅内收到新尺寸的关键帧时，保留上一帧直到新帧绘制完成，不重新进入 `waiting`。可通过 `onSize({width,height})` 调整布局。选择 `retainFrame:true` 时，丢失参考帧等待恢复会保留最后画面并进入 `recovering`，调用方应暂停输入直到恢复 `playing`；关闭或断连仍立即清屏。
+
+## 诊断与自适应（开发版）
+
+`preview.diagnostics()` 返回当前订阅的只读数据副本，调用不发网络请求，关闭后仍可读最终计数。不会保留帧历史、设备标识、票据或输入。计时基于观看端单调时钟，单位为毫秒；没有样本的单次耗时为 `null`。
+
+- `receivedFrames`、`receivedBytes`、`keyframes`：已通过校验的 CWV1 帧数、字节（含 20 字节帧头，不含 WebSocket/TLS）与关键帧数。
+- `decodeQueue`、`outstanding` 分别是 WebCodecs 待提交数和已提交尚未输出数（含硬件中）；峰值为 `peakDecodeQueue`、`peakOutstanding`。最多保留六条在途时间记录，不积攒待播视频。
+- `displayedFrames`、`firstFrameMs`、`lastFrameIntervalMs`、`lastDecodeMs`、`lastRecoveryMs` 对应画布绘制次数、打开到首次绘制、两次绘制之间的间隔、提交到解码回调、失同步到恢复绘制。间隔、解码和恢复另有 `max…Ms`。静态桌面可以很久不出帧；上述值均不是输入到屏幕可见的总延迟。
+- `resets` 按断序、尺寸、时钟、队列、到达滞后分组，`dropped` 区分等待 IDR、丢弃过时输出和关闭解码器时未返回的帧。`peakLagMs` 是到达间隔相对采集间隔的累计滞后峰值，不要求跨机时钟同步。
+
+浏览器可选 `onPressure(reason)`，只报告 `queue` 或 `lag`，不授予调档或控制权限。管理页的自动档在 5 秒内连续两次出现此类压力时把**本订阅**请求的长边上限暂降至 960，连续 20 秒未再触发后恢复；手动档位优先。多个观看者共享单路编码，按最高请求选尺寸，不为每个观看者转码。个别观看端写入受阻时只对该端丢弃依赖帧，等在途帧写完后请求 IDR；所有实时观看端均阻塞时才向源端发送限频 `slow`，源端自身上行拥塞仍可独立降档。
+
+管理员诊断中的 `preview` 按活动源列出接收量和各实时观看端的成功写入量；Hub 写完成并不等于浏览器已显示。只读封面不单列，不统计缓存重播；离开后不保留观看历史。预览令牌不能读取管理诊断。
 
 ## 可信插件后端示例（与 Hub 同机）
 

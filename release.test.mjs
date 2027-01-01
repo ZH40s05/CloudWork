@@ -57,7 +57,7 @@ test('默认仅提示，开启后检查并静默安装，关闭可取消进行�
   const events=[],installed=[],tick=()=>new Promise(resolve=>setImmediate(resolve))
   let tag='v9.0.0'
   const make=(downloadInstaller=async()=>42, idle=()=>true)=>controller(root,m=>events.push(m),{
-    query:async()=>({tag_name:tag}),idle,downloadInstaller,install:async(_,b)=>installed.push(b)})
+    platform:'win32',query:async()=>({tag_name:tag}),idle,downloadInstaller,install:async(_,b)=>installed.push(b)})
   const toggle=(ctl,value)=>ctl.command({action:'silentUpdate',value})
   const ctl=make();ctl.status();assert.equal(events.pop().silentUpdate,false)
   await ctl.checkUpdates(true);assert.equal(events.pop().type,'updateAvailable');assert.deepEqual(installed,[])
@@ -78,7 +78,7 @@ test('手动检查：关闭自动更新也在应用内校验安装，重复点�
   let downloads=0
   const check=ctl=>ctl.command({action:'update'})
   const make=(tag='v9.0.0',downloadInstaller=async()=>{downloads++;received.resolve();return fetching.promise})=>
-    controller(root,m=>events.push(m),{query:async()=>({tag_name:tag}),downloadInstaller,install:async(_,b)=>installed.push(b)})
+    controller(root,m=>events.push(m),{platform:'win32',query:async()=>({tag_name:tag}),downloadInstaller,install:async(_,b)=>installed.push(b)})
   await check(make('v0.3.2'));assert.match(events.pop().text,/高于/)
   await check(make(current));assert.match(events.pop().text,/已是最新/);assert.equal(downloads,0)
   const c=make();const pending=check(c);await received.promise
@@ -116,10 +116,10 @@ test('自检只向指定窗口写入合成值，不请求截图',()=>{
 
 test('Windows USB/IP 仅随包七个签名驱动与 helper，拒绝过期构建清单',()=>{
   const build=readFileSync(new URL('./deploy/windows_usb.py',import.meta.url),'utf8')
-  for(const target of ['client','server']){
+  for(const target of ['client','server','windows-server']){
     assert.match(readFileSync(new URL(`./deploy/build-${target}.py`,import.meta.url),'utf8'),/stage_usbip\(root, /)
   }
-  const helperBuild=readFileSync(new URL('./clients/windows/build-helper.ps1',import.meta.url),'utf8')
+  const helperBuild=readFileSync(new URL('./packages/windows-usb/build-helper.ps1',import.meta.url),'utf8')
   const setup=readFileSync(new URL('./clients/windows/setup.nsi',import.meta.url),'utf8')
   assert.ok(build.includes("usbip/'Drivers'"))
   assert.ok(build.includes('Expected exactly seven pinned drivers'))
@@ -169,7 +169,7 @@ test('真实 Windows USB 清单可暂存，且不含全局过滤器',t=>{
 })
 
 test('Windows helper source has no external host process or global filter path',()=>{
-  const helper=readFileSync(new URL('./clients/windows/UsbHelper.cs',import.meta.url),'utf8')
+  const helper=readFileSync(new URL('./packages/windows-usb/UsbHelper.cs',import.meta.url),'utf8')
   const endpoint=readFileSync(new URL('./packages/protocol/usb-endpoint.mjs',import.meta.url),'utf8')
   assert.doesNotMatch(helper,/usbipd\.exe|usbip\.exe|launch-host|stop-host|RequiredBinNames|PinnedBinNames/)
   assert.doesNotMatch(endpoint,/launch-host|stop-host|usbipd\.exe|usbip\.exe/)

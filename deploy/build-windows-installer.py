@@ -44,6 +44,24 @@ def check_archive(archive):
         if src.testzip() is not None:
             raise ValueError("Damaged ZIP archive")
         metadata = json.loads(src.read(prefix + "package.json"))
+        component = prefix + "windows-usb/"
+        if any(name.startswith(component) for name in seen) or "usbMaintenanceSha256" in metadata:
+            pin = metadata.pop("usbMaintenanceSha256", None)
+            service = "CloudWorkUsbHelper.exe"
+            manifest = json.loads(src.read(component + "CloudWorkUsbHelper.manifest.json"))
+            if (manifest.get("schema") != 1 or manifest["helper"] != {"file": service, "sha256": pin}
+                    or hashlib.sha256(src.read(component + service)).hexdigest() != pin):
+                raise ValueError("USB service mismatch")
+            drivers = component + "usbip/Drivers/"
+            required = {"VBoxUSB.inf", "VBoxUSB.cat", "VBoxUSB.sys", "VBoxUSBMon.sys",
+                        "usbip2_ude.inf", "usbip2_ude.cat", "usbip2_ude.sys"}
+            if (set(manifest["drivers"]) != required or
+                    {name for name in seen if name.startswith(component + "usbip/")} !=
+                    {(drivers + file).casefold() for file in required}):
+                raise ValueError("Unexpected USB drivers")
+            for file, expected_hash in manifest["drivers"].items():
+                if hashlib.sha256(src.read(drivers + file)).hexdigest() != expected_hash:
+                    raise ValueError("USB driver mismatch: " + file)
         if metadata != dict(name="cloudwork-server", type="module", target="win-x64", version=VERSION):
             raise ValueError("Wrong package type, channel or version")
         for path in ("CloudWorkServer.exe", "node.exe", "data/app.so", "server/hub.mjs", "flutter_windows.dll",
@@ -65,7 +83,7 @@ def build(archive, output, *, helper=HOST / "setup.ps1", test=False):
     checksum = check_archive(archive)
     from windows_ui import check
     check(HOST / "build/desktop.inputs.json", {name: HOST / name for name in (
-        "ServerApp.cs", "PrepareUpgrade.cs", "build/PrepareUpgrade.exe", "desktop.js",
+        "ServerApp.cs", "../../packages/windows-usb/Receiver.cs", "PrepareUpgrade.cs", "build/PrepareUpgrade.exe", "desktop.js",
         "build.ps1", "../../clients/windows/CloudWork.ico", "build/CloudWorkServer.exe")})
     handoff = HOST / "build/PrepareUpgrade.exe"
     sidecar = output.with_suffix(".exe.sha256")

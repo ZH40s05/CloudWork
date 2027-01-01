@@ -12,7 +12,7 @@ import {startDevice,deviceEndpoint} from '../../packages/client-core/device.mjs'
 import {createBrowserBridge} from '../../packages/browser-bridge/index.mjs'
 import {accessLabels} from '../../packages/protocol/policy.mjs'
 import {maintainUsb,prepareReceiver} from './usb-maintenance.mjs'
-import {probeWindowsUsb} from '../../packages/protocol/usb-endpoint.mjs'
+import {probeWindowsUsb,USB_HELPER_PIPE} from '../../packages/protocol/usb-endpoint.mjs'
 import {desktopReader,withDesktopFrame} from './desktop-capture.mjs'
 import {discover} from '../../packages/client-core/discovery.mjs'
 import {current as clientVersion,latest,newer,updateMessage,stableRelease,windowsAsset,windowsInstaller} from '../../packages/update.mjs'
@@ -115,7 +115,7 @@ function connectionHint(code,bound){
 }
 
 // The privileged USB helper listens on this pipe; the endpoint reads its path from the environment.
-export const USB_HELPER_PIPE='\\\\.\\pipe\\CloudWorkUsbHelper'
+export {USB_HELPER_PIPE}
 
 // Only the parent tray process owns these two anonymous pipes.
 // Only record the check time and validated public tag, never credentials or device identity.
@@ -151,9 +151,10 @@ export function updateChecker(root,send,query=latest,now=Date.now,apply=async()=
 }
 
 // A leftover journal can outlive the original transport or even a process crash.
-function unfinishedUsb(root){
+function unfinishedUsb(root,proof){
   const dir=join(root,'device')
-  if(!existsSync(dir))return false
+  if(!existsSync(dir))return !!proof
+  let confirmed=!proof
   try{
     for(const name of readdirSync(dir)){
       if(!name.toLowerCase().startsWith('usb-recovery-'))continue
@@ -162,8 +163,12 @@ function unfinishedUsb(root){
       // The USB journal also retains the last 256 *completed* lease receipts.
       if(!Array.isArray(rows)||rows.length>256||rows.some(row=>row?.done!==true||Object.keys(row).length!==2||
         typeof row.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id)))return true
+      if(proof?.journal===join(dir,name)){
+        const seen=new Set(rows.map(r=>r.id))
+        confirmed=seen.size===rows.length&&proof.ids.length>0&&proof.ids.every(id=>seen.has(id))
+      }
     }
-    return false
+    return !confirmed
   }catch{return true}
 }
 
@@ -185,8 +190,10 @@ async function launchInstaller(root,bytes){
 
 export function controller(root,send,{retryMs=1000,start=startDevice,scan=discover,query=stableRelease,downloadInstaller=windowsInstaller,install=launchInstaller,idle,
   dev=metadata.dev===true,devBuild=metadata.build??'dev',
+  deviceDir=join(root,'device'),nativePrompts,available,
   maintenance=maintainUsb,prepare=prepareReceiver,platform=process.platform,app=join(import.meta.dirname,'..','..'),exists=existsSync,now=Date.now}={}){
   const win32=platform==='win32'
+  const promptsEnabled=nativePrompts??win32
   const reader=win32?desktopReader(join(app,'CloudWorkCapture.exe')):null
   const activity=activityTracker(send,{reader})
   let session, closing=false, maintaining=false, installing=false, download, generation=0
@@ -196,11 +203,16 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }})
   let nextNotice=0
   let pauses=0,desktopChanges=0
+  let receiverFailed=false
   const usbBusy=new Set()
   const occupied=()=>maintaining||changing||!!session?.prompt||usbBusy.size>0||session?.preview?.viewers>0
-  function trackLeases(socketKey,active){
-    if(usbBusy.has(socketKey)===active)return
+  function trackLeases(socketKey,active,proof){
+    // A closed socket cannot get another callback once a new pairing session
+    // finishes its work. Only retire it with all of its exact local receipts.
+    if(proof)socketKey.closed=proof
+    if(!proof&&usbBusy.has(socketKey)===active)return
     if(active)usbBusy.add(socketKey);else usbBusy.delete(socketKey)
+    for(const key of usbBusy)if(key.closed&&!unfinishedUsb(root,key.closed))usbBusy.delete(key)
     status()
   }
   const askFile=join(root,'access-requests.json')
@@ -294,6 +306,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     }finally{if(download===job)download=undefined}
   }
   const checkUpdates=dev?async()=>false:updateChecker(root,send,query,now,async (release,automatic)=>{
+    if(!win32)return false
     if(closing)return true
     if(download||installing){
       if(!automatic){
@@ -350,7 +363,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
       if(!prefs.cua)prefs.foreground=false
     }catch{for(const key of Object.keys(prefs))prefs[key]=false;manualOnly=true}
   }
-  if(dev)prefs.usb=prefs.usbReceive=false
+  if(dev||available?.usb===false)prefs.usb=prefs.usbReceive=false
   function savePrefs(next,manual=manualOnly){
     try{
       mkdirSync(root,{recursive:true})
@@ -362,7 +375,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }
   let bindingWarning=false
   const binding=()=>{
-    const file=join(root,'device','device.json')
+    const file=join(deviceDir,'device.json')
     try{
       const active=JSON.parse(readFileSync(file,'utf8'))
       if(serverAddress(active.url)!==active.url)throw Error()
@@ -428,7 +441,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     // A trust confirmation must observe a new handshake, not a concurrent row probe.
     if(!fresh)for(const check of pendingChecks)if(!check.stale&&check.url===url&&check.pin===pin)return check
     if(pendingChecks.size>=32)throw Error(busyCheck)
-    const target=deviceEndpoint(new URL(url),join(root,'device','server.pem'))
+    const target=deviceEndpoint(new URL(url),join(deviceDir,'server.pem'))
     const check={url,pin,task:inspectServer(target,pin)}
     pendingChecks.add(check)
     return check
@@ -514,6 +527,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     send({type:'status',...dev?{dev:true,devBuild}:{},version:clientVersion,silentUpdate,allowAccessRequests,upgradeBusy:occupied(),state:session?.state||'offline',host:url,temporary,
       preview:previewReady(session)?{...session.preview}:undefined,
       cleanupNotice:session?.cleanupIssues>0,
+      receiverFailed,
       policyV:2,mode:modeOf(p),usbExportReady:session?.usbExportReady??null,usbReady:session?.usbReady??null,
       history:temporary?[]:history.filter(r=>r.url!==url).map(({name,url})=>({name,url})),serverName:temporary?session.name||'':url&&label.url===url?label.name||'':'',
       usbCleanupIssues:session?.cleanupIssues??0,
@@ -531,6 +545,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   }
   async function connect({url,replaceUrl,restore=false,paused=false,password,temporary=false,mode='full',usb=false,usbReceive=false}){
     if(dev&&temporary)throw Error('开发版仅支持独立长期配对')
+    if(temporary&&(usb||usbReceive)&&available?.usb===false)throw Error('当前设备未启用 USB/IP')
     if(maintaining||installing)throw Error('组件维护期间不能连接')
     if(session) throw Error('请先断开当前设备')
     const manual=serverAddress(url)
@@ -566,7 +581,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
     const handlers=current=>({
       current,policy,paused:()=>s.paused,
       browser:temporary?undefined:browser,
-      prompts:!win32||temporary?undefined:{
+      prompts:!promptsEnabled||temporary?undefined:{
         enabled:()=>allowAccessRequests,
         dismiss:id=>{if(current())dismiss(s,id)},
         show({requestId,reason,capability,timeoutSeconds}){
@@ -578,7 +593,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
           send({type:'accessPrompt',requestId,label:accessLabels[capability],reason,host:s.address,waitMs})
         }
       },
-      accessNotice:!win32||temporary?undefined:(label,reason)=>{
+      accessNotice:!promptsEnabled||temporary?undefined:(label,reason)=>{
         if(!allowAccessRequests||!current()||s.state!=='online'||s.paused||installing||changing||now()<nextNotice)return
         nextNotice=now()+60000
         send({type:'accessNotice',text:'AI 申请：'+label+'\n用途：'+reason})
@@ -665,10 +680,10 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
           preview.viewers=!error&&previewAllowed()&&Number.isSafeInteger(viewers)&&viewers>0?Math.min(viewers,9999):0
           status()
         }
-        options={dir:join(root,'device'),...dev?{dev:true,devBuild}:{},manual,restore,temporary,replaceUrl,serverPin:pinFor(manual),
+        options={dir:deviceDir,...dev?{dev:true,devBuild}:{},manual,restore,temporary,replaceUrl,serverPin:pinFor(manual),
           checkService:!restore&&history.some(r=>r.url===manual),
           password:enrolling&&!restore?password:undefined,
-          cua:p.cua,usbEnabled:p.usb,usbReceiveEnabled:p.usbReceive,ui:{...handlers(current),previewAllowed,previewStatus,usbBusy:active=>trackLeases(key,active)}}
+          cua:p.cua,usbEnabled:p.usb,usbReceiveEnabled:p.usbReceive,ui:{...handlers(current),platform,available,previewAllowed,previewStatus,usbBusy:(active,proof)=>trackLeases(key,active,proof)}}
         password=undefined
         const socket=await start(options)
         if(current())s.socket=socket
@@ -680,6 +695,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
   let changing=false
   async function changePermission(key,value,remote=false){
     if(dev&&['usb','usbReceive'].includes(key))throw Error('开发版不接管 USB')
+    if(value===true&&available?.[key]===false)throw Error('当前设备未启用此能力')
     const s=session,socket=s?.socket,p=s?.policy??prefs
     if(changing)throw Error('权限正在修改，请稍后再试')
     if(s?.temporary&&remote)throw Error('临时协助权限只能在本机修改')
@@ -711,7 +727,9 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         if(maintaining||installing)throw Error('组件维护中，请稍后再试。')
         const current=()=>!closing&&session===s&&s?.socket===socket&&prefs===p
         maintaining=true
-        try{await prepare(app,USB_HELPER_PIPE,current)}finally{maintaining=false}
+        try{await prepare(app,USB_HELPER_PIPE,current);receiverFailed=false}
+        catch(error){receiverFailed=true;throw error}
+        finally{maintaining=false}
         if(!current())throw Error('连接或权限已改变，未开启接收。')
       }
       save(next)
@@ -747,11 +765,23 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         const report=text=>send({type:'usbComponent',text})
         if(!win32||maintaining||installing)return report('当前不能维护 USB 组件。')
         if(m.operation==='check')return report(await probeWindowsUsb(USB_HELPER_PIPE))
+        if(m.operation==='receiver'){
+          if(changing||session?.temporary||usbBusy.size)return report('请先结束临时协助或归还 USB 设备。')
+          maintaining=true
+          try{
+            // Retry only the controller. Never elevate to a service repair on a pipe error.
+            await prepare(app,USB_HELPER_PIPE,()=>!closing,{installed:()=>true})
+            receiverFailed=false;session?.socket?.refreshUsb?.()
+            report('USB 接收主控已就绪。')
+          }catch(error){receiverFailed=true;report(error.message)}
+          finally{maintaining=false;status()}
+          break
+        }
         if(session)return report('请先断开连接，再维护 USB 组件。')
         maintaining=true
         try{report(await maintenance(app,m.operation))}
-        catch{report('无法验证或启动 USB 助手，请使用完整的新版安装包。')}
-        finally{maintaining=false}
+        catch{report('无法验证或启动 USB 系统服务，请使用完整的新版安装包。')}
+        finally{maintaining=false;status()}
         break
       }
       case 'painted':activity.painted(m.id,m.edge);break
@@ -777,7 +807,7 @@ export function controller(root,send,{retryMs=1000,start=startDevice,scan=discov
         if(session)disconnect()
         if(browser.status().enabled)await browser.command({op:'enable',value:false})
         rmSync(join(root,'ssh-server.json'),{force:true})
-        rmSync(join(root,'device','device.json'),{force:true})
+        rmSync(join(deviceDir,'device.json'),{force:true})
         cacheLabel('','')
         status();send({type:'forgot'});break
       }

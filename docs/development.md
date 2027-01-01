@@ -1,6 +1,6 @@
 # CloudWork 开发与构建
 
-[返回首页](../README.md) · [使用指南](guide.md) · [源码启动](#源码启动) · [维护与构建](#维护与构建) · [界面设计基线](design.md)
+[返回首页](../README.md) · [使用指南](guide.md) · [源码启动](#源码启动) · [维护与构建](#维护与构建) · [界面设计基线](design.md) · [核心架构与兼容](architecture/README.md) · [测试分区](../tests/README.md)
 
 以下命令以仓库根目录为基准，另有说明的除外。
 
@@ -27,7 +27,7 @@
 
 ## 采样和设备接入
 
-服务端和桌面端共用 `packages/monitor`。管理页访问 `POST /server-monitor` 时才启动服务器采集；多个页面共享一个采集器。设备端使用 `monitorV:1`。电量为百分比，`batteryState` 区分 `charging`、`discharging`、`plugged`、`full`、`unknown`，`batteryWatts` 仅在有读数时返回。
+服务端和桌面端共用 `packages/monitor`。管理页访问 `POST /server-monitor` 时才启动服务器采集；多个页面共享一个采集器。设备端使用 `monitorV:1`，Android 另行协商 `batteryV:1`，仅在连接中发送电池状态。电量为百分比，`batteryState` 区分 `charging`、`discharging`、`plugged`、`full`、`unknown`，`batteryWatts` 仅在有读数时返回。
 
 `POST /keys` 的 `create` 操作可带 `password`。自定义密码以带盐的 scrypt 摘要存储；未指定或空字符串沿用随机密码。客户端首次绑定和设备重连协议不变。
 
@@ -49,13 +49,48 @@ xvfb-run -a npm run smoke:browser -- /absolute/path/to/chromium
 
 验收程序使用独立 HOME、浏览器配置、仅回环的 HTTP 测试页与临时 TLS 设备端口。使用支持加载解压扩展的 Chromium 或 Chrome for Testing，而非 headless shell。通过正式 MCP SDK 发起请求，不连接浏览器远程调试端口；检验真实输入、拖动、页面回执、截图、未共享隔离、重连及在途撤权。 还覆盖前台、后台新载、切走后同表单 10 步回读、页面拦截或替换控件、异步启用、子页授权与非共享弹窗。仅在一次性离线回环测试机上使用 `CW_SMOKE_ISOLATED_CI=1`；公开网页测试必须保留浏览器沙箱并使用独立配置。
 
+## 跨平台候选构建
+
+见[多平台试用指南](platforms.md)和[Android 受控客户端](mobile-platforms.md)。源码方式使用 `npm run portable -- --help`；这个入口提供本机核对码流程，不同于 `npm run device` 的早期交互示例。
+
+以 Linux 构建机、Python 3.10+、Node 24.22.3 与 npm 为例。按 `deploy/platform_build.py` 对应条目，从 [Node 官方镜像](https://nodejs.org/dist/v24.22.3/) 与 [Cua Driver 0.59.3](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.59.3) 获取所需目标的原始文件，原名放到 `dist/build-inputs/`。构建会检查固定 SHA-256，按锁文件从空目录安装生产依赖，禁用安装脚本。不要用宿主 node_modules 或另一架构改文件名。
+
+```sh
+python3 deploy/build-server.py dist/build-inputs --target win-x64 --candidate smoke1
+python3 deploy/build-server.py dist/build-inputs --target linux-x64 --candidate smoke1
+python3 deploy/build-portable.py dist/build-inputs --target linux-x64 --candidate smoke1
+(cd dist/candidates/smoke1 && sha256sum -c *.sha256)
+```
+
+服务端支持 `win-x64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64`；不传目标仍为 Linux x64。Windows 服务端默认携带已校验的内置 USB 组件。`--windows-usb` 仅在需要其他目标归档额外携带 Windows 载荷时指定。打包不安装驱动。Unix 客户端支持上述四个 Unix 目标。Windows 客户端沿用原有 Flutter、托盘和 NSIS 流程，Dev 必须同时指定开发开关与唯一标签。同一产物路径拒绝覆盖。
+
+解压对应的原生包，在仓库根目录执行 `node deploy/smoke-platforms.mjs <服务端解压目录> <客户端解压目录>`（两个路径分别是含启动器的目录）。测试使用本机 43173/43174 与一次性目录。在隔离的 Linux 图形会话中可用 `xvfb-run -a dbus-run-session -- node deploy/smoke-platforms.mjs <服务端解压目录> <客户端解压目录> --desktop` 实测 Cua；不要指向真实用户桌面。跨系统另测各自组网 WSS，管理和 MCP 调用只在对应服务器回环地址执行。macOS 仍需对应机器完成原生首验。
+
+### Unix 图形包
+
+默认 `build-portable.py` 只构建命令行包。Flutter 3.50.3 与原生编译器需匹配目标架构；构建目录必须是新的空路径。Linux 需 GTK 3 开发头、pkg-config 和系统 C 编译器，先运行 `flutter precache --linux` 并设置 `FLUTTER_ROOT`。以下在各自平台运行：
+
+```sh
+# Linux x64
+python3 deploy/linux_ui.py dist/build-inputs/linux-panel
+python3 deploy/build-portable.py dist/build-inputs --target linux-x64 --candidate linux-gui --ui dist/build-inputs/linux-panel
+xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- env CW_TEST_X11=1 node --test portable-desktop.test.mjs portable-panel.test.mjs
+
+# Mac 上安装 Xcode、Flutter，Intel 机器把目标改为 darwin-x64
+python3 deploy/macos_ui.py dist/build-inputs/mac-panel
+python3 deploy/build-portable.py dist/build-inputs --target darwin-arm64 --candidate mac-gui --ui dist/build-inputs/mac-panel
+python3 deploy/build-server.py dist/build-inputs --target darwin-arm64 --candidate mac-gui
+```
+
+macOS 构建通过 Flutter 模板生成独立本机工程，包含菜单栏、主窗口、权限提示及 LaunchAgent 开关。它是非 App Store 的本地试验包，只做开发签名，未公证；发行前需要在 Mac 上验证签名、系统辅助功能与屏幕录制授权、登录启动、休眠重连、临时协助、菜单栏暂停及退出，不能把 Linux 上的归档检查当成验收。
+
 ## 维护与构建
 
 - `server/`：HTTP 管理页、MCP 会话、设备接入和广播。
 - `packages/protocol/`：工具策略与发现协议。`packages/client-core/`：配对、任务、驱动和设备发现。
 - `clients/flutter/`：Flutter 主面板、服务器选择和权限控制。仅通过 `cloudwork/panel` JSON 消息与宿主通信，不接触设备私钥和远程动作。
 - `clients/windows/`：Windows 宿主、按需创建的 Flutter 视图、原生托盘、进程通信、桌面自检与 NSIS 安装定义。
-- `deploy/`：Linux 服务端与 Windows 客户端构建脚本、部署说明。
+- `deploy/`：三平台服务端与客户端构建脚本、实包验收脚本和部署说明。
 
 ## 截图、观看与会话结束
 
@@ -148,17 +183,19 @@ if (info.allowAccessRequests && info.requestable.includes('foreground')) {
 单独设置 `CW_CLIENT_CANDIDATE` 只给安装包命名，仍然会替换普通版。要保护现有连接，按以下步骤构建：
 
 1. Windows 运行 `./build-tray.ps1 -Dev`，使用 `CloudWorkDev.exe` 和同名 `.inputs.json`，其余 Probe、Capture、Preview 和 Flutter 运行时与上文一致。
-2. 在构建机执行 `CW_CLIENT_DEV=1 CW_CLIENT_CANDIDATE=dev-构建号 python3 deploy/build-client.py node.zip driver.zip CloudWorkDev.exe clients/flutter/build/runtime`，将「构建号」替换为小写字母或数字。Dev 包不打包 USB 助手和驱动。
+2. 在构建机执行 `CW_CLIENT_DEV=1 CW_CLIENT_CANDIDATE=dev-构建号 python3 deploy/build-client.py node.zip driver.zip CloudWorkDev.exe clients/flutter/build/runtime`，将「构建号」替换为小写字母或数字。Dev 包不打包 USB 系统服务和驱动。
 3. 校验 `CloudWork-Dev-Client-*-win-x64.exe` 的 SHA-256 后，在登录用户桌面运行 `/S`。Dev 的安装目录、数据、托盘进程、开机登录值、升级事件、互斥量与卸载项都使用 `CloudWorkDev`；开始菜单显示 `CloudWork Dev`。新安装不自动接管权限。升级只请求旧 Dev 托盘退出。
 4. 首次独立绑定需要支持开发通道的 HTTPS/WSS Hub。Dev 在 TLS 绑定的身份签名中使用单独的域，旧服务器无法把它当成普通设备。服务端将通道和公钥绑定，客户端不能自行打开可见性。换通道需使用独立数据目录，不要复制密钥、绑定或注册表。
 
 故障演练：普通版保持在线，从普通版记录进程和连接时长。只在开发测试机上占用 Dev 目录内的测试程序，再次执行 Dev 安装；安装应拒绝覆盖，普通版仍可执行只读操作，进程和配对不变。释放占用后再安装 Dev。不要终止普通版进程来解决占用。
 
-源码仓库不分发第三方驱动和安装器。构建普通版 Windows 客户端前，按 `clients/windows/vendor/usbip/` 下两个项目的 `SOURCE.txt` 核对上游版本、签名与 SHA-256，离线提取清单内的七个文件到对应 `driver/` 子目录，无需安装或加载驱动。第三方许可证只适用于相应组件，分发二进制前须另行核实对应源码提供义务。
+源码仓库不分发第三方驱动和安装器。构建 Windows 服务端或普通版客户端前，按 `clients/windows/vendor/usbip/` 下两个项目的 `SOURCE.txt` 核对上游版本、签名与 SHA-256，离线提取清单内的七个文件到对应 `driver/` 子目录，无需安装或加载驱动。第三方许可证只适用于相应组件，分发二进制前须另行核实对应源码提供义务。
 
-客户端封装还包含 CloudWork 自有的 USB/IP 实现：先在 Windows 运行 `clients/windows/build-helper.ps1`，它把 `UsbHelper.cs`、`UsbExport.cs`、`UsbCapture.cs`、`UsbImport.cs` 编译为应用内特权助手，并按七个经审阅的签名驱动生成源码绑定清单。助手直接调用 Windows SetupAPI、VBoxUSB 和 usbip-win2 VHCI IOCTL，不启动 usbip/usbipd 子进程；打包脚本校验源码、助手和驱动 SHA-256，只带设备专用 UDE/VBoxUSB 驱动，明确排除 USB3 root-hub filter、MSI、PowerShell 扩展和其他独立安装器。授权后由助手按租约自动捕获支持的设备。
+[Windows 原生 USB 组件](../packages/windows-usb/) 由两端共享。在 Windows 运行 `clients/windows/build-helper.ps1`，此兼容入口将既有离线驱动及输出路径传给公共编译脚本。用同一次构建的 `clients/windows/bin/` 完成两端封装，不分别编译两份系统服务。`Receiver.cs` 编入两个图形宿主，修改后必须重建双端并更新各自的输入清单。Dev 的原生入口拒绝接收维护命令。
 
-Windows 枚举与捕获依据设备物理来源和精确端口，不根据功能驱动决定。`usb_devices` 中每个项目仍有 `busid` 和 `raw`；新版 Windows 端点可额外返回 `vidPid`、`driver`、`functionDrivers`、`deviceClass`、`interfaces`、`compatibility`。驱动参考为 `known-driver`、`unverified` 或 `shared`，不得用它判断能否调用 `usb_move`。新助手也在描述中提供旧版端点可见的提示；旧助手自身曾过滤的设备不能由 Hub 推断补回。
+系统服务直接调用 Windows SetupAPI、VBoxUSB 和 usbip-win2 VHCI IOCTL，不启动 usbip/usbipd 子进程；打包脚本校验源码、服务和驱动 SHA-256，排除全局根集线器过滤器、第三方安装器和管理工具。分发包内的版本一致不意味着已运行的系统服务被更新：维护只能由本机用户确认。
+
+Windows 按物理来源和精确端口枚举、捕获。`usb_devices` 保留 `busid` 和 `raw`；可选返回 `displayName`、`vidPid`、`driver`、`functionDrivers`、`deviceClass` 和 `interfaces`。助手对父设备及其直接 USB 接口节点统一读取 `CM_DRP_SERVICE`，只报告实际服务名，不判定兼容性。`Physical` 只在本机核对归还时使用。为兼容 0.5.14，助手管道仍提供旧 `Compatibility` 字段；新端点不转发该评级，遇到旧助手时仍可识别其原生设备记录。管理页忽略旧客户端的 `compatibility`。
 
 助手的 `wait-release` 仍用非零退出码表示无法确认清理。清理成功后可在 `out` 用 `export-error:` 返回本次接管失败原因；端点通过 `released.exportError` 回传，Hub 将其并入原始错误而不保留虚假的未归还租约。旧端点忽略这条附加信息。
 

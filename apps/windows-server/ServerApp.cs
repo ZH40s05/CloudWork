@@ -22,6 +22,9 @@ using Microsoft.Web.WebView2.WinForms;
 static class Program {
     [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [STAThread] static void Main(string[] args) {
+        if(args.Length==1&&(args[0]=="--receiver-admin"||args[0]=="--receiver-check")){
+            Environment.ExitCode=Receiver.Run(args[0]);return;
+        }
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch(EntryPointNotFoundException) {}
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -172,6 +175,10 @@ sealed class ServerWindow : Form {
         guideDone=Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\"+Preferences,"Tutorial1",0))==1;
         menu.Items.Add("打开管理工作台",null,delegate{Navigate("admin");});
         menu.Items.Add("本机服务",null,delegate{Navigate("service");});
+        var usb=new ToolStripMenuItem("本机 USB 组件");
+        usb.DropDownItems.Add("安装或修复共享组件…",null,delegate{PrepareUsb(false);});
+        usb.DropDownItems.Add("启用接收主控…",null,delegate{PrepareUsb(true);});
+        menu.Items.Add(usb);
         service=new ToolStripMenuItem("启动服务",null,delegate {
             if(!hub.Installed){Navigate("service");return;}
             if(!hub.Running||Confirm("停止服务将断开已连接的设备。现在停止？"))Run(hub.Running?"Stop":"Start","",false);
@@ -196,6 +203,53 @@ sealed class ServerWindow : Form {
     }
     int idleChecks;
     bool Confirm(string message) {return MessageBox.Show(this,message,Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}
+    bool receiverFailed;
+    // Local native UI only. Never expose installation through WebView, MCP or the Hub API.
+    static string InstallUsb() {
+        string file=Path.Combine(Receiver.Payload,"CloudWorkUsbHelper.exe");
+        var package=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(
+            File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"package.json")));
+        using(var pin=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            if(Receiver.Fingerprint(file)!=(string)package["usbMaintenanceSha256"])return "USB 组件版本不匹配，请重新安装完整服务端。";
+            using(var child=Process.Start(new ProcessStartInfo(file,"--install --app \""+Receiver.Payload+"\""){
+                WorkingDirectory=Receiver.Payload,UseShellExecute=false,CreateNoWindow=true
+            })) {
+                child.WaitForExit();
+                switch(child.ExitCode){
+                    case 0:return "共享组件已安装。如需接收远端 USB，请在同一菜单启用接收主控。";
+                    case 3:return "已取消管理员授权。";
+                    case 7:return "USB 组件正在维护，请稍后再试。";
+                    default:return "未能安装 USB 组件，请检查驱动和系统状态。错误码："+child.ExitCode;
+                }
+            }
+        }
+    }
+    string EnableReceiver() {
+        int code=Receiver.Run("--receiver-enable");
+        receiverFailed=code!=0 && code!=10 && code!=17 && code!=11;
+        switch(code){
+            case 0:case 10:return "已检测到接收主控。请在管理页的服务器本机 USB/IP 设置中开启接收并检查就绪状态。";
+            case 3:return "已取消管理员授权。";
+            case 7:return "USB 组件正在维护，请稍后再试。";
+            case 11:return "上次安装未完成，请在设备管理器检查 USB 接收主控，不要重复安装。";
+            case 17:return "请重启 Windows 后再开启接收。";
+            default:return "未能启用接收主控，请检查驱动和设备管理器。";
+        }
+    }
+    async void PrepareUsb(bool receive) {
+        if(busy||exiting||holdSetup)return;
+        if(!receive&&(hub.Running||!String.IsNullOrEmpty(hub.ActiveId()))) {
+            MessageBox.Show(this,"请先归还全部 USB 设备，并停止本机 CloudWork 服务端后再维护共享组件。",Text);return;
+        }
+        if(!Confirm(receive?"请先安装共享组件。是否为这台电脑启用 Windows USB 接收主控？此操作不会打开远程接收权限。":
+            "服务端和客户端共用此组件。请先断开本机客户端并确认没有 USB 流转。是否安装或修复系统服务和共享驱动？"))return;
+        busy=true;Report();
+        string result;
+        try{result=await Task.Run(()=>receive?EnableReceiver():InstallUsb());}
+        catch(Exception){result="无法准备本机 USB 组件，请确认安装包完整并检查系统授权。";}
+        finally{busy=false;if(!IsDisposed&&!exiting)Report();}
+        if(!IsDisposed&&!exiting)MessageBox.Show(this,result,Text);
+    }
     void InitFlutter() {
         if(controller!=IntPtr.Zero)return;
         var parent=Handle;
@@ -502,6 +556,7 @@ sealed class ServerWindow : Form {
         notify.Text=Text+" · "+(!initialized?"正在连接":!hub.Installed?"未安装":hub.Running?"运行中":"已停止");
         if(!initialized)return;
         Emit(new { @event="state",installed=hub.Installed,running=hub.Running,version=hub.Version,bundle=hub.Bundle,bind=hub.Bind,
+            usbIssue=Receiver.ServiceIssue(),receiverFailed,
             web=hub.Web,device=hub.Device,addresses=hub.Addresses,login=hub.Login,rollback=hub.Rollback,canUpgrade=hub.CanUpgrade,busy,guideDone,webReady,webError,error });
     }
     async void Run(string op,string options,bool withLogin) {
@@ -587,6 +642,8 @@ sealed class ServerWindow : Form {
             }
             if(busy)return;
             switch(op) {
+                case "retryUsb":if(!showWeb&&Visible)PrepareUsb(false);return;
+                case "retryReceiver":if(!showWeb&&Visible&&receiverFailed)PrepareUsb(true);return;
                 case "refresh":Run("Status","",false);break;
                 case "browser":if(hub.Running)Run("Open","",false);break;
                 case "install":if(!hub.Installed)Run("Install",Hub.Ports(msg),(bool)msg["login"]);break;

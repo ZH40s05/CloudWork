@@ -21,7 +21,9 @@ function subscribeScreen(id,canvas,state,end,control=false,edge=640,cover){
   api('api/v1/preview/tickets',control?{id,control:true,edge}:{id,edge,cover}).then(({ticket,age=0})=>{
     if(cancelled)return
     const url=(location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/v1/preview'
-    viewer=startViewer({canvas,url,ticket,singleFrame:!!cover,retainFrame:!cover,stableSurface:!cover,onSize(size){if(!cancelled&&!cover)state('size',size)},connectSocket:href=>socket=new WebSocket(href),onState(s){
+    viewer=startViewer({canvas,url,ticket,singleFrame:!!cover,retainFrame:!cover,stableSurface:!cover,
+      onPressure(){if(!cancelled&&!cover)state('pressure')},
+      onSize(size){if(!cancelled&&!cover)state('size',size)},connectSocket:href=>socket=new WebSocket(href),onState(s){
       if(cancelled)return
       if(s==='closed')queueMicrotask(()=>{if(!cancelled)end('连接已结束')})
       else state(s,age)
@@ -109,6 +111,25 @@ function bindDesktop(canvas,enabled,send,touchAllowed=()=>true){
   }
   return reset
 }
+// Apply pressure only to the automatic tier of this subscription. The Hub still
+// honors larger requests from other viewers sharing the same native encoder.
+function adaptivePreviewEdge(resize){
+  let ceiling=1920,last=-Infinity,timer
+  function reset(){clearTimeout(timer);ceiling=1920;last=-Infinity}
+  function pressure(){
+    const now=performance.now()
+    if(ceiling>960&&now-last<=5000){
+      ceiling=960
+      resize()
+    }
+    last=now
+    if(ceiling<1920){
+      clearTimeout(timer)
+      timer=setTimeout(()=>{reset();resize()},20000)
+    }
+  }
+  return {pressure,reset,limit:edge=>Math.min(edge,ceiling)}
+}
 function renderPreview(d){
   if(el('.pv-dialog[open]'))return
   const group=node('div','pv'),bar=node('div','pv-tools'),stage=node('div','pv-stage'),label=node('span','pv-status')
@@ -152,14 +173,15 @@ function renderPreview(d){
   for(const [value,title] of [[0,'自动'],[1920,'高清 · 1920'],[1600,'清晰 · 1600'],[1280,'标准 · 1280'],[960,'省流 · 960']])quality.add(new Option(title,String(value)))
   const qualityKey=d.temporary?'quality-guest':'quality-'+d.id
   restoreSelect(quality,qualityKey)
+  const adaptation=adaptivePreviewEdge(resize)
   let autoEdge
   function targetEdge(){
     if(+quality.value){autoEdge=undefined;return +quality.value}
     const pixels=Math.max(stage.clientWidth,stage.clientHeight)*(devicePixelRatio||1)
     // Keep the current tier across fractional zoom and small toolbar/layout changes.
-    if(autoEdge===1920&&pixels>=1536||autoEdge===1600&&pixels>=1216&&pixels<=1664||autoEdge===1280&&pixels<=1344)return autoEdge
+    if(autoEdge===1920&&pixels>=1536||autoEdge===1600&&pixels>=1216&&pixels<=1664||autoEdge===1280&&pixels<=1344)return adaptation.limit(autoEdge)
     autoEdge=pixels>1600?1920:pixels>1280?1600:1280
-    return autoEdge
+    return adaptation.limit(autoEdge)
   }
   let timer
   function fit(){
@@ -173,7 +195,7 @@ function renderPreview(d){
     timer=setTimeout(()=>{if(playing)close?.resize(targetEdge())},350)
   }
   const observer=new ResizeObserver(resize);observer.observe(stage)
-  quality.onchange=()=>{remember(qualityKey,quality.value);resize()};window.addEventListener('resize',resize)
+  quality.onchange=()=>{adaptation.reset();remember(qualityKey,quality.value);resize()};window.addEventListener('resize',resize)
   modal.onclose=()=>{stop();observer.disconnect();clearTimeout(timer);window.removeEventListener('resize',resize);modal.remove()}
   modal.sync=current=>{
     if(current?.id!==d.id){modal.close();return}
@@ -200,6 +222,7 @@ function renderPreview(d){
     else resolution.textContent=''
   }
   function stop(message='已停止'){
+    adaptation.reset()
     clearTimeout(timer);document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',hide);window.removeEventListener('blur',blur)
     close?.();close=null;control=false;input.value='';canvas.width=0;display(message)
   }
@@ -213,6 +236,7 @@ function renderPreview(d){
     stop();control=drive
     document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',hide);window.addEventListener('blur',blur)
     close=subscribeScreen(d.id,canvas,(state,size)=>{
+      if(state==='pressure'&&!+quality.value)adaptation.pressure()
       if(state==='size'){resolution.textContent=size.width+' × '+size.height;fit()}
       if(state==='recovering'){recovering=true;reset();label.textContent='同步中'}
       if(state==='playing'){

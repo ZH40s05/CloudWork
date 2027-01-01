@@ -31,7 +31,7 @@ modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windo
            'packages/client-core/device.mjs packages/client-core/server-trust.mjs packages/client-core/tasks.mjs '
            'packages/monitor/monitor.mjs packages/monitor/monitor.ps1 '
            'packages/client-core/preview.mjs packages/protocol/preview.mjs '
-           'packages/protocol/update-transfer.mjs '
+           'packages/protocol/device-channel.mjs packages/protocol/update-transfer.mjs '
            'packages/protocol/file-store.mjs packages/protocol/file-transfer.mjs packages/client-core/files.mjs '
             'packages/protocol/policy.mjs packages/protocol/ssh.mjs packages/client-core/ssh.mjs packages/protocol/usb.mjs packages/protocol/usb-endpoint.mjs packages/protocol/discovery.mjs packages/client-core/discovery.mjs packages/update.mjs '
            'package.json package-lock.json').split()
@@ -82,8 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
     if dev:
         package.update(dev=True, build=candidate)
     else:
-        stage_usbip(root, stage)
-        package['usbMaintenanceSha256'] = hashlib.sha256((stage/'CloudWorkUsbHelper.exe').read_bytes()).hexdigest()
+        package['usbMaintenanceSha256'] = stage_usbip(root, stage)
     (stage/'package.json').write_text(json.dumps(package))
     # Delete only files we ship; preserve user files and pairing state.
     manifest = base/'remove.nsh'

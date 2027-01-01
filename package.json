@@ -1,6 +1,6 @@
 {
   "name": "cloudwork-bridge",
-  "version": "0.5.22",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,7 +9,11 @@
   "scripts": {
     "start": "node server/hub.mjs",
     "device": "node packages/client-core/device.mjs",
-    "test": "node --test design.test.mjs file-store.test.mjs file-transfer.test.mjs test.mjs access-requests.test.mjs admin-onboarding.test.mjs admin-client-update.test.mjs admin-layout.test.mjs client-update.test.mjs legacy-update.test.mjs product-flow.test.mjs server-trust.test.mjs server-identity.test.mjs windows-server.test.mjs usb.test.mjs usb-endpoint.test.mjs usb-helper.test.mjs ssh.test.mjs discovery.test.mjs tasks.test.mjs release.test.mjs tray.test.mjs desktop-capture.test.mjs server.test.mjs installer.test.mjs recovery.test.mjs lifecycle.test.mjs session-stability.test.mjs usb-readiness.test.mjs maintenance.test.mjs enrollment.test.mjs host-access.test.mjs access.test.mjs usb-directions.test.mjs monitor-client.test.mjs monitor-hub.test.mjs preview-frame.test.mjs preview-client.test.mjs preview-hub.test.mjs preview-sdk.test.mjs preview-tray.test.mjs preview-e2e.test.mjs browser-hub.test.mjs browser-bridge.test.mjs browser-extension.test.mjs",
+    "portable": "node clients/portable/client.mjs",
+    "test": "node --test test.mjs \"*.test.mjs\" \"tests/**/*.test.mjs\"",
+    "test:usb": "node --test \"tests/usb/*.test.mjs\"",
+    "test:preview": "node --test \"tests/preview/*.test.mjs\"",
+    "test:core": "node --test \"tests/core/*.test.mjs\"",
     "design:check": "node --test design.test.mjs",
     "design:sync": "node design/palette.mjs",
     "smoke:browser": "node deploy/smoke-browser.mjs",

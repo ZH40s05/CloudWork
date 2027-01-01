@@ -31,7 +31,7 @@ function frameReader(accept){
 
 // Only these atomic ASCII lines may enter the helper command pipe. Never accept
 // its lifecycle commands or forward raw WebSocket payloads to stdin.
-function validInput(line){
+export function validInput(line){
   if(typeof line!=='string'||line.length>125||/[^ -~]/.test(line))return false
   const [op,...args]=line.split(' ')
   if(op==='text'){
@@ -104,7 +104,9 @@ export function createPreview({socket,endpoint,ca,transport,ui,trusted,cuaActive
       }
       if(ready)status(n)
     }
-    const stream=current={close,key,viewers,audience}
+    const stats={encodedFrames:0,encodedBytes:0,frames:0,bytes:0,keyframes:0,sequenceGaps:0,
+      keyRequests:0,slowSignals:0,maxSendMs:0,dropped:{congestion:0,waitingKey:0}}
+    const stream=current={close,key,viewers,audience,stats}
     const live=()=>current===stream&&allowed&&active()
     let deadline=setTimeout(failed,10000).unref()
     function close(){
@@ -129,7 +131,7 @@ export function createPreview({socket,endpoint,ca,transport,ui,trusted,cuaActive
       child.stdin.write(name+'\n')
     }
     function input(message){
-      if(!stream.viewers||Object.keys(message).length!==2||!validInput(message.line))return
+      if(ui.previewInput===false||!stream.viewers||Object.keys(message).length!==2||!validInput(message.line))return
       // UP often arrives in the same socket read as DOWN. A single pending pipe
       // write or an outgoing video frame is not evidence of a stale touch.
       const release=/^touch [23] /.test(message.line)
@@ -150,33 +152,43 @@ export function createPreview({socket,endpoint,ca,transport,ui,trusted,cuaActive
       if(!live()||!child||keyTimer)return
       const wait=lastKey+1000-performance.now()
       if(wait>0){keyTimer=setTimeout(()=>{keyTimer=null;key()},Math.ceil(wait)).unref();return}
-      lastKey=performance.now();command('key')
+      lastKey=performance.now();stats.keyRequests++;command('key')
     }
     function slow(){
       if(performance.now()-lastSlow<1000)return
-      lastSlow=performance.now();command('slow')
+      lastSlow=performance.now();stats.slowSignals++;command('slow')
     }
     function publish(frame,meta){
       if(!live()||snapshotSent)return
       const time=performance.now()
       if(time-windowAt>=1000){frames=bytes=0;windowAt=time}
-      // Native target is 8 fps. Bound bursts separately from pipe framing.
+      // Allow short native scheduling bursts. Keep the rate and byte guard independent.
       bytes+=frame.length
       if(++frames>16||bytes>2*maxPreviewFrame)return failed()
-      if(previous!==undefined&&((previous+1)>>>0)!==meta.seq)needKey=true
+      stats.encodedFrames++;stats.encodedBytes+=frame.length
+      if(previous!==undefined&&((previous+1)>>>0)!==meta.seq){stats.sequenceGaps++;needKey=true}
       previous=meta.seq
       if(ws.readyState!==WebSocket.OPEN)return lost()
-      if(sending||ws.bufferedAmount>65536){needKey=true;slow();key();return}
-      if(needKey&&!meta.key){key();return}
+      if(sending||ws.bufferedAmount>65536){
+        stats.dropped.congestion++;needKey=true;slow()
+        // Never force an IDR while a write still owns the sole send slot.
+        if(!sending)key()
+        return
+      }
+      if(needKey&&!meta.key){stats.dropped.waitingKey++;key();return}
       if(meta.key){clearTimeout(deadline);clearTimeout(keyTimer);keyTimer=null;needKey=false}
       if(!stream.viewers)snapshotSent=true
       sending=true;sendTimeout=setTimeout(failed,5000).unref()
-      const started=performance.now()
+      const started=performance.now(),length=frame.length,isKey=meta.key
       ws.send(frame,{binary:true,compress:false},error=>{
         clearTimeout(sendTimeout);sending=false
         if(error)return lost()
         if(!live())return
-        if(performance.now()-started>500)slow()
+        stats.frames++;stats.bytes+=length
+        if(isKey)stats.keyframes++
+        const elapsed=performance.now()-started
+        stats.maxSendMs=Math.max(stats.maxSendMs,Math.round(elapsed))
+        if(elapsed>500)slow()
         if(needKey)key()
       })
     }
@@ -234,6 +246,10 @@ export function createPreview({socket,endpoint,ca,transport,ui,trusted,cuaActive
     }catch{fail()}
   }
   socket.once('close',()=>{supported=allowed=false;stop();status()})
-  return {refresh,receive,check(){if(allowed&&!active())revoke()},
+  function diagnostics(){
+    const s=current?.stats
+    return s?{...s,dropped:{...s.dropped}}:null
+  }
+  return {refresh,receive,diagnostics,check(){if(allowed&&!active())revoke()},
     paired(enabled){supported=enabled&&url.protocol==='wss:';status();refresh()}}
 }

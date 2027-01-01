@@ -11,6 +11,7 @@ def check_ui(root, tray, runtime, stage, *, dev=False):
     flutter = root / "clients/flutter"
     check(tray.with_name(exe + ".inputs.json"), {
         "Tray.cs": windows / "Tray.cs",
+        "../../packages/windows-usb/Receiver.cs": root / "packages/windows-usb/Receiver.cs",
         "build-tray.ps1": windows / "build-tray.ps1",
         "CloudWork.ico": windows / "CloudWork.ico",
         exe: stage / exe,

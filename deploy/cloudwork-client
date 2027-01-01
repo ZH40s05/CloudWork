@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+umask 077
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "${CW_DRIVER:-}" ]; then
+    case "$(uname -s)" in
+        Darwin) CW_DRIVER="$base/driver/CuaDriver.app/Contents/MacOS/cua-driver" ;;
+        *) CW_DRIVER="$base/driver/cua-driver" ;;
+    esac
+    export CW_DRIVER
+fi
+case "${1:-}" in
+    ""|--login|--gui)
+        if [ -x "$base/CloudWork" ]; then
+            export CW_CLIENT_ENTRY="$base"
+            exec "$base/CloudWork" "$@"
+        fi
+        if [ -x "$base/CloudWork.app/Contents/MacOS/CloudWork" ]; then
+            exec "$base/CloudWork.app/Contents/MacOS/CloudWork" "$@"
+        fi
+        ;;
+esac
+exec "$base/node" "$base/clients/portable/client.mjs" "$@"

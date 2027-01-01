@@ -1,6 +1,6 @@
 import ssh2 from 'ssh2'
 // Single bounded exec channel, carried only by an existing authenticated device socket.
-export const sshTool={name:'ssh_exec',description:'通过 OpenSSH 后台运行一条 PowerShell 命令，不操作桌面。返回退出码、标准输出和错误。禁止交互，超时不自动重试。',
+export const sshTool={name:'ssh_exec',description:'通过 SSH 后台执行一条命令：Windows 使用 PowerShell，Linux 和 macOS 使用 /bin/sh（见所选设备 shell），不操作桌面。返回退出码、标准输出和错误。禁止交互，超时不自动重试。',
   inputSchema:{type:'object',properties:{command:{type:'string',minLength:1,maxLength:6000},timeoutMs:{type:'integer',minimum:1000,maximum:60000}},required:['command'],additionalProperties:false}}
 export const validCommand=a=>typeof a?.command==='string'&&a.command.trim().length>0&&a.command.length<=6000&&!a.command.includes('\0')&&
   Object.keys(a).every(k=>k==='command'||k==='timeoutMs')&&(a.timeoutMs===undefined||Number.isInteger(a.timeoutMs)&&a.timeoutMs>=1000&&a.timeoutMs<=60000)

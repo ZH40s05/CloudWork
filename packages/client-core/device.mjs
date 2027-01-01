@@ -1,8 +1,8 @@
 import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
 import {clientVersion,newer} from '../update.mjs'
-import {updateFrame,validOffer} from '../protocol/update-transfer.mjs'
-import {fileFrame,packet as filePacket} from '../protocol/file-transfer.mjs'
+import {validOffer} from '../protocol/update-transfer.mjs'
+import {routeBinary,desktopServices} from '../protocol/device-channel.mjs'
 import {fileEndpoint} from './files.mjs'
 import metadata from '../../package.json' with {type:'json'}
 import {createHash,generateKeyPairSync,createPrivateKey,createPublicKey,sign,randomInt} from 'node:crypto'
@@ -82,18 +82,21 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
     socket.refreshBrowser?.()
     control.monitorActive?.(!paused&&policy.master&&policy.ssh)
   }
-   socket.on('message',async (raw,isBinary)=>{
-     try {
+  const lanes={
+    file(data){if(!files)throw Error();return files.receive(data)},
+    update(raw){
+      if(paired&&challenged&&binding&&managed&&isActive('ssh'))control.updates?.chunk?.(raw)
+    },
+    usb(raw){
+      const packet=paired&&unframe(raw)
+      if(!packet)throw Error()
+      if(isActive('usb'))usb?.receiveBinary(packet)
+    }
+  }
+  socket.on('message',async (raw,isBinary)=>{
+    try {
       if(isBinary){
-        if(control.ending?.())return
-        if(files&&fileFrame(raw))return await files.receive(filePacket(raw))
-        if(updateFrame(raw)){
-          if(paired&&challenged&&binding&&managed&&isActive('ssh'))control.updates?.chunk?.(raw)
-          return
-        }
-        const packet=paired&&unframe(raw)
-        if(!packet)socket.terminate()
-        else if(isActive('usb'))usb?.receiveBinary(packet)
+        if(!control.ending?.())await routeBinary(raw,lanes)
         return
       }
       const msg=JSON.parse(raw.toString())
@@ -191,8 +194,10 @@ export function attach(socket,driver,credentials,isActive,onPaired,begin,identit
       if(!paired && id){
         if(identity&&!challenged||dev!==(msg.dev===true))throw Error()
         managed=(msg.policyV===1||msg.policyV===2)&&!!control.policy
-        onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true,msg)
-        if(canTransfer&&challenged&&binding&&managed&&msg.fileV===1&&msg.policyV===2&&!msg.temporary){
+        const services=desktopServices(msg,{policyV:managed?msg.policyV:0,signed:challenged&&binding,
+          identity:challenged,temporary:msg.temporary,transfer:canTransfer})
+        onPaired(id,issued,displayName(serverName)??'',msg.refreshDesktop===true,msg,services)
+        if(services.files){
           files=fileEndpoint({socket,dir:control.dir,dev,isActive,begin,browser:control.browser})
           socket.checkFiles=files.check
         }
@@ -372,7 +377,13 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   const transport=await verifiedTransport(target,pinned,checkService&&!saved)
   if(ui?.current&&!ui.current())throw Error('连接已取消')
   const sshExec=endpoint.protocol==='wss:'
-  const openDriver=()=>connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp']}))
+  // The SDK's default environment omits display/session sockets on Unix.
+  const openDriver=()=>{
+    const keys=['DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS',
+      'XDG_RUNTIME_DIR','XDG_SESSION_TYPE','XDG_CURRENT_DESKTOP','LANG','LC_ALL','TMPDIR']
+    const env=Object.fromEntries(keys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
+    return connectDriver(new StdioClientTransport({command:process.env.CW_DRIVER||'cua-driver',args:['mcp'],env}))
+  }
   let driver=cua?await openDriver():null
   if(ui?.current&&!ui.current()){
     await driver?.client.close().catch(()=>{})
@@ -414,10 +425,10 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       if(ending&&!['released','error'].includes(message.usb?.op))return
       if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))
     }})
-  const cleanupUsb=()=>{void usb.releaseAll().catch(e=>console.error('USB/IP 清理失败：'+e.message))}
-  socket.on('close',cleanupUsb)
+  const cleanupUsb=(disconnected=false)=>{void usb.releaseAll({disconnected}).catch(e=>console.error('USB/IP 清理失败：'+e.message))}
+  socket.on('close',()=>cleanupUsb(true))
   const advertiseUsb=()=>{
-    if(dev||ending||!paired||socket.readyState!==WebSocket.OPEN)return
+    if(dev||process.platform==='darwin'||ending||!paired||socket.readyState!==WebSocket.OPEN)return
     const descriptor=!independent&&policy&&!ui.policy().usb?{...usb.descriptor,enabled:false,canImport:false,canExport:false}:usb.descriptor
     socket.send(JSON.stringify({usb:{...descriptor,receive:descriptor.canImport,paused:!isActive('usb')}}))
     ui?.usbStatus?.({...descriptor,cleanupIssues:descriptor.orphaned?.length??0})
@@ -448,6 +459,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   }
   socket.once('close',()=>monitorActive(false))
   const preview=sshExec&&policy&&ui.previewAllowed&&ui.previewStatus?createPreview({
+    launch:ui.previewLaunch,
     cuaActive:()=>!!driver&&isActive('cua')&&allowForeground(),
     socket,endpoint,transport,ui,trusted:()=>independent&&isActive('ssh')&&!ui.paused()&&ui.policy().master&&ui.policy().ssh
   }):null
@@ -473,20 +485,21 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
   if(prompts)socket.accessDecision=(requestId,allow)=>{
     if(independent&&isActive('ssh')&&validAccessId(requestId))socket.send(JSON.stringify({accessDecision:{requestId,allow}}))
   }
-  const hello={updatePushV:updates?.chunk?1:undefined,
+  const hello={platform:ui?.platform??process.platform,arch:process.arch,available:ui?.available,
     fileV:!temporary&&sshExec&&policy?1:undefined,
+    updatePushV:updates?.chunk?1:undefined,
     ...dev?{dev:true,devBuild}:{},managedUpdateV:updates?1:undefined,assistEndV:temporary?1:undefined,monitorV:policy?1:undefined,sshExec,serverNames:true,publicKey,...credentials,name:hostname(),policy,paused:ui?.paused?.(),
     accessPromptV:prompts?1:undefined,allowAccessRequests:prompts?.enabled(),
     accessNoticeV:accessNotice?1:undefined,previewV:preview?1:undefined,
     browserV:browser?1:undefined,
     previewSnapshotV:preview?1:undefined,
-    previewInputV:preview?1:undefined,
-    previewTouchV:preview?1:undefined,
+    previewInputV:preview&&ui.previewInput!==false?1:undefined,
+    previewTouchV:preview&&ui.previewInput!==false?1:undefined,
     policyV:policy?2:undefined,usb:dev||policy&&!policy.usb?undefined:usb.descriptor}
-  attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg)=>{
+  attach(socket,device,hello,isActive,(id,issued,label,canRefresh,msg,services)=>{
     if(socket.readyState!==WebSocket.OPEN||ui?.current&&!ui.current())throw Error()
     independent=msg.policyV===2&&!!policy
-    monitorV=independent&&msg.monitorV===1?1:0
+    monitorV=services.monitor?1:0
     if(temporary){
       if(!independent||!waiting||Date.now()>=expiresAt||msg.temporary!==true||issued!==undefined)throw Error()
       drainable=msg.assistEndV===1
@@ -527,7 +540,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
       usb.restoreJournal(join(dir,'usb-recovery-'+scope+'.json'))
     }
     paired=true
-    if(independent&&browser&&msg.browserV===1){
+    if(browser&&services.browser){
       negotiatedBrowser=true
       let reported
       socket.refreshBrowser=()=>{
@@ -545,7 +558,7 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     }
     if(ui)ui.paired(address.href,label,expiresAt)
     else console.log('设备已连接，已启用的操作直接执行，Ctrl+C 断开。')
-    preview?.paired(independent&&msg.previewV===1)
+    preview?.paired(services.preview)
     if(!dev){advertiseUsb();usb.onReadinessChange(advertiseUsb)}
   },ui?.begin,identity,ui?.renamed,usb,ui?.revision,{
     dir,preview,ending:()=>ending,endAssistance,

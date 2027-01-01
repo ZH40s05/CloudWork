@@ -1,11 +1,10 @@
 import {enrollment} from './enrollment.mjs'
 import {clientUpdates} from './client-update.mjs'
-import {validChange,policyOf,requestPermission,confirmPermission} from './permissions.mjs'
-import {browserTools,isBrowser,needsBrowserFlow,needsBrowserV2} from '../packages/protocol/browser.mjs'
-import {transferTools} from './files.mjs'
-import {fileFrame,packet,fileLane,operation} from '../packages/protocol/file-transfer.mjs'
-import {sshCall} from './ssh.mjs'
-import {sshTool} from '../packages/protocol/ssh.mjs'
+import {validChange,policyOf,requestPermission,confirmPermission,supportedChange} from './permissions.mjs'
+import {needsBrowserFlow,needsBrowserV2} from '../packages/protocol/browser.mjs'
+import {fileLane,operation} from '../packages/protocol/file-transfer.mjs'
+import {routeBinary} from '../packages/protocol/device-channel.mjs'
+import {deviceCalls} from './transport/device-calls.mjs'
 import metadata from '../package.json' with {type:'json'}
 import {isIPv4} from 'node:net'
 import http from 'node:http'
@@ -17,7 +16,7 @@ import {WebSocketServer} from 'ws'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js'
-import {decodeStep, allowed, channel, validate, heartbeat, maxFrameBytes, legacyLimit} from '../packages/protocol/policy.mjs'
+import {allowed,validate,heartbeat,maxFrameBytes} from '../packages/protocol/policy.mjs'
 import {sessionRouter} from './sessions.mjs'
 import {accessRequests,accessTool,requestPlugins} from './access-requests.mjs'
 import {autoNamed,hostLabel,tailDirectory} from './names.mjs'
@@ -25,38 +24,16 @@ import {displayName} from '../packages/protocol/discovery.mjs'
 import {adminSettings,adminAuth,page} from './admin.mjs'
 import {advertise,advertisedHost} from './advertise.mjs'
 import {automaticTLS,identityCode,prepareHome} from './identity.mjs'
-import {usbManager} from '../packages/protocol/usb-endpoint.mjs'
+import {localUsbEndpoint} from './local-usb.mjs'
 import {createUsbRouter} from './usb.mjs'
 import {validateUsb} from '../packages/protocol/usb.mjs'
-import {emptyDetail,monitorSession,serverMonitor} from './monitor.mjs'
+import {emptyDetail,monitorSession,serverMonitor,readPower} from './monitor.mjs'
 import {previewRouter,ticketPath} from './preview.mjs'
 
-// Unknown descriptor fields are dropped. The Windows variant and component flags pass only with exact types.
-const usbDescriptor=value=>value?.protocol==='usbip-1.1.1'&&typeof value.enabled==='boolean'&&typeof value.canImport==='boolean'&&typeof value.canExport==='boolean'?{platform:value.platform==='win32'?'win32':'linux',protocol:value.protocol,enabled:value.enabled,canImport:value.canImport,canExport:value.canExport,lifecycle:value.lifecycle===1?1:0,
-  ...(value.variant==='modern'||value.variant==='legacy'?{variant:value.variant}:{}),
-  ...(value.platform==='linux'&&typeof value.builtin==='boolean'?{builtin:value.builtin}:{}),
-  ...(typeof value.components?.client==='boolean'&&typeof value.components?.server==='boolean'?{components:{client:value.components.client,server:value.components.server}}:{})}:null
-function usbRpc(send,onClosed){
-  const pending=new Map()
-  function finish(key,error,value){
-    const p=pending.get(key);if(!p)return
-    pending.delete(key);clearTimeout(p.timer);error?p.reject(error):p.resolve(value)
-  }
-  return {usbCall(message,expect){
-    const key=secret()
-    return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>finish(key,Error('USB/IP 端点响应超时')),35000);timer.unref()
-      pending.set(key,{message,expect,timer,resolve,reject})
-      try{Promise.resolve(send({...message,key})).catch(e=>finish(key,e))}catch(e){finish(key,e)}
-    })
-  },usbReply(m){
-    if(m.op==='closed'){onClosed(m.leaseId,m.cleanupError);return}
-    const p=pending.get(m.key)
-    if(p&&m.leaseId===p.message.leaseId&&(m.op===p.expect||m.op==='error')){
-      finish(m.key,m.op==='error'?Error(typeof m.error==='string'?m.error.slice(0,512):'USB/IP 端点错误'):null,m);return
-    }
-  },cancelUsb(leaseId){for(const [key,p] of pending)if(leaseId===undefined||p.message.leaseId===leaseId)finish(key,Error('USB/IP 请求已取消'))}}
-}
+import {legacyAccess as defaults,deviceTools,capabilityNames,usbDescriptor} from './core/capabilities.mjs'
+import {reconcileAccess,retireSession} from './core/lifecycle.mjs'
+import {negotiateServices} from './core/negotiate.mjs'
+import {usbRpc} from './transport/usb-rpc.mjs'
 
 const secret = () => randomBytes(24).toString('base64url')
 const hash = s => createHash('sha256').update(s).digest('hex')
@@ -97,53 +74,17 @@ export function hub(dir, tls, now=Date.now, management=null) {
   }
   const preview=previewRouter({live,now,json,management})
   let usb
-  let localUsb
-  const usbHelper=process.env.CW_USB_HELPER||''
-  const local={usb:null,usbEnabled:false,...usbRpc(m=>localUsb.receive(m),(id,error)=>usb.closed(local,id,error)),receiveBinary:data=>localUsb.receiveBinary(data)}
-  localUsb=usbManager({independent:true,enabled:usbSettings.enabled&&!!usbHelper,receiveEnabled:usbSettings.receive,helper:usbHelper,send:m=>m.binary?usb?.relay(local,m.binary):local.usbReply(m.usb)})
-  localUsb.restoreJournal(join(dir,'usb-local-recovery.json'))
-  const localUsbAvailable=!!usbHelper&&(localUsb.descriptor.components.client||localUsb.descriptor.components.server)
-  function refreshLocalUsb(){
-    const descriptor=localUsb.descriptor,active=localUsbAvailable&&descriptor.enabled
-    local.usbEnabled=active
-    local.usb={...descriptor,enabled:active,canImport:active&&descriptor.canImport,canExport:active&&descriptor.canExport}
-  }
-  refreshLocalUsb()
+  const hostUsb=localUsbEndpoint({settings:usbSettings,save:saveUsbSettings,router:()=>usb,
+    journal:join(dir,'usb-local-recovery.json')})
+  const {local}=hostUsb
   const clientFile=join(dir,'client.sha256')
   let clientKey=existsSync(clientFile)?readFileSync(clientFile,'utf8'):null
   // Keep the advertised tools intact. Both MCP paths consume the filtered view.
   const registry=enrollment(dir,now),guests=new Map()
-  const defaults={master:true,cua:true,usb:false}
-  function applyAccess(peer,access=defaults){
-    const wasUsbEnabled=peer.usbEnabled,wasSharing=peer.usb?.canExport,wasReceiving=peer.usb?.canImport
-    access=peer.policy??access
-    // Descriptor updates can precede the policy acknowledgement. Keep raw readiness separate.
-    peer.usb=peer.reportedUsb && {...peer.reportedUsb,
-      canExport:peer.reportedUsb.canExport&&access.usb===true,
-      canImport:peer.reportedUsb.canImport&&(peer.policyV===2?access.usbReceive:access.usb&&peer.policy?.usbReceive!==false)}
-    if(wasSharing&&!peer.usb?.canExport)usb.disconnected(peer,'send')
-    if(wasReceiving&&!peer.usb?.canImport)usb.disconnected(peer,'receive')
-    peer.enabled=!peer.paused&&!peer.restrict&&access.master===true
-    if(!peer.enabled)peer.browserReady=false
-    peer.monitor?.enable(peer.enabled&&access.ssh===true)
-    if(!peer.enabled||!access.ssh)preview.disable(peer.preview)
-    else if(peer.preview?.input&&(!access.cua||!access.foreground))preview.prune()
-    peer.usbEnabled=peer.enabled && peer.usb?.enabled===true && !!(peer.usb?.canImport||peer.usb?.canExport)
-    if(wasUsbEnabled&&!peer.usbEnabled)usb.disconnected(peer)
-    if(!peer.enabled||peer.policy?.ssh===false)peer.ssh?.stop('SSH 权限已撤销，执行可能已部分完成')
-    // Legacy configured commands follow the master switch. Retain explicit old denials.
-    peer.tools=peer.enabled?peer.offered.filter(t=>{
-      if(t.name==='browser_upload')return peer.browserReady&&peer.browserFlowV===1
-      if(t.name==='file_push'||t.name==='file_pull')return access.ssh===true
-      if(isBrowser(t.name))return peer.browserReady===true
-      if(t.name==='project_task')return !peer.temporary&&!peer.tasksBlocked&&access.tasks!==false
-      if(t.name==='ssh_exec')return peer.policy?.ssh!==false
-      return access.cua===true
-    }):[]
-    // Re-enabling the tool must not revive a response from before revocation.
-    // Keep its lane occupied until the original reply or disconnect.
-    for(const op of peer.pending.values())if(!peer.tools.some(t=>t.name===op.name))op.revoked=true
-    if(peer.transfer&&!peer.tools.some(t=>t.name===peer.transfer.name))peer.transfer.abort()
+  function applyAccess(peer,saved){
+    if(peer.retired)return
+    reconcileAccess(peer,{usb,preview},saved)
+    usb.resumed(peer)
   }
   // A Dev installation never shares the normal identity. Visibility is an admin
   // decision on the saved record, never a flag sent by the client.
@@ -158,14 +99,15 @@ export function hub(dir, tls, now=Date.now, management=null) {
       const managed=peer?.managed??d.managed===true
       const access=peer?.restrict?null:peer?.policy??(managed?null:d.access??defaults)
       if(!adminView&&(!published(d)||!access?.master))return []
-      const capabilities=[...new Set([...(peer?.tools.map(t=>channel(t.name))||[]),...(peer?.usbEnabled&&!peer.usbPaused?['usb']:[])])]
-      const summary={id,name,note,online:!!peer,capabilities,...d.dev?{dev:true}:{},...d.temporary?{temporary:true,expiresAt:d.expiresAt}:{}}
+      const capabilities=capabilityNames(peer)
+      const summary={id,name,note,online:!!peer,capabilities,...peer?.traits,...d.dev?{dev:true}:{},...d.temporary?{temporary:true,expiresAt:d.expiresAt}:{}}
       if(!adminView)return [{...summary,...requests.describe(peer)}]
-      return [{...summary,available:peer?.browserV?{browser:true}:undefined,accessRequest:inbox.get(id),allowAccessRequests:peer?.clientPopup?peer.allowAccessRequests:undefined,
+      return [{...summary,available:peer?.available,accessRequest:inbox.get(id),allowAccessRequests:peer?.clientPopup?peer.allowAccessRequests:undefined,
         access,managed,policyV:peer?.policyV??0,paused:!!peer?.paused,
         ...d.dev?{devVisible:published(d),devBuild:peer?.devBuild}:{},
         updateMode:updates.mode(peer),clientUpdate:updates.describe(id),
         monitor:peer?.monitor?.summary()??null,
+        power:peer?.enabled&&peer.batteryV&&now()-peer.powerAt<90000?peer.power:undefined,
         preview:preview.describe(peer,budget),
         enrollmentName:labels.get(d.enrollmentId)??d.enrollmentName??'',
         usbReady:access?.usbReceive&&(peer?.policyV===2||access.usb)?!!(peer?.usb?.enabled&&peer.usb.canImport):null,
@@ -175,6 +117,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
     })
   }
   usb=createUsbRouter({live,list:()=>list().filter(d=>!d.dev),local,journal:join(dir,'usb-recovery.json')})
+  hostUsb.start()
   const updates=clientUpdates({live,leases:usb.leases,record:id=>devices.find(d=>d.id===id),now})
   const sessions=sessionRouter({live,list,requests,authorized:key=>key===clientKey,usb,now,clientKey,
     checkpoint:join(dir,'mcp-restart.json')})
@@ -200,12 +143,6 @@ export function hub(dir, tls, now=Date.now, management=null) {
       return json(res,{cloudwork:1,name:label||'CloudWork'})
     json(res,{},404)
   })
-  function deviceTools(tools,allowTasks){
-    const offered=tools.filter(t=>allowed.has(t.name)||(allowTasks&&t.name==='project_task'))
-      .map(({name,description,inputSchema})=>({name,description,inputSchema}))
-    if(offered.some(t=>allowed.has(t.name))&&!offered.some(t=>t.name==='run_steps'))throw Error()
-    return offered
-  }
   const ws = new WebSocketServer({noServer:true,path:'/device',maxPayload:maxFrameBytes,perMessageDeflate:false})
   edge.on('upgrade',(req,socket,head)=>{
     if(req.url==='/preview-source')return preview.upgrade(req,socket,head,true)
@@ -217,79 +154,32 @@ export function hub(dir, tls, now=Date.now, management=null) {
     heartbeat(socket)
     const deadline = setTimeout(()=>socket.terminate(),10000)
     let id,hello,challenge,waiting
-    const pending=new Map()
-    const peer = {socket,pending,usbEnabled:false,...usbRpc(m=>{
+    const peer = {socket,usbEnabled:false,...usbRpc(m=>{
       const cleanup=peer.ending&&m.op==='release'
       if(socket.readyState!==1||(!cleanup&&live.get(id)!==peer)||((!peer.usbEnabled||peer.usbPaused)&&m.op!=='release'))throw Error('USB/IP 端点不可用')
       socket.send(JSON.stringify({usb:m}))
-    },(leaseId,error)=>usb.closed(peer,leaseId,error)),call(params) {
-      if(peer.handoff?.())throw Error('设备正在交接安装，请等待重新连接')
-      if(!peer.tools.some(t=>t.name===params.name))throw Error('此通道未开放')
-      if(peer.transfer?.name==='browser_upload'&&isBrowser(params.name))throw Error('正在向网页传送文件')
-      // Older clients disconnect on standalone checks and silently drop flat fields.
-      if(params.name==='run_steps' && !peer.batchChecks){
-        const steps=params.arguments.steps.map(decodeStep)
-        if(steps.some(step=>!step.tool || step.timeout_ms!==undefined))throw Error('目标客户端需升级才能使用独立检查或步骤超时，整批未执行')
-        params={...params,arguments:{...params.arguments,steps}}
-      }
-      if(!peer.longInput && JSON.stringify(params.arguments).length>legacyLimit)
-        throw Error('目标客户端仅支持 8192 个 UTF-16 码元，请升级或缩短参数，整批未执行')
-      const lane=channel(params.name)
-      if(pending.has(lane) || live.get(id)!==peer || socket.readyState!==1) throw Error('设备忙或离线')
-      if(lane==='ssh'){
-        if(peer.ssh)throw Error('SSH 正忙')
-        const op=peer.ssh=sshCall(socket,params.arguments)
-        return op.promise.finally(()=>{if(peer.ssh===op)peer.ssh=null})
-      }
-      return new Promise(resolve=>{
-        const key = secret()
-        const timer=setTimeout(()=>socket.terminate(),90000)
-        pending.set(lane,{key,name:params.name,finish(result){
-          clearTimeout(timer);pending.delete(lane)
-          resolve(this.revoked?{isError:true,content:[{type:'text',text:'权限已撤销，操作可能已执行，结果已丢弃，勿重放。'}]}:result)
-        }})
-        socket.send(JSON.stringify({key,params}))
-      })
-    }}
+    },(leaseId,error)=>usb.closed(peer,leaseId,error))}
+    Object.assign(peer,deviceCalls(peer,()=>live.get(id)===peer,secret))
+    const lanes={
+      file(data){if(!peer.fileLane)throw Error();return peer.fileLane.receive(data)},
+      usb(raw){if(!usb.relay(peer,raw))socket.terminate()}
+    }
     function bind(device,msg,tools,issued,restrict){
       if(socket.readyState!==1||live.has(device.id))throw Error()
       clearTimeout(deadline)
       const temporary=!!device.temporary
-      peer.dev=device.dev===true
+      const plan=negotiateServices(msg,{temporary,dev:device.dev===true,mobile:peer.mobile,tls:req.socket.encrypted,tools})
+      Object.assign(peer,plan.state)
       peer.devVisible=published(device)
-      if(peer.dev)peer.devBuild=msg.devBuild
-      peer.policyV=msg.policy===undefined?0:msg.policyV===2?2:1
-      const legacyGuest=temporary&&peer.policyV!==2
-      peer.accessRequests=!!(!temporary&&peer.policyV===2&&msg.publicKey&&req.socket.encrypted)
-      // Never accept a device-provided browser schema, even on a desktop refresh.
-      if(peer.accessRequests&&msg.browserV===1){
-        peer.browserV=1;tools.push(...browserTools)
+      if(plan.files)peer.fileLane=fileLane(socket)
+      if(plan.monitor)peer.monitor=monitorSession(socket,now)
+      if(plan.preview){
+        const {input,touch,snapshots}=plan.preview
+        preview.bind(peer,device.id,req,device.expiresAt,input,touch,snapshots)
       }
-      if(peer.accessRequests&&msg.fileV===1&&msg.sshExec===true){
-        peer.fileLane=fileLane(socket)
-        tools.push(...transferTools.filter(t=>t.name!=='browser_upload'||peer.browserV))
-      }
-      peer.clientNotice=peer.accessRequests&&msg.accessNoticeV===1
-      peer.clientPopup=peer.accessRequests&&msg.accessPromptV===1
-      peer.allowAccessRequests=!peer.clientPopup||msg.allowAccessRequests===true
-      if(!legacyGuest && msg.sshExec===true && msg.publicKey && req.socket.encrypted)tools.push(sshTool)
-      if(!peer.dev&&!temporary&&peer.policyV===2&&msg.publicKey&&msg.sshExec===true&&req.socket.encrypted){
-        if(msg.managedUpdateV===1)peer.updateTransport=msg.updatePushV===1?'push':'native'
-        else if(msg.managedUpdateV===undefined&&msg.updateV===undefined&&msg.previewV===1)peer.updateTransport='legacy'
-      }
-      peer.batchChecks=msg.batchChecks===true
-      peer.longInput=msg.longInput===true
-      peer.managed=msg.policy!==undefined
-      peer.paused=msg.paused===true
-      peer.policy=peer.managed?policyOf(msg.policy,legacyGuest):null
-      if(msg.monitorV===1&&msg.publicKey&&peer.policyV===2)peer.monitor=monitorSession(socket,now)
-      if(msg.previewV===1&&msg.publicKey&&peer.policyV===2&&req.socket.encrypted)
-        preview.bind(peer,device.id,req,device.expiresAt,msg.previewInputV===1,msg.previewTouchV===1,msg.previewSnapshotV===1)
       peer.restrict=restrict
+      peer.endSession=endSession
       peer.tasksBlocked=device.tasksBlocked||device.access?.tasks===false
-      peer.temporary=temporary
-      peer.offered=tools;peer.names=msg.serverNames===true
-      peer.reportedUsb=legacyGuest?null:usbDescriptor(msg.usb);peer.usbPaused=msg.usb?.paused===true
       peer.since=peer.last=now()
       peer.version=typeof msg.version==='string'&&/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(msg.version)?msg.version:null
       socket.on('pong',()=>{peer.last=now()})
@@ -299,7 +189,6 @@ export function hub(dir, tls, now=Date.now, management=null) {
       peer.defaultName=hostLabel;peer.sent=label||peer.defaultName
       if(temporary){
         guests.set(id,device)
-        peer.assistEndV=msg.assistEndV===1?1:undefined
         peer.endAssistance=endAssistance
         peer.expiry=setTimeout(endAssistance,Math.max(1,device.expiresAt-now())).unref()
       }
@@ -308,21 +197,21 @@ export function hub(dir, tls, now=Date.now, management=null) {
         browserV:peer.browserV,
         fileV:peer.fileLane?1:undefined,
         monitorV:peer.monitor?1:undefined,
+        batteryV:peer.batteryV,
         previewV:peer.preview?1:undefined,
         temporary,expiresAt:device.expiresAt,serverName:peer.names?peer.sent:undefined}))
       if(!temporary)refreshNames(req.socket.localAddress,req.socket.remoteAddress,peer,id,String(msg.name||'Windows').slice(0,60))
       return {id}
     }
-    function endAssistance(){
-      if(!peer.temporary||peer.ending||live.get(id)!==peer)return
+    function endAssistance(){if(peer.temporary)endSession()}
+    function endSession(){
+      if(peer.ending||live.get(id)!==peer)return
       // Retire authorization now, not when the last native operation completes.
       // Retain the original socket solely for correlated USB cleanup receipts.
       peer.ending=true;clearTimeout(peer.expiry)
       live.delete(id);guests.delete(id)
-      peer.enabled=peer.usbEnabled=false;peer.tools=[]
-      preview.disable(peer.preview);preview.revoke(id)
-      peer.monitor?.enable(false);peer.ssh?.stop()
-      for(const op of pending.values()){op.revoked=true;op.finish()}
+      retireSession(peer,{requests,preview},true)
+      preview.revoke(id)
       if(peer.assistEndV===1&&socket.readyState===1)socket.send(JSON.stringify({assistEnd:true}))
       const drained=usb.disconnected(peer)
       // The endpoint RPC timeout is 35 s; never keep this socket alive indefinitely.
@@ -336,17 +225,11 @@ export function hub(dir, tls, now=Date.now, management=null) {
     socket.on('error',()=>socket.terminate())
     socket.on('close',()=>{
       clearTimeout(deadline);clearTimeout(peer.expiry);waiting?.cancel()
-      requests.forgetPeer(peer)
-      peer.change?.finish('设备已断开，请重新检查权限')
-      if(peer.temporary)guests.delete(id)
-      peer.ssh?.stop()
-      peer.transfer?.abort();peer.fileLane?.stop()
-      peer.monitor?.enable(false)
-      preview.disable(peer.preview)
+      if(peer.temporary&&live.get(id)===peer)guests.delete(id)
+      retireSession(peer,{requests,preview})
       peer.cancelUsb();usb.disconnected(peer)
       if(id)updates.disconnected(id,peer)
       if(live.get(id)===peer) live.delete(id)
-      for(const op of pending.values()) op.finish({isError:true,content:[{type:'text',text:'连接中断，执行结果未知。重新观察，勿重放。'}]})
     })
     socket.on('message',async(raw,isBinary)=>{
       try {
@@ -358,11 +241,24 @@ export function hub(dir, tls, now=Date.now, management=null) {
           if(m&&['released','error','closed'].includes(m.op))peer.usbReply(m)
           return
         }
-        if(isBinary&&peer.fileLane&&live.get(id)===peer&&fileFrame(raw))return peer.fileLane.receive(packet(raw))
-        if(isBinary){if(!id||live.get(id)!==peer||!usb.relay(peer,raw))socket.terminate();return}
+        if(isBinary){
+          if(!id||live.get(id)!==peer||peer.mobile)return socket.terminate()
+          return routeBinary(raw,lanes)
+        }
         let msg=JSON.parse(raw.toString())
         if(id) {
           if(live.get(id)!==peer || socket.readyState!==1)return
+          if(peer.mobile){
+            if(peer.batteryV&&msg.power!==undefined&&Object.keys(msg).length===1){
+              if(peer.enabled&&raw.length<=256){
+                peer.power=readPower(msg.power);peer.powerAt=now()
+              }
+              return
+            }
+            if(typeof msg.key!=='string'||!Array.isArray(msg.result?.content))throw Error()
+            peer.reply(msg)
+            return
+          }
           if(msg.file!==undefined){
             if(!peer.fileLane||raw.length>32768||Object.keys(msg).length!==1)throw Error()
             peer.fileLane.receive(msg.file);return
@@ -436,7 +332,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
             applyAccess(peer,devices.find(d=>d.id===id)?.access)
             return
           }
-          for(const op of pending.values()) if(msg.key===op.key && Array.isArray(msg.result?.content)) op.finish(msg.result)
+          peer.reply(msg)
           return
         }
         if(raw.length>512000) throw Error()
@@ -462,6 +358,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
            !/^[a-z0-9][a-z0-9-]{0,39}$/.test(msg.devBuild)))throw Error()
         if((direct||temporary)&&(!msg.publicKey||msg.token!==undefined))return refuse('请使用新版客户端和接入密码')
         if(msg.policy!==undefined)policyOf(msg.policy)
+        if(msg.platform==='android'||msg.mobileV!==undefined||msg.policyV===3)throw Error()
         const tools=deviceTools(msg.tools,!temporary)
         const host=String(msg.name||'Windows').slice(0,60)
         const publicKey=msg.publicKey
@@ -505,6 +402,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
         const digest=hash(token)
         let device=devices.find(d=>d.digest===digest)
         if(device){
+          if(!!device.android!==!!peer.mobile)throw Error()
           if(!!device.dev!==dev)throw Error()
           if((device.publicKey && device.publicKey!==publicKey)||(known && known!==device)) throw Error()
           if(live.has(device.id))throw Error()
@@ -514,6 +412,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
         }else{
           if(known?.managed&&!msg.policy)return refuse('请使用支持权限管理的客户端')
           if(!direct||known&&live.has(known.id))return refuse('身份失效或设备已连接，请检查配对')
+          if(known&&!!known.android!==!!peer.mobile)return refuse('该设备身份不属于此平台')
           let key
           waiting={cancel(){}}
           try{
@@ -522,7 +421,7 @@ export function hub(dir, tls, now=Date.now, management=null) {
           }catch(e){return refuse(e.message)}
           finally{waiting=null;delete msg.password}
           device={...(known??{id:secret(),name:host,manualName:false,note:'',publicKey,managed:!!msg.policy,...dev?{dev:true}:{}}),
-            digest,enrollmentId:key.id,enrollmentName:key.name}
+            digest,enrollmentId:key.id,enrollmentName:key.name,...peer.mobile?{android:true}:{}}
           save(known?devices.map(d=>d===known?device:d):[...devices,device])
         }
         if(device.managed&&!msg.policy)return refuse('此设备需使用支持权限管理的客户端')
@@ -606,16 +505,6 @@ export function hub(dir, tls, now=Date.now, management=null) {
     })
   }
   remote?.on('upgrade',(req,socket,head)=>preview.upgrade(req,socket,head))
-  const localUsbView=()=>({enabled:usbSettings.enabled,receive:usbSettings.receive,available:localUsbAvailable,descriptor:local.usb})
-  async function setLocalUsb(key,value){
-    usbSettings[key]=value
-    saveUsbSettings()
-    const cleanup=key==='enabled'?localUsb.setEnabled(value&&localUsbAvailable):localUsb.setReceive(value&&localUsbAvailable)
-    refreshLocalUsb()
-    if(!value)usb.disconnected(local,key==='receive'?'receive':'send')
-    await cleanup
-    return localUsbView()
-  }
   const hostMonitor=serverMonitor(now)
   web.once('close',hostMonitor.stop)
   async function manage(req,res,data,valid=()=>true,sessionId){
@@ -623,6 +512,10 @@ export function hub(dir, tls, now=Date.now, management=null) {
       if(req.url==='/client-update')return updates.manage(data,valid,(value,status)=>json(res,value,status),sessionId)
       if(req.url===ticketPath)return preview.mint(req,res,data,valid,true)
       if(!data||typeof data!=='object'||Array.isArray(data))return json(res,{error:'请求参数无效'},400)
+      if(req.url==='/diagnostics'){
+        if(Object.keys(data).length)return json(res,{error:'诊断不接受参数'},400)
+        return json(res,{usb:usb.diagnostics(),preview:preview.diagnostics()})
+      }
       const {id,name,note,key,value}=data
       if(req.url==='/keys'||req.url==='/assist'){
         try{return json(res,req.url==='/keys'?await registry.keys(data,devices,valid):registry.approve(data.pin))}
@@ -649,9 +542,9 @@ export function hub(dir, tls, now=Date.now, management=null) {
         return json(res,live.get(id)?.monitor?.detail(data.processes)??emptyDetail())
       }
       if(req.url==='/usb'){
-        if(key===undefined)return json(res,localUsbView())
+        if(key===undefined)return json(res,await hostUsb.view())
         if((key!=='enabled'&&key!=='receive')||typeof value!=='boolean')return json(res,{},400)
-        return setLocalUsb(key,value).then(data=>json(res,data)).catch(e=>json(res,{error:e.message},503))
+        return hostUsb.set(key,value).then(data=>json(res,data)).catch(e=>json(res,{error:e.message},503))
       }
       if(req.url==='/server-name'){
         if(name===undefined)return json(res,serverInfo())
@@ -701,10 +594,11 @@ export function hub(dir, tls, now=Date.now, management=null) {
       if(req.url==='/access'){
         const peer=live.get(id)
         if(!peer||peer.socket.readyState!==1)return json(res,{error:'设备离线，不能修改权限'},409)
+        if(peer.mobile)return json(res,{error:'请在手机上结束本次会话并重新授权'},409)
         if(peer.handoff?.())return json(res,{error:'正在交接安装，请在重连后修改权限'},409)
         if(record.dev&&['usb','usbReceive'].includes(key))return json(res,{error:'开发版不接管 USB'},400)
         if(key==='allowAccessRequests'&&!peer.clientPopup)return json(res,{error:'此客户端不支持权限申请开关'},400)
-        if(!validChange(peer.policyV,key,value))return json(res,{error:'不支持该控制设置'},400)
+        if(!validChange(peer.policyV,key,value)||!supportedChange(peer,key,value))return json(res,{error:'不支持该控制设置'},400)
         if(peer.policyV===2&&(!peer.policy.master||!peer.policy.ssh))return json(res,{error:'请先在设备上确认连接授权'},409)
         if(peer.managed){
           if(peer.restrict)return json(res,{error:'客户端正在迁移权限'},409)
@@ -731,14 +625,14 @@ export function hub(dir, tls, now=Date.now, management=null) {
         if(req.url==='/grant'){
           const token=secret(); grants.set(hash(token),id); return json(res,{token})
         }
-        preview.disable(live.get(id)?.preview)
-        plugins.revoke(id);preview.revoke(id)
-        live.get(id)?.socket.terminate()
-        live.delete(id)
+        const current=live.get(id)
+        plugins.revoke(id)
+        if(current)current.endSession()
+        else preview.revoke(id)
       } else return json(res,{},400)
       json(res,{ok:true})
   }
-  web.on('close',()=>{registry.close();sessions.shutdown();usb.disconnected(local);void localUsb.releaseAll().catch(e=>console.error('USB/IP 本机清理失败：'+e.message))})
+  web.on('close',()=>{registry.close();sessions.shutdown();void hostUsb.close().catch(e=>console.error('USB/IP 本机清理失败：'+e.message))})
   return {web,edge,ws,admin,remote,getName:()=>label}
 }
 

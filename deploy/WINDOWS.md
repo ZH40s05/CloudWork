@@ -29,11 +29,21 @@
 
 如需免安装模式，在 PowerShell 设置 `$env:CW_DEVICE_BIND` 为本机 IPv4，再运行 `.\cloudwork-server.cmd`。控制台模式默认数据在 `%LOCALAPPDATA%\CloudWorkServer`，与管理器相互独立。不要让两个实例占用同一端口或共用数据。
 
-保留 `windows-server.cmd -Action Menu` 和旧版命令行参数作为维护入口。设备之间的 USB 共享经服务端中继，本机不会安装 USB 驱动。
+保留 `windows-server.cmd -Action Menu` 和旧版命令行参数作为维护入口。
+
+## 本机 USB
+
+仅中继其他电脑的 USB 时，无须为服务器安装驱动。若服务器也要共享或接收，图形安装包已内置与普通客户端相同的 USB 组件。安装产品不会自动启用 USB，不用再安装客户端。
+
+1. 在管理页「服务器本机 USB/IP」查看状态。若同一 Windows 用户已在客户端启用系统服务且正常响应，直接复用。未响应时先归还所有设备、断开本机客户端、停止本机服务端，再右键服务端托盘图标，选择「本机 USB 组件 → 安装或修复共享组件…」，在本机确认系统授权。
+2. **只共享**：启动服务，在管理页打开「共享本地 USB 设备」。**只接收**：在本机托盘「本机 USB 组件」选择「启用接收主控…」，然后启动服务并打开「接收远端 USB 设备」。两个开关独立，不必为接收开放本机外设。
+3. 刷新 USB 设备清单，确认「服务器本机」显示所需方向，再选择设备流转。若接收主控仍未就绪，检查设备管理器、签名驱动和系统重启提示；不要重复创建主控。
+
+系统服务由同机两端共用，权限和配对分别保存。不要在另一端流转期间修复或移除它。网页和 Agent 不能发起系统提权。命令行包可使用已就绪的本机系统服务，不带图形托盘。
 
 ## 从源码构建
 
-在 Windows x64 使用 Flutter 3.50.3，在干净工作区运行 `apps\windows-server\flutter\build.ps1`。从 NuGet 下载 Microsoft.Web.WebView2 1.0.2903.40 原始 nupkg，再执行 `apps\windows-server\build.ps1 -WebViewSdk 包路径`。构建脚本校验固定 SDK 的 SHA-256。
+先按[开发文档](../docs/development.md)准备七个驱动文件和同一份 USB 系统服务构建。在 Windows x64 使用 Flutter 3.50.3，在干净工作区运行 `apps\windows-server\flutter\build.ps1`。从 NuGet 下载 Microsoft.Web.WebView2 1.0.2903.40 原始 nupkg，再执行 `apps\windows-server\build.ps1 -WebViewSdk 包路径`。构建脚本校验固定 SDK 的 SHA-256。
 
 将官方 `node-v24.22.3-win-x64.zip` 放入输入目录。使用 Node.js 24、npm、Python 3 和 NSIS 3（`makensis` 加入 PATH）运行 `python deploy/build-windows-server.py 输入目录`，默认生成 `dist` 下的 `-Setup.exe`、ZIP 和各自的 SHA-256。只构建 ZIP 可传 `--zip-only`。桌面宿主和 Flutter 源码必须通过校验。
 

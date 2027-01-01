@@ -3,13 +3,49 @@ import {usbTools,newLease,unframe,validateUsb} from '../packages/protocol/usb.mj
 export function createUsbRouter({live,list,local,journal}={}){
   const leases=new Map(),participants=new Map(),pending=new Map(),closing=new Map()
   const endpoint=id=>{const p=id==='server'?local:live.get(id);return p?.usbEnabled&&!p.usbPaused?p:undefined}
+
+  // Fixed buckets only: never retain identifiers, payloads, errors or per-lease samples.
+  const stages={}
+  for(const name of ['preflight','export','import','releaseSource','releaseTarget','receipt','persist'])
+    stages[name]={count:0,failed:0,lastMs:0,maxMs:0,totalMs:0}
+  const stats={stages,lastFailure:null,bytes:{toSource:0,toTarget:0},droppedFrames:0,cleanupRetries:0,
+    interruptions:{source:0,target:0,backpressure:0}}
+  function diagnostics(){
+    let pendingCleanup=0
+    for(const lease of leases.values())if(lease.state==='cleanup_failed')pendingCleanup++
+    const snapshot=structuredClone(stats)
+    // Round the snapshot only, so short operations still contribute to the total.
+    for(const row of Object.values(snapshot.stages)){
+      for(const field of ['lastMs','maxMs','totalMs'])row[field]=Math.round(row[field]*100)/100
+    }
+    return {...snapshot,pendingCleanup}
+  }
+  function begin(name){
+    const start=performance.now(),row=stages[name]
+    return ok=>{
+      const elapsed=performance.now()-start
+      row.count++;row.lastMs=elapsed;row.maxMs=Math.max(row.maxMs,elapsed)
+      row.totalMs+=elapsed
+      if(!ok){row.failed++;stats.lastFailure=name}
+    }
+  }
+  function interrupt(ends,peer){
+    if(ends.closing)return
+    stats.interruptions[peer===ends.source?'source':'target']++
+    stats.lastFailure='relay'
+  }
+
   // Write the intended participants before dispatch. After restart never resume a relay.
   function persist(){
     if(!journal)return
-    const rows=Array.from(leases.values(),({leaseId,source,target,busid,createdAt})=>
-      ({leaseId,source,target,busid,createdAt,waiting:[...pending.get(leaseId)]}))
-    writeFileSync(journal+'.new',JSON.stringify(rows),{mode:0o600,flush:true})
-    renameSync(journal+'.new',journal)
+    const done=begin('persist')
+    try{
+      const rows=Array.from(leases.values(),({leaseId,source,target,busid,createdAt})=>
+        ({leaseId,source,target,busid,createdAt,waiting:[...pending.get(leaseId)]}))
+      writeFileSync(journal+'.new',JSON.stringify(rows),{mode:0o600,flush:true})
+      renameSync(journal+'.new',journal)
+    }catch(e){done(false);throw e}
+    done(true)
   }
   if(journal&&existsSync(journal)){
     for(const {waiting,...row} of JSON.parse(readFileSync(journal,'utf8'))){
@@ -45,6 +81,7 @@ export function createUsbRouter({live,list,local,journal}={}){
     rechecks.set(id,{peer,delay,timer})
   }
   async function inventory(){
+    await local?.refreshUsb?.()
     const rows=[{id:'server',name:'CloudWork 服务器本机',online:true,capabilities:endpoint('server')?['usb']:[]},...list()]
     const visible=new Set(rows.map(row=>row.id))
     return Promise.all(rows.map(async d=>{
@@ -55,27 +92,37 @@ export function createUsbRouter({live,list,local,journal}={}){
     }))
   }
   async function move(args){
-    if(!validateUsb('usb_move',args))throw Error('USB/IP 流转参数无效')
-    const source=endpoint(args.source),target=endpoint(args.target)
-    if(source?.handoff?.()||target?.handoff?.())throw Error('设备正在交接安装，请稍后重试')
-    if(!source?.usb?.canExport||!target?.usb?.canImport)throw Error('USB/IP 源端不支持导出或目标端不支持导入，或端点未授权、已暂停或离线')
-    if(source.usb.lifecycle!==1||target.usb.lifecycle!==1)throw Error('请先升级两端 CloudWork USB/IP 实现')
-    if([...leases.values()].some(x=>x.source===args.source&&x.busid===args.busid))throw Error('设备已有 USB/IP 租约')
-    if([...leases.values()].some(x=>x.state==='cleanup_failed'&&x.busid===args.busid&&
-      [x.source,x.target].some(id=>id===args.source||id===args.target)))throw Error('该端点有待核实的 USB/IP 清理记录，请先完成恢复')
+    const checked=begin('preflight')
+    let source,target
+    try{
+      if(!validateUsb('usb_move',args))throw Error('USB/IP 流转参数无效')
+      if(args.source==='server'||args.target==='server')await local?.refreshUsb?.()
+      source=endpoint(args.source);target=endpoint(args.target)
+      if(source?.handoff?.()||target?.handoff?.())throw Error('设备正在交接安装，请稍后重试')
+      if(!source?.usb?.canExport||!target?.usb?.canImport)throw Error('USB/IP 源端不支持导出或目标端不支持导入，或端点未授权、已暂停或离线')
+      if(source.usb.lifecycle!==1||target.usb.lifecycle!==1)throw Error('请先升级两端 CloudWork USB/IP 实现')
+      if([...leases.values()].some(x=>x.source===args.source&&x.busid===args.busid))throw Error('设备已有 USB/IP 租约')
+      if([...leases.values()].some(x=>x.state==='cleanup_failed'&&x.busid===args.busid&&
+        [x.source,x.target].some(id=>id===args.source||id===args.target)))throw Error('该端点有待核实的 USB/IP 清理记录，请先完成恢复')
+    }catch(e){checked(false);throw e}
+    checked(true)
     const lease=newLease(args),id=lease.leaseId,ends={source,target,opened:new Set()}
     leases.set(id,lease);participants.set(id,ends)
     pending.set(id,new Set([args.source]))
     try{persist()}catch(e){finish(id);throw e}
     const check=()=>{if(ends.closing||endpoint(args.source)!==source||endpoint(args.target)!==target||!source.usb?.canExport||!target.usb?.canImport)throw Error('USB/IP 租约已取消或端点不可用')}
+    let done=begin('export')
     try{
       ends.opened.add(source);await source.usbCall({op:'export',leaseId:id,busid:args.busid,bind:args.bind!==false},'ready')
       check();lease.state='exported'
+      done(true);done=null
       pending.get(id).add(args.target)
       try{persist()}catch(e){pending.get(id).delete(args.target);throw e}
+      done=begin('import')
       ends.opened.add(target);await target.usbCall({op:'import',leaseId:id,busid:args.busid},'attached')
-      check();lease.state='attached';return {...lease}
+      check();lease.state='attached';done(true);return {...lease}
     }catch(e){
+      done?.(false)
       let failure=e.message
       if(participants.has(id))try{await release(id)}catch(cleanup){failure+='；'+cleanup.message}
       if(ends.exportError)failure+='；源端：'+ends.exportError
@@ -87,6 +134,7 @@ export function createUsbRouter({live,list,local,journal}={}){
     const lease=leases.get(leaseId),ends=participants.get(leaseId)
     if(!lease)throw Error('USB/IP 租约不存在')
     const retry=lease.state==='cleanup_failed'
+    if(retry)stats.cleanupRetries++
     // A guest ID is single-use. Require explicit evidence on both ends even
     // for the first release; never infer native cleanup from a closed channel.
     const verify=retry||ends?.source.temporary||ends?.target.temporary
@@ -95,16 +143,19 @@ export function createUsbRouter({live,list,local,journal}={}){
     const task=Promise.resolve().then(async()=>{
       const results=await Promise.allSettled([...waiting].map(async id=>{
         const side=id===lease.source?'source':'target'
-        // First cancellation must reach the original connection even during revocation.
-        const p=retry?endpoint(id):ends[side]
-        if(!p||(p.socket&&p.socket.readyState!==1))throw Error('端点离线或已撤权：'+id)
-        p.cancelUsb?.(leaseId)
-        if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
-        const reply=await p.usbCall({op:'release',leaseId,verify:true,retry},'released')
-        if(p===ends?.source&&typeof reply?.exportError==='string')ends.exportError=reply.exportError.slice(0,512)
-        if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
-        if(verify&&reply?.confirmed!==true)throw Error('端点未提供恢复凭据，请核实本机状态：'+id)
-        return id
+        const done=begin(side==='source'?'releaseSource':'releaseTarget')
+        try{
+          // First cancellation must reach the original connection even during revocation.
+          const p=retry?endpoint(id):ends[side]
+          if(!p||(p.socket&&p.socket.readyState!==1))throw Error('端点离线或已撤权：'+id)
+          p.cancelUsb?.(leaseId)
+          if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
+          const reply=await p.usbCall({op:'release',leaseId,verify:true,retry},'released')
+          if(p===ends?.source&&typeof reply?.exportError==='string')ends.exportError=reply.exportError.slice(0,512)
+          if(ends?.failures?.has(p))throw Error(ends.failures.get(p))
+          if(verify&&reply?.confirmed!==true)throw Error('端点未提供恢复凭据，请核实本机状态：'+id)
+        }catch(e){done(false);throw e}
+        done(true);return id
       }))
       for(const result of results)if(result.status==='fulfilled')waiting.delete(result.value)
       const errors=results.filter(r=>r.status==='rejected').map(r=>r.reason.message)
@@ -113,7 +164,10 @@ export function createUsbRouter({live,list,local,journal}={}){
         lease.state='cleanup_failed'
         lease.cleanupError='USB/IP 已停止中继，但未确认端点清理：'+errors.join('；')
         lease.firstError??=lease.cleanupError
-        scheduleNativeCheck(lease,live.get(lease.source))
+        const source=lease.source==='server'?local:live.get(lease.source)
+        scheduleNativeCheck(lease,source)
+        // A replacement can report its receipts before the other endpoint finishes draining.
+        if(source&&source!==ends?.source&&proofEnabled.has(source))queueProof(source)
       }else finish(leaseId)
       persist()
       if(errors.length)throw Error(lease.cleanupError)
@@ -125,20 +179,28 @@ export function createUsbRouter({live,list,local,journal}={}){
   function relay(peer,data){
     const packet=unframe(data);if(!packet)return false
     const ends=participants.get(packet.leaseId),lease=leases.get(packet.leaseId)
-    if(!ends)return true // A valid frame may arrive after its lease has been released.
-    if(peer!==ends.source&&peer!==ends.target)return false
-    if(ends.closing||!ends.opened.has(ends.target)||endpoint(lease.source)!==ends.source||endpoint(lease.target)!==ends.target||!ends.source.usb?.canExport||!ends.target.usb?.canImport)return true
+    if(!ends){stats.droppedFrames++;return true} // A late frame is not a new relay failure.
+    if(peer!==ends.source&&peer!==ends.target){stats.droppedFrames++;return false}
+    if(ends.closing||!ends.opened.has(ends.target)||endpoint(lease.source)!==ends.source||endpoint(lease.target)!==ends.target||
+       !ends.source.usb?.canExport||!ends.target.usb?.canImport){stats.droppedFrames++;return true}
     const other=peer===ends.source?ends.target:ends.source
-    if(other.receiveBinary)other.receiveBinary(packet)
-    else if(other.socket?.readyState===1){
-      if(other.socket.bufferedAmount>16*1024*1024)void release(packet.leaseId).catch(()=>{})
-      else other.socket.send(data)
-    }
+    try{
+      if(other.receiveBinary)other.receiveBinary(packet)
+      else if(other.socket?.readyState!==1){stats.droppedFrames++;return true}
+      else if(other.socket.bufferedAmount>16*1024*1024){
+        stats.droppedFrames++;stats.interruptions.backpressure++;stats.lastFailure='relay'
+        void release(packet.leaseId).catch(()=>{});return true
+      }else other.socket.send(data)
+    }catch(e){stats.droppedFrames++;stats.lastFailure='relay';throw e}
+    // Payload handed off at the Hub, not delivery. A local write(false) can mean buffered.
+    const direction=peer===ends.source?'toTarget':'toSource'
+    stats.bytes[direction]=Math.min(Number.MAX_SAFE_INTEGER,stats.bytes[direction]+packet.payload.length)
     return true
   }
   function closed(peer,leaseId,error){
     const ends=participants.get(leaseId)
     if(!ends?.opened.has(peer))return
+    interrupt(ends,peer)
     if(typeof error==='string'&&error){
       ends.failures??=new Map()
       ends.failures.set(peer,error.slice(0,512))
@@ -153,7 +215,7 @@ export function createUsbRouter({live,list,local,journal}={}){
     const work=[]
     for(const [id,ends] of participants){
       const match=direction==='receive'?ends.target===peer:direction==='send'?ends.source===peer:ends.source===peer||ends.target===peer
-      if(match)work.push(release(id))
+      if(match){interrupt(ends,peer);work.push(release(id))}
     }
     // Mark every matching relay as closing synchronously, then drain in parallel.
     // Failed releases stay in the recovery journal; completion is not a receipt.
@@ -162,22 +224,39 @@ export function createUsbRouter({live,list,local,journal}={}){
   // If the last WSS reply was lost, the original endpoint can already have a
   // completed journal entry. Query only that entry once per connection. Never
   // issue a release as a substitute for a missing local proof.
-  const probed=new WeakSet()
+  const proofEnabled=new WeakSet(),probed=new WeakMap()
+  const checking=new WeakSet(),again=new WeakSet()
+  function queueProof(peer){
+    if(!proofEnabled.has(peer)||peer.temporary)return
+    if(checking.has(peer)){again.add(peer);return}
+    checking.add(peer)
+    queueMicrotask(()=>{void replayReceipts(peer).catch(()=>{}).finally(()=>{
+      checking.delete(peer)
+      if(again.delete(peer))queueProof(peer)
+    })})
+  }
   async function replayReceipts(peer){
-    const current=()=>endpoint(peer.id)===peer&&peer.usb?.platform==='win32'&&peer.usb.canExport
-    if(!current()||peer.temporary||probed.has(peer))return
-    probed.add(peer)
+    const current=()=>proofEnabled.has(peer)&&endpoint(peer.id)===peer&&peer.usb?.platform==='win32'&&peer.usb.canExport
+    if(!current()||peer.temporary)return
+    if(!probed.has(peer))probed.set(peer,new WeakSet())
+    const checked=probed.get(peer)
     for(const [id,lease] of leases){
       const pendingSource=()=>current()&&leases.get(id)===lease&&lease.state==='cleanup_failed'&&
         lease.source===peer.id&&pending.get(id)?.size===1&&pending.get(id).has(peer.id)&&!nativeReports.get(peer)?.has(id)
-      if(!pendingSource())continue
-      const result=await peer.usbCall({op:'receipt',leaseId:id},'receiptResult')
-      if(result?.confirmed!==true||!pendingSource())continue
+      if(!pendingSource()||checked.has(lease))continue
+      checked.add(lease)
+      const done=begin('receipt')
+      let result
+      try{result=await peer.usbCall({op:'receipt',leaseId:id},'receiptResult')}
+      catch{done(false);continue} // One missing receipt cannot block unrelated leases.
+      const confirmed=result?.confirmed===true&&pendingSource()
+      done(confirmed)
+      if(!confirmed)continue
       finish(id);persist()
     }
   }
   function note(peer,value,releaseProofV){
-    if(!Array.isArray(value)||value.length>64||live.get(peer.id)!==peer)return
+    if(!Array.isArray(value)||value.length>64||(peer.id==='server'?local:live.get(peer.id))!==peer)return
     const reports=new Map()
     nativeReports.set(peer,reports)
     let changed=false
@@ -196,7 +275,13 @@ export function createUsbRouter({live,list,local,journal}={}){
     if(changed)persist()
     for(const id of reports.keys())if(leases.has(id))scheduleNativeCheck(leases.get(id),peer)
     // The Hub applies the descriptor's current permissions immediately after note().
-    if(releaseProofV===1)queueMicrotask(()=>{void replayReceipts(peer).catch(()=>{})})
+    if(releaseProofV===1){proofEnabled.add(peer);queueProof(peer)}
+    else proofEnabled.delete(peer)
   }
-  return {tools:usbTools,inventory,move,release,relay,closed,disconnected,note,leases}
+  function resumed(peer){
+    if(!peer.usbEnabled||peer.usbPaused||!peer.usb?.canExport)return
+    queueProof(peer)
+    for(const id of nativeReports.get(peer)?.keys()??[])if(leases.has(id))scheduleNativeCheck(leases.get(id),peer)
+  }
+  return {tools:usbTools,inventory,move,release,relay,closed,disconnected,note,resumed,leases,diagnostics}
 }

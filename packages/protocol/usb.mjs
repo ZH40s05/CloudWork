@@ -15,14 +15,16 @@ export function validateUsb(name,args={}){
   return typeof args.source==='string'&&args.source.length>0&&args.source.length<100&&typeof args.target==='string'&&args.target.length>0&&args.target.length<100&&args.source!==args.target&&typeof args.busid==='string'&&/^[A-Za-z0-9_.:-]{1,64}$/.test(args.busid)&&Object.keys(args).every(k=>['source','target','busid','bind'].includes(k))
 }
 
+const magic=Buffer.from('CWUSB1')
+export const usbFrame=b=>b.length>=22&&b.subarray(0,magic.length).equals(magic)
 export const frame=(leaseId,payload)=>{
   const id=Buffer.from(leaseId.replaceAll('-',''),'hex')
   if(id.length!==16)throw Error('USB 租约标识无效')
-  return Buffer.concat([Buffer.from('CWUSB1'),id,Buffer.from(payload)])
+  return Buffer.concat([magic,id,Buffer.from(payload)])
 }
 export const unframe=data=>{
   const b=Buffer.from(data)
-  if(b.length<22||b.subarray(0,6).toString()!=='CWUSB1')return null
+  if(!usbFrame(b))return null
   const x=b.subarray(6,22).toString('hex')
   return {leaseId:x.slice(0,8)+'-'+x.slice(8,12)+'-'+x.slice(12,16)+'-'+x.slice(16,20)+'-'+x.slice(20),payload:b.subarray(22)}
 }

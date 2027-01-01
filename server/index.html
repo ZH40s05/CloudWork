@@ -116,6 +116,7 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 <section id="keys" hidden><h1 class="intro">接入设备</h1>
 <div class="box intro"><section class="join-step"><h3><span>1</span>添加并核对服务器</h3>
 <p>在客户端选择<bdi id="join-name"></bdi>，或手动输入 IP 或主机名。</p>
+<p>Linux / macOS：<code>./cloudwork-client 主机名</code></p>
 <div class="server-check"></div></section>
 <section class="join-step"><h3><span>2</span>选择接入方式</h3>
 <div class="join-modes"><div><strong data-icon="key">长期绑定</strong><p>在客户端输入接入密码。</p><button id="create" class="primary">新建接入密码</button></div>
@@ -128,6 +129,8 @@ small{font-size:14px}.power{display:inline-flex;align-items:center;gap:7px;font-
 <section class="box server-check"></section>
 <section class="box"><div class="head"><div><h3>MCP 接入</h3><p><code id="endpoint"></code></p></div><button id="client">签发统一令牌</button></div></section>
 <section class="box" id="server-usb"><h3>服务器本机 USB/IP</h3><div class="group"><label class="switch">共享本地 USB 设备<input id="server-usb-enabled" type="checkbox" role="switch" disabled></label><label class="switch">接收远端 USB 设备<input id="server-usb-receive" type="checkbox" role="switch" disabled></label></div><small id="server-usb-state">正在读取设置…</small></section>
+<section class="box" id="transport-stats"><div class="head"><div><h3>传输诊断</h3><p>查看本次服务启动后的 USB 统计和当前实时观看情况。</p></div><button id="read-stats">查看统计</button></div>
+<div id="stats-result" role="status" aria-live="polite"></div></section>
 <footer>v%%VERSION%%</footer></section></div></main>
 <div id="update-toast" role="status" aria-atomic="true"></div>
 <dialog aria-labelledby="heading"><form method="dialog" autocomplete="off"><h2 id="heading"></h2><div id="fields" class="stack"></div><output role="alert"></output><div class="actions"><button type="button" id="cancel">取消</button><button id="submit" class="primary" type="submit">保存</button></div></form></dialog>
@@ -327,6 +330,10 @@ function animate(target,frames,duration=260,delay=0){
 function permissions(device,box){
   const {id,access,online,temporary,paused,policyV}=device
   if(!access){box.append(node('p','',online?'等待设备响应':'设备离线'));return}
+  if(device.platform==='android'){
+    const grants=[access.command&&'应用内命令',access.screen&&'屏幕截图',access.cua&&'前台手势'].filter(Boolean)
+    box.append(node('strong','','Android · '+grants.join(' / ')));return
+  }
   const hint=node('small','hint')
   const legacy=policyV!==2,blocked=!access.master||access.ssh===false
   const locked=legacy||temporary||blocked||!online
@@ -364,14 +371,15 @@ function permissions(device,box){
     thumb.style.transform='translateX('+position*100+'%)';segment.append(thumb)
     modes.forEach((m,i)=>{
       const button=btn(labels[i],()=>{if(m!==mode)save('mode',m)})
-      button.dataset.key='mode';button.dataset.value=m;button.disabled=locked||saving
+      button.dataset.key='mode';button.dataset.value=m;button.disabled=locked||saving||
+        (m!=='terminal'&&device.available?.[m==='full'?'foreground':'cua']===false)
       button.prepend(icon(m))
       button.setAttribute('aria-pressed',String(mode===m));segment.append(button)
     })
     desktop.append(segment)
   }
   for(const [key,title] of [['usb','共享本地 USB 设备'],['usbReceive','接收远端 USB 设备']]){
-    if(legacy&&access[key]===undefined)continue
+    if(legacy&&access[key]===undefined||device.available?.[key]===false)continue
     const label=node('label','switch',legacy&&key==='usb'?'旧版 USB 总开关':title),input=node('input')
     input.type='checkbox';input.setAttribute('role','switch');input.dataset.key=key
     input.checked=access[key]===true&&(!legacy||key==='usb'||access.usb===true)
@@ -390,6 +398,7 @@ function permissions(device,box){
     box.append(group)
   }
   if(device.dev)box.append(desktop,hint)
+  else if(device.available?.usb===false&&device.available?.usbReceive===false)box.append(desktop,hint)
   else box.append(desktop,node('strong','usb-heading','USB 重定向'),usb,hint)
 }
 function remaining(clock){
@@ -540,7 +549,7 @@ function devControl(actions,d){
 function deviceLabel(d){return d.dev?'Dev · '+d.name:d.name}
 function deviceCard(d){
   const {id,name,note,access,online,paused,temporary,capabilities=[]}=d
-  const [state,tone]=!online?['离线','']:paused?['已暂停','warn']:!access?['读取权限中','warn']:!access.master?['访问已关闭','warn']:access.ssh===false?['SSH 已关闭','warn']:['已连接','ok']
+  const [state,tone]=!online?['离线','']:paused?['已暂停','warn']:!access?['读取权限中','warn']:!access.master?['访问已关闭','warn']:d.platform!=='android'&&access.ssh===false?['SSH 已关闭','warn']:['已连接','ok']
   const box=node('article'),top=node('div','head device-head'),info=node('div','grow'),actions=node('div','actions'),title=node('div','row')
   box.dataset.device=id;title.append(node('h1','',name),node('span','status '+tone,state))
   const power=node('span','power');title.append(power);showPower(power,d)
@@ -549,16 +558,18 @@ function deviceCard(d){
     if(d.expiresAt){const clock=node('time');clock.dataset.end=d.expiresAt;remaining(clock);title.append(clock)}
   }
   if(d.dev)title.append(node('span','chip guest-tag',d.devVisible?'开发版 · MCP 已开放':'开发版 · MCP 隐藏'))
-  const summary=[d.devBuild,d.health?.version?'v'+d.health.version:'',note||d.enrollmentName].filter(Boolean)
+  const os=({android:'Android',win32:'Windows',linux:'Linux',darwin:'macOS'})[d.platform]
+  const summary=[os&&[os,d.arch].filter(Boolean).join(' '),d.devBuild,d.health?.version?'v'+d.health.version:'',note||d.enrollmentName].filter(Boolean)
   const subtitle=node('p','subtitle',summary.join('　·　'))
   if(online){const sync=node('span','sync');subtitle.append(summary.length?'　·　':'',sync);syncText(sync)}
   info.append(title,subtitle);top.append(info,actions);box.append(top)
-  actions.append(btn('观看与控制',()=>renderPreview(devices.find(row=>row.id===id)||d),'watch-open'))
+  if(d.platform!=='android')actions.append(btn('观看与控制',()=>renderPreview(devices.find(row=>row.id===id)||d),'watch-open'))
   if(d.dev)devControl(actions,d)
-  else updateControl(box,actions,d)
+  else if(d.platform!=='android')updateControl(box,actions,d)
   const tabs=node('nav','tabs'),pane=node('div','pane')
   tabs.setAttribute('aria-label','设备详情')
   for(const [key,text] of [['overview','概览'],['performance','性能'],['network','网络'],['access','控制权限'],['usb','USB 设备'],['info','连接信息'],['token','单机令牌']]){
+    if(d.platform==='android'&&['performance','network','usb'].includes(key))continue
     if(temporary&&key==='token'||d.dev&&(key==='usb'||key==='token'&&!d.devVisible))continue
     const button=btn(text,()=>{if(tab===key)return;tab=key;if(!temporary)remember('tab-'+id,key);renderDetail(true)})
     button.dataset.tab=key;button.setAttribute('aria-pressed',String(key===tab));tabs.append(button)
@@ -575,13 +586,13 @@ function deviceCard(d){
     fact('连接状态',healthText(d.health)||state)
     const available=node('div','row')
     if(online&&!paused&&access?.master){
-      const labels={cua:'CUA 桌面',ssh:'SSH 终端',usb:'USB/IP',tasks:'项目任务',browser:'浏览器 · 共享标签'}
+      const labels={command:'命令',screen:'屏幕共享',cua:'CUA 桌面',ssh:'SSH 终端',usb:'USB/IP',tasks:'项目任务',browser:'浏览器 · 共享标签'}
       for(const c of capabilities)if(labels[c])available.append(node('span','chip',labels[c]))
       if(!available.childElementCount)available.append('暂无可用通道')
       if(access.usb&&d.usbExportReady===false)available.append(node('span','chip warn','USB 共享组件未就绪'))
       if(access.usbReceive&&(d.policyV===2||access.usb)&&d.usbReady===false)available.append(node('span','chip warn','USB 接收组件未就绪'))
     }else available.append(!online?'等待设备连接':paused?'请在设备上恢复远程操作':!access?'等待客户端确认权限':'仅保留连接和管理')
-    if(online&&access&&d.policyV!==2)available.append(node('span','chip warn','旧版 · 只读'))
+    if(online&&access&&d.policyV!==2&&d.platform!=='android')available.append(node('span','chip warn','旧版 · 只读'))
     fact('可用通道',available)
   }
   if(tab==='token'&&!temporary){
@@ -769,8 +780,8 @@ function rate(n){
   return Number((n/1024**i).toFixed(i?1:0))+' '+['B','KB','MB','GB'][i]+'/s'
 }
 function showPower(node,d){
-  const m=d.monitor,info=m?.info
-  const fresh=d.access?.ssh!==false&&m?.ageMs!=null&&m.ageMs+Date.now()-synced<15000
+  const m=d.monitor,info=d.power??m?.info
+  const fresh=d.power||d.access?.ssh!==false&&m?.ageMs!=null&&m.ageMs+Date.now()-synced<15000
   const data=d.online&&!d.paused&&d.access?.master&&fresh?info:null
   const label=batteryText(data)
   node.hidden=!label;node.textContent=label
@@ -812,7 +823,7 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   const live=state==='live',top=card.firstChild,subtitle=top.querySelector('small')
   card.classList.toggle('idle',!live);card.classList.toggle('guest',!!temporary)
   top.querySelector('strong').textContent=deviceLabel(d)
-  let hint=!live?'':!access?'正在连接':!access.master?'访问已关闭':delayed?'数据已过期':!sample?'暂无监控数据':''
+  let hint=!live?'':!access?'正在连接':!access.master?'访问已关闭':delayed?'数据已过期':d.platform==='android'?'Android':!sample?'暂无监控数据':''
   if(sample&&available(sample.uptime)){
     const minutes=Math.floor(sample.uptime/60)
     hint='运行 '+(minutes>=1440?Math.floor(minutes/1440)+' 天 '+Math.floor(minutes/60)%24+' 小时':minutes>=60?Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟':minutes+' 分钟')
@@ -833,6 +844,7 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
   const rates=[rate(sample?.rx),rate(sample?.tx),rtt==null?'—':Math.round(rtt)+' ms']
   rates.forEach((text,i)=>card.children[2].children[i].lastChild.textContent=text)
   showPower(card.querySelector('.power'),d)
+  for(const row of [card.children[1],card.children[2]])row.hidden=d.platform==='android'
   const tags=card.lastChild;tags.replaceChildren()
   if(temporary)tags.append(node('span','guest-tag','临时协助'))
   const job=d.clientUpdate
@@ -840,6 +852,8 @@ function fillHost(card,{d,state,os,sample,cpu,memory,disk,rtt,alert,delayed}){
     tags.append(node('span','chip',updateTitle(job,d.health?.version)))
   if(live&&access?.master){
     const chips=[]
+    if(capabilities.includes('command'))chips.push('命令')
+    if(capabilities.includes('screen'))chips.push('屏幕共享')
     if(capabilities.includes('ssh'))chips.push('SSH')
     if(capabilities.includes('browser'))chips.push('浏览器')
     if(capabilities.includes('cua'))chips.push(d.policyV===2?labels[modes.indexOf(modeOf(access))]:'CUA')
@@ -922,10 +936,11 @@ function renderDetail(slide=false){
   el('#crumbName').textContent=d?deviceLabel(d):view==='settings'?el('#title').textContent:''
   el('#crumbName').previousElementSibling.toggleAttribute('hidden',!el('#crumbName').textContent)
   if(!d){detailKey='';detail.replaceChildren();renderFleet();return}
+  if(d.platform==='android'&&['performance','network','usb'].includes(tab))tab='overview'
   if(d.temporary&&tab==='token'||d.dev&&(tab==='usb'||tab==='token'&&!d.devVisible))tab='overview'
   // The live metric and USB panels own their refresh timers. Don't detach them on every /list.
   const metrics=['overview','performance','network'].includes(tab)
-  const panelKey=JSON.stringify([d.id,tab,d.available,d.dev,d.devVisible,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,d.policyV,d.access?.ssh])
+  const panelKey=JSON.stringify([d.id,tab,d.platform==='android'?d.power:null,d.platform,d.arch,d.available,d.dev,d.devVisible,d.online,d.paused,d.access?.master,d.temporary,d.expiresAt,metrics&&!!d.monitor,d.policyV,d.access?.ssh])
   const key=JSON.stringify([panelKey,d.devBuild,
     tab==='access'?[d.access,d.capabilities,d.allowAccessRequests,d.usbReady,d.usbExportReady,saving]:null,tab==='info'?[d.health,d.capabilities,d.access,d.usbReady,d.usbExportReady]:null,d.name,d.note,d.enrollmentName,d.health?.version])
   if(key===detailKey){detail.firstChild?.showUpdate?.(d);showPower(detail.querySelector('.device-head .power'),d);return}
@@ -1092,7 +1107,12 @@ function renderKeys(){
 const usbInputs={enabled:el('#server-usb-enabled'),receive:el('#server-usb-receive')},usbHint=el('#server-usb-state')
 function showUsb(reply){
   for(const [key,input] of Object.entries(usbInputs)){input.checked=reply[key];input.disabled=false}
-  usbHint.textContent=reply.available?'':'USB/IP 助手未配置';usbHint.hidden=!!reply.available
+  const d=reply.descriptor,win=d?.platform==='win32'
+  let hint=reply.available?'':'USB/IP 助手未配置'
+  if(win&&!reply.available)hint='本机 USB 组件未响应。请在服务端托盘的「本机 USB 组件」中检查共享组件。'
+  else if(win&&reply.receive&&!d.canImport)hint='接收主控未就绪。请在服务端托盘的「本机 USB 组件」中启用接收主控。'
+  else if(win&&(reply.receive||reply.enabled))hint=[d.canExport?'共享已就绪':'',d.canImport?'接收已就绪':''].filter(Boolean).join(' · ')
+  usbHint.textContent=hint;usbHint.hidden=!hint
 }
 for(const [key,input] of Object.entries(usbInputs))input.onchange=async()=>{
   const value=input.checked;input.checked=!value
@@ -1102,6 +1122,33 @@ for(const [key,input] of Object.entries(usbInputs))input.onchange=async()=>{
   try{showUsb(await api('usb',{key,value}))}
   catch(e){message(e.message);usbHint.hidden=false;usbHint.textContent='无法确认设置，请刷新后查看。'}
   finally{invalidateUsb();saving=false;renderDevices();refresh()}
+}
+
+function transportSummary({usb,preview}){
+  const names={preflight:'准备检查',export:'导出',import:'接收',releaseSource:'源端归还',releaseTarget:'接收端归还',receipt:'回执核对',persist:'记录保存',relay:'数据中继'}
+  const total=usb.bytes.toSource+usb.bytes.toTarget
+  const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
+  const stages=Object.entries(usb.stages).filter(([,s])=>s.count)
+  const lines=[`USB 双向传输 ${size(total)} · 待核实归还 ${usb.pendingCleanup} · 清理重试 ${usb.cleanupRetries}`]
+  if(usb.lastFailure)lines.push(`最近失败：${names[usb.lastFailure]} · 丢弃 ${usb.droppedFrames} 帧`)
+  if(stages.length)lines.push('最近一次耗时：'+stages.map(([k,s])=>`${names[k]} ${s.lastMs} ms`).join(' · '))
+  if(!preview.activeViewers)return [...lines,'当前没有实时观看。']
+  const incoming=preview.sources.reduce((sum,s)=>sum+s.sourceBytes,0)
+  const viewers=preview.sources.flatMap(s=>s.viewers)
+  const outgoing=viewers.reduce((sum,v)=>sum+v.bytes,0)
+  const dropped=viewers.reduce((sum,v)=>sum+v.dropped.congestion+v.dropped.waitingKey,0)
+  lines.push(`${preview.activeSources} 路画面 · ${preview.activeViewers} 个观看连接 · 接收 ${size(incoming)} · 转发 ${size(outgoing)} · 跳过 ${dropped} 帧`)
+  return lines
+}
+const readStats=el('#read-stats'),statsResult=el('#stats-result')
+readStats.onclick=async()=>{
+  readStats.disabled=true;statsResult.textContent='正在读取…'
+  try{
+    const lines=transportSummary(await api('diagnostics'))
+    statsResult.replaceChildren(...lines.map(text=>node('p','',text)))
+    readStats.textContent='刷新统计'
+  }catch(e){statsResult.textContent=e.message}
+  finally{readStats.disabled=false}
 }
 
 function switchView(next){

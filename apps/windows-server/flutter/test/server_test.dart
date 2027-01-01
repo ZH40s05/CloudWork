@@ -91,6 +91,25 @@ class Host {
 }
 
 void main() {
+  testWidgets('本机 USB 修复只在异常时显示，不触发开关', (t) async {
+    final host = Host(t);
+    await host.launch(const Size(800, 500));
+    await host.update({'installed': true, 'guideDone': true});
+    await host.navigate('service');
+    final button = find.byTooltip('重新安装 USB 组件');
+    expect(button, findsNothing);
+    await host.update({'usbIssue': 'USB 服务未运行'});
+    await host.tap(button);
+    expect(host.messages.last['action'], 'retryUsb');
+    await host.update({'busy': true});
+    expect(t.widget<IconButton>(find.ancestor(of: button, matching: find.byType(IconButton))).onPressed, isNull);
+    await host.update({'busy': false, 'usbIssue': '', 'receiverFailed': true});
+    expect(button, findsNothing);
+    await host.tap(find.byTooltip('重新安装 USB 接收主控'));
+    expect(host.messages.last['action'], 'retryReceiver');
+    await host.update({'receiverFailed': false});
+    expect(find.byTooltip('重新安装 USB 接收主控'), findsNothing);
+  });
   for (final (size, dpi) in [
     (const Size(800, 500), 1.25),
     (const Size(920, 600), 1.5),

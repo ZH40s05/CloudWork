@@ -28,6 +28,12 @@ function renderMetrics(box,d,tab){
   box.className='metrics'
   const el=(tag,cls,text)=>node(tag,cls,text), dim=text=>el('small','',text)
   const server=d===null
+  if(d?.platform==='android'&&d.online&&!d.paused){
+    const power=batteryText(d.power),mobile=el('dl','mt-list')
+    mobile.append(el('dt','','系统'),el('dd','','Android'))
+    if(power)mobile.append(el('dt','','电池'),el('dd','',power))
+    box.append(mobile);return
+  }
   if(!server&&(!d.online||d.paused||!d.monitor)){
     box.append(el('p','mt-empty',!d.online?'设备离线':d.paused?'已暂停':'暂无监控数据'));return
   }

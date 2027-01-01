@@ -134,7 +134,7 @@ test('查询失败或提交遇到冲突、超时和无效回执不重放，要�
   }
 })
 
-test('电量按设备和新鲜度显示，旧版未充电不推断为放电',()=>{
+test('电量按设备和新鲜度显示，旧版未充电不推断为放电，手机不显示桌面功能',()=>{
   const p=panel(),card=p.hostButton(host.id),power=card.querySelector('.power')
   const monitor={ageMs:0,info:{battery:0,batteryState:'discharging',batteryWatts:3.5}}
   const show=extra=>p.fillHost(card,p.summarize({...host,monitor,...extra}))
@@ -143,7 +143,11 @@ test('电量按设备和新鲜度显示，旧版未充电不推断为放电',()=
   for(const extra of [{online:false},{paused:true},{monitor:null},{access:{master:true,ssh:false}},{monitor:{...monitor,ageMs:16000}}]){
     show(extra);assert.ok(power.hidden);assert.equal(power.textContent,'')
   }
-  show({monitor:{ageMs:0,info:{battery:46,batteryState:'charging'}}});assert.equal(power.textContent,'46% · 充电中')
+  const phone={...host,platform:'android',access:{master:true,ssh:false},capabilities:['command'],monitor:null,power:{battery:46,batteryState:'charging'}}
+  show(phone);assert.equal(power.textContent,'46% · 充电中');assert.ok(card.children[1].hidden&&card.children[2].hidden)
+  const detail=p.deviceCard(phone);assert.match(text(detail),/46% · 充电中/)
+  for(const action of ['性能','网络','USB 设备','观看与控制'])assert.equal(find(detail,action),undefined)
+  show({});assert.ok(!card.children[1].hidden&&!card.children[2].hidden)
 })
 
 test('升级进度保持在线状态和操作入口，安装掉线后要等待重连核验，失败显示原因',async()=>{

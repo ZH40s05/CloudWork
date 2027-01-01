@@ -10,9 +10,19 @@ function avcCodec(bytes){
 }
 
 // A dedicated canvas belongs to this subscription until close(). No shared credentials or frame cache.
-export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurface=false,singleFrame=false,retainFrame=false,connectSocket=url=>new WebSocket(url)}={}){
+export function openPreview({canvas,url,ticket,onError,onState,onSize,onPressure,stableSurface=false,singleFrame=false,retainFrame=false,connectSocket=url=>new WebSocket(url)}={}){
   let ws,ctx,decoder,codec,width,height,seq,ts,state,timer,retry
-  let switching=false,ready=false,closed=false,pts=0,lag=0,outstanding=0,lastArrival=0,lastRequest=-Infinity
+  let switching=false,ready=false,closed=false,pts=0,lag=0,lastArrival=0,lastRequest=-Infinity
+  const started=performance.now(),pending=new Map() // at most six numeric PTS/arrival pairs
+  let lastShown,recoveryStart
+  const stats={receivedFrames:0,receivedBytes:0,keyframes:0,keyRequests:0,displayedFrames:0,
+    peakDecodeQueue:0,peakOutstanding:0,peakLagMs:0,firstFrameMs:null,lastFrameIntervalMs:null,
+    maxFrameIntervalMs:0,lastDecodeMs:null,maxDecodeMs:0,lastRecoveryMs:null,maxRecoveryMs:0,
+    resets:{sequence:0,size:0,clock:0,queue:0,lag:0},dropped:{waitingKey:0,stale:0,retired:0}}
+  function diagnostics(){
+    return {...stats,resets:{...stats.resets},dropped:{...stats.dropped},
+      decodeQueue:decoder?.decodeQueueSize??0,outstanding:pending.size}
+  }
   function notify(callback,value){try{callback?.(value)}catch{ /* Consumer callbacks cannot interrupt cleanup. */ }}
   function setState(next){
     if(next!==state){state=next;notify(onState,next)}
@@ -43,6 +53,19 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
       }
     }else if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
     ctx.drawImage(image,0,0,canvas.width,canvas.height)
+    const now=performance.now()
+    stats.displayedFrames++
+    if(lastShown===undefined)stats.firstFrameMs=Math.round(now-started)
+    else{
+      stats.lastFrameIntervalMs=Math.round(now-lastShown)
+      stats.maxFrameIntervalMs=Math.max(stats.maxFrameIntervalMs,stats.lastFrameIntervalMs)
+    }
+    if(recoveryStart!==undefined){
+      stats.lastRecoveryMs=Math.round(now-recoveryStart)
+      stats.maxRecoveryMs=Math.max(stats.maxRecoveryMs,stats.lastRecoveryMs)
+      recoveryStart=undefined
+    }
+    lastShown=now
     shownW=width;shownH=height
     switching=false;clearTimeout(timer);clearTimeout(retry)
     if(resized)notify(onSize,{width,height})
@@ -50,7 +73,8 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
   }
   function releaseDecoder(){
     discardHeld()
-    const old=decoder;decoder=null;outstanding=0
+    const old=decoder;decoder=null
+    stats.dropped.retired+=pending.size;pending.clear()
     try{old?.close()}catch{}
   }
   function finish(message){
@@ -72,14 +96,15 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
     clearTimeout(retry)
     if(closed||(state!=='waiting'&&state!=='recovering'))return
     const now=performance.now()
-    if(now-lastRequest>=1100){
-      try{ws.send(JSON.stringify({op:'key'}));lastRequest=now}
-      catch{return finish('请求关键帧失败。')}
-    }
+    const remaining=1100-(now-lastRequest)
+    if(remaining>0){retry=setTimeout(requestKey,Math.ceil(remaining));return}
+    try{ws.send(JSON.stringify({op:'key'}));lastRequest=now;stats.keyRequests++}
+    catch{return finish('请求关键帧失败。')}
     // A static desktop might otherwise never produce another frame.
     retry=setTimeout(requestKey,2000)
   }
   function waitForKey(deferRequest=false){
+    if(lastShown!==undefined)recoveryStart??=performance.now()
     releaseDecoder();seq=ts=undefined;lag=0
     if(state==='waiting'||state==='recovering')return
     deadline('未收到可解码的画面，请检查设备状态。')
@@ -104,9 +129,14 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
       output(image){
         try{
           if(closed||decoder!==current)return
-          outstanding--
-          // decodeQueueSize does not include frames already submitted to the hardware decoder.
-          if(pts-image.timestamp>500000)return
+          const stamp=image.timestamp??pending.keys().next().value
+          if(!pending.has(stamp))return
+          stats.lastDecodeMs=Math.round(performance.now()-pending.get(stamp))
+          stats.maxDecodeMs=Math.max(stats.maxDecodeMs,stats.lastDecodeMs)
+          pending.delete(stamp)
+          // Retire old output sooner on deep queues. A 4 FPS decoder may lag one
+          // frame (~250 ms plus jitter) on every output, even on a healthy link.
+          if(pts-stamp>(pending.size>=2?250000:500000)){stats.dropped.stale++;return}
           // A capture reset may yield an opaque black IDR. Give its successor
           // one short interval, but still show a genuinely black static desktop.
           if(stableSurface&&shownW&&(width!==shownW||height!==shownH)&&typeof OffscreenCanvas==='function'&&image.clone&&black(image)){
@@ -132,28 +162,44 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
     // No description: WebCodecs expects Annex B with in-band SPS and PPS.
     current.configure({codec,codedWidth:width,codedHeight:height,optimizeForLatency:true})
   }
-  function receive(frame){
+  function receive(frame,length){
     if(singleFrame&&seq!==undefined)return
     const now=performance.now()
     // Sequence and capture clock wrap independently at 2^32. Compare elapsed time, never wall clocks.
     const delta=ts===undefined?0:(frame.timestamp-ts)>>>0
-    let reset=false
+    let reset
+    stats.receivedFrames++;stats.receivedBytes+=length
+    if(frame.key)stats.keyframes++
     if(decoder){
       lag=Math.max(0,lag+now-lastArrival-delta)
-      reset=frame.seq!==((seq+1)>>>0)||frame.width!==width||frame.height!==height||
-          decoder.decodeQueueSize>=3||outstanding>=6||lag>500||delta>0x7fffffff
-      if(reset&&!frame.key){waitForKey();return}
+      stats.peakLagMs=Math.max(stats.peakLagMs,Math.round(lag))
+      stats.peakDecodeQueue=Math.max(stats.peakDecodeQueue,decoder.decodeQueueSize)
+      // WebCodecs no longer counts work submitted to hardware in decodeQueueSize.
+      if(frame.seq!==((seq+1)>>>0))reset='sequence'
+      else if(frame.width!==width||frame.height!==height)reset='size'
+      else if(delta>0x7fffffff)reset='clock'
+      else if(decoder.decodeQueueSize>=3||pending.size>=6)reset='queue'
+      else if(lag>350)reset='lag'
+      if(reset){
+        stats.resets[reset]++
+        if(reset==='queue'||reset==='lag')notify(onPressure,reset)
+        if(closed)return
+        if(!frame.key){stats.dropped.waitingKey++;waitForKey();return}
+        if(lastShown!==undefined)recoveryStart??=now
+      }
     }
     if(frame.key){
       const profile=avcCodec(frame.data)
       if(!decoder||reset||codec!==profile)configure(frame,profile)
     }
-    if(!decoder)return // Never feed deltas across a broken prediction chain.
+    if(!decoder){stats.dropped.waitingKey++;return} // Never feed deltas across a broken chain.
     pts+=ts===undefined?1:Math.max(1,delta)*1000
     seq=frame.seq;ts=frame.timestamp;lastArrival=now
-    outstanding++
+    pending.set(pts,now)
+    stats.peakOutstanding=Math.max(stats.peakOutstanding,pending.size)
     const current=decoder
     current.decode(new EncodedVideoChunk({type:frame.key?'key':'delta',timestamp:pts,data:frame.data}))
+    stats.peakDecodeQueue=Math.max(stats.peakDecodeQueue,current.decodeQueueSize??0)
     if(singleFrame&&!closed){
       clearTimeout(retry)
       current.flush?.().catch(()=>{if(decoder===current)finish('无法解码截图。')})
@@ -192,10 +238,10 @@ export function openPreview({canvas,url,ticket,onError,onState,onSize,stableSurf
           ready=true;waitForKey(true);return
         }
         if(!(data instanceof ArrayBuffer))return finish('预览数据格式错误。')
-        receive(parseFrame(new Uint8Array(data)))
+        receive(parseFrame(new Uint8Array(data)),data.byteLength)
       }catch{finish('画面数据无效或浏览器不支持此编码。')}
     }
   }
   queueMicrotask(connect)
-  return {close:()=>finish()}
+  return {close:()=>finish(),diagnostics}
 }

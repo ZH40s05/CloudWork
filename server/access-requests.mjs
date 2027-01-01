@@ -15,7 +15,7 @@ export const accessTool={name:'request_access',
 const supported=p=>!!(p?.accessRequests&&p.enabled&&p.policy?.master&&p.policy.ssh&&!p.temporary&&
   !p.restrict&&!p.paused&&(!p.dev||p.devVisible===true)&&p.socket.readyState===1&&!p.handoff?.())
 const eligible=p=>supported(p)&&p.allowAccessRequests!==false
-const available=p=>p.dev?['cua','foreground']:capabilities
+const available=p=>(p.dev?['cua','foreground']:capabilities).filter(k=>p.available?.[k]!==false)
 const active=r=>r.state==='pending'||r.state==='applying'
 const ready=(p,key)=>accessEnabled(p.policy,key)&&(key==='usb'||key==='usbReceive'
   ?!!(p.usbEnabled&&!p.usbPaused&&(key==='usb'?p.usb.canExport:p.usb.canImport))

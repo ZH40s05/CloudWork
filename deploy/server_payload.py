@@ -1,0 +1,26 @@
+"""Runtime files shared by all Hub targets. Platform launchers and SDKs are staged separately."""
+
+MODULES = [
+    'packages/protocol/device-channel.mjs', 'server/transport/device-calls.mjs',
+    'packages/protocol/browser.mjs',
+    'server/hub.mjs', 'server/enrollment.mjs', 'server/permissions.mjs',
+    'server/access-requests.mjs', 'server/usb.mjs', 'server/ssh.mjs',
+    'packages/protocol/ssh.mjs', 'packages/protocol/usb.mjs', 'packages/protocol/usb-endpoint.mjs',
+    'server/advertise.mjs', 'server/sessions.mjs', 'server/cua-0.59.3.json',
+    'server/identity.mjs', 'server/client-update.mjs', 'server/legacy-update.mjs',
+    'server/update-cache.mjs', 'packages/protocol/update-transfer.mjs',
+    'server/files.mjs', 'packages/protocol/file-store.mjs', 'packages/protocol/file-transfer.mjs',
+    'server/monitor.mjs', 'server/metrics.js', 'server/metrics.css',
+    'packages/monitor/monitor.mjs', 'packages/monitor/monitor.ps1',
+    'server/usb-view.js', 'server/usb-view.css', 'server/preview.mjs',
+    'server/preview-view.js', 'server/preview-view.css', 'packages/protocol/preview.mjs',
+    'packages/preview-sdk/preview.mjs', 'packages/preview-sdk/README.md', 'server/names.mjs',
+    'server/login.html', 'server/admin.mjs', 'server/index.html',
+    'packages/protocol/policy.mjs', 'packages/protocol/discovery.mjs', 'packages/update.mjs',
+    'packages/protocol/usb-windows-names.mjs',
+    'server/local-usb.mjs',
+    'server/core/capabilities.mjs',
+    'server/core/negotiate.mjs',
+    'server/core/lifecycle.mjs',
+    'server/transport/usb-rpc.mjs',
+]

@@ -1,6 +1,24 @@
 import {randomUUID} from 'node:crypto'
 
 export const flags=['master','ssh','cua','foreground','usb','usbReceive']
+// New devices identify their command dialect and optionally report a local ceiling.
+// Legacy clients did not send either field. Neither can grant a permission.
+export function deviceProfile(msg,dev){
+  const platform=['linux','darwin','win32'].includes(msg.platform)?msg.platform:undefined
+  const traits=platform?{platform,shell:platform==='win32'?'powershell':'sh',
+    ...(['arm64','x64'].includes(msg.arch)?{arch:msg.arch}:{})}:{}
+  const permitted=k=>msg.available===undefined||msg.available?.[k]===true
+  const usb=!dev&&platform!=='darwin'
+  const available={cua:permitted('cua'),foreground:permitted('cua')&&permitted('foreground'),
+    usb:usb&&permitted('usb'),usbReceive:usb&&permitted('usbReceive')}
+  return {traits,available,windowsUpdates:msg.platform===undefined||platform==='win32'}
+}
+
+export function supportedChange(peer,key,value){
+  if(key==='mode')return value==='terminal'||(value==='background'?peer.available.cua:peer.available.foreground)
+  return value!==true||peer.available[key]!==false
+}
+
 export function validChange(version,key,value){
   if(version!==2)return flags.includes(key)&&typeof value==='boolean'
   if(key==='mode')return ['terminal','background','full'].includes(value)

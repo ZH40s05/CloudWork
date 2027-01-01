@@ -12,7 +12,7 @@ async function runMaintenance(app,operation,start=spawn){
   const file=join(app,'CloudWorkUsbHelper.exe')
   const {usbMaintenanceSha256}=JSON.parse(readFileSync(join(app,'package.json'),'utf8'))
   if(createHash('sha256').update(readFileSync(file)).digest('hex')!==usbMaintenanceSha256)
-    throw Error('USB 助手版本与客户端不匹配，请使用完整安装包。')
+    throw Error('USB 系统服务版本与客户端不匹配，请使用完整安装包。')
   const args=operation==='install'?['--install','--app',app]:['--uninstall']
   const child=start(file,args,{cwd:app,windowsHide:true,stdio:'ignore',shell:false})
   const [code]=await once(child,'exit')
@@ -28,11 +28,11 @@ function maintenanceError(code){
 export async function maintainUsb(app,operation,start){
   const code=await runMaintenance(app,operation,start)
   if(code!==0)return maintenanceError(code)
-  return operation==='install'?'USB 助手已安装。':'USB 助手已移除。'
+  return operation==='install'?'USB 系统服务已安装。':'USB 系统服务已移除。'
 }
 
-// A local off→on gesture is the only provisioning trigger. Never promote a transient
-// pipe error to a service repair or replace an existing controller.
+// Only explicit local enable or retry can provision a controller. A retry must not
+// turn an unresponsive pipe into service installation or replace an existing controller.
 export async function prepareReceiver(app,pipe,current,{inspect=windowsUsbState,start=spawn,install=runMaintenance,
   installed=()=>!process.env.ProgramFiles||existsSync(join(process.env.ProgramFiles,'CloudWork','CloudWorkUsbHelper.exe'))}={}){
   let state=await inspect(pipe)
@@ -42,7 +42,7 @@ export async function prepareReceiver(app,pipe,current,{inspect=windowsUsbState,
     if(state==='missing'&&code!==0)throw Error(maintenanceError(code))
   }
   if(state==='ready'||!current())return
-  if(state!=='controller')throw Error('USB 助手未响应，请在托盘菜单中检查 USB 组件。')
+  if(state!=='controller')throw Error('USB 系统服务未响应，请在托盘菜单中检查 USB 组件。')
   const child=start(join(app,'CloudWork.exe'),['--receiver-enable'],{cwd:app,windowsHide:true,stdio:'ignore',shell:false})
   const [code]=await once(child,'exit')
   if(code===3)throw Error('已取消管理员授权。')

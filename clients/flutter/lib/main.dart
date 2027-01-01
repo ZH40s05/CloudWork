@@ -106,6 +106,8 @@ class _PanelState extends State<Panel> {
 
   String guestMode = 'full';
   bool? shareReady, receiveReady;
+  String usbIssue = '';
+  bool usbMaintaining = false, receiverFailed = false;
   int usbCleanupIssues = 0;
   bool get draft => idle && assisting;
   bool get guest => temporary || draft;
@@ -466,7 +468,11 @@ class _PanelState extends State<Panel> {
             hiddenDuringAttempt = true;
           }
           if (visible && !wasVisible && onList) scan();
+        case 'usbMaintenance':
+          usbIssue = m['issue'] as String? ?? '';
+          usbMaintaining = m['busy'] == true;
         case 'status':
+          receiverFailed = m['receiverFailed'] == true;
           shareReady = m['usbExportReady'] as bool?;
           receiveReady = m['usbReady'] as bool?;
           final previous = temporary;
@@ -1489,6 +1495,13 @@ class _PanelState extends State<Panel> {
     final missing =
         live &&
         ((share && shareReady == false) || (receive && receiveReady == false));
+    final repair = !portable && !temporary && !draft && showUsb;
+    Widget retry(String hint, String action) => IconButton(
+      tooltip: hint,
+      icon: const Icon(Icons.refresh_rounded, size: 19),
+      color: link,
+      onPressed: usbMaintaining || busy ? null : () => send(action),
+    );
     const section = TextStyle(
       fontWeight: FontWeight.w600,
       fontSize: 14,
@@ -1588,6 +1601,9 @@ class _PanelState extends State<Panel> {
             icon: Icons.north_east_rounded,
             value: share,
             accent: accent,
+            detail: repair && usbIssue.isNotEmpty
+                ? retry('$usbIssue · 重新安装 USB 组件', 'retryUsb')
+                : null,
             change: locked ? null : () => change('usb', !share),
           ),
           rule(),
@@ -1596,6 +1612,10 @@ class _PanelState extends State<Panel> {
             icon: Icons.south_west_rounded,
             value: receive,
             accent: accent,
+            detail: repair && usbIssue.isEmpty &&
+                    (receiverFailed || (live && receive && receiveReady == false))
+                ? retry('重新安装 USB 接收主控', 'retryReceiver')
+                : null,
             change: locked ? null : () => change('usbReceive', !receive),
           ),
         ],

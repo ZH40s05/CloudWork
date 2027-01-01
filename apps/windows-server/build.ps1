@@ -16,12 +16,12 @@ try {
       [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry($pair.Key),(Join-Path $PSScriptRoot ('build/'+$pair.Value)))
     }
   } finally { $zip.Dispose() }
-  & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 /target:winexe /win32icon:../../clients/windows/CloudWork.ico /platform:x64 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:build/Microsoft.Web.WebView2.Core.dll /r:build/Microsoft.Web.WebView2.WinForms.dll /resource:desktop.js,desktop.js /out:build/CloudWorkServer.exe ServerApp.cs
+  & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 /target:winexe /win32icon:../../clients/windows/CloudWork.ico /platform:x64 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.ServiceProcess.dll /r:System.Web.Extensions.dll /r:build/Microsoft.Web.WebView2.Core.dll /r:build/Microsoft.Web.WebView2.WinForms.dll /resource:desktop.js,desktop.js /out:build/CloudWorkServer.exe /define:CLOUDWORK_HUB ServerApp.cs (Resolve-Path -LiteralPath '../../packages/windows-usb/Receiver.cs').Path
   if ($LASTEXITCODE) { throw 'Windows server UI compilation failed' }
   & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 /target:winexe /win32icon:../../clients/windows/CloudWork.ico /platform:x64 /optimize+ /out:build/PrepareUpgrade.exe PrepareUpgrade.cs
   if ($LASTEXITCODE) { throw 'Windows setup helper compilation failed' }
   $hashes = [ordered]@{}
-  foreach ($file in @('ServerApp.cs','PrepareUpgrade.cs','build/PrepareUpgrade.exe','desktop.js','build.ps1','../../clients/windows/CloudWork.ico','build/CloudWorkServer.exe')) {
+  foreach ($file in @('ServerApp.cs','../../packages/windows-usb/Receiver.cs','PrepareUpgrade.cs','build/PrepareUpgrade.exe','desktop.js','build.ps1','../../clients/windows/CloudWork.ico','build/CloudWorkServer.exe')) {
     $hashes[$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
   }
   $hashes | ConvertTo-Json | Set-Content -Encoding Ascii 'build/desktop.inputs.json'

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
 import {PassThrough} from 'node:stream'
 import {once} from 'node:events'
-import {mkdtempSync,readFileSync,realpathSync,rmSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomBytes,randomUUID} from 'node:crypto'
@@ -18,7 +18,7 @@ function fixture(t,options={}){
     client={readyState:1,ui,terminate(){ui.closed(true)}};ui.paired(manual);return client
   },...options})
   t.after(async()=>{await ctl.command({action:'quit'});assert.equal(realpathSync(dir),dir);rmSync(dir,{recursive:true})})
-  return {events,ctl,get ui(){return client.ui},status:()=>events.findLast(e=>e.type==='status')}
+  return {dir,events,ctl,get ui(){return client.ui},status:()=>events.findLast(e=>e.type==='status')}
 }
 
 test('实际行管道：权限仍在等待 UAC 时可暂停、断开，迟到授权不会生效',{timeout:3000},async t=>{
@@ -39,7 +39,7 @@ test('实际行管道：权限仍在等待 UAC 时可暂停、断开，迟到授
 
 test('完整控制和 USB 占用阻止更新接管，释放后才安装',{timeout:5000},async t=>{
   let installs=0
-  const f=fixture(t,{query:async()=>({tag_name:'v9.0.0'}),idle:()=>true,downloadInstaller:async()=>42,install:async()=>{installs++}})
+  const f=fixture(t,{platform:'win32',query:async()=>({tag_name:'v9.0.0'}),idle:()=>true,downloadInstaller:async()=>42,install:async()=>{installs++}})
   await f.ctl.command({action:'connect',url:address})
   f.ui.previewStatus({supported:true,viewers:1})
   assert.equal(f.status().upgradeBusy,true)
@@ -48,6 +48,26 @@ test('完整控制和 USB 占用阻止更新接管，释放后才安装',{timeou
   f.ui.usbBusy(true);f.ui.previewStatus({supported:true,viewers:0});assert.equal(f.status().upgradeBusy,true)
   await f.ctl.command({action:'disconnect'});assert.equal(f.status().upgradeBusy,true)
   f.ui.usbBusy(false);assert.equal(f.status().upgradeBusy,false);await check;assert.equal(installs,1)
+})
+
+test('断线清理失败的占用只可由原日志中的完整回执解除，不影响其他连接',async t=>{
+  const f=fixture(t),first=randomUUID(),second=randomUUID(),other=randomUUID()
+  await f.ctl.command({action:'connect',url:address})
+  const a=f.ui,dir=join(f.dir,'device'),journal=join(dir,'usb-recovery-'+ 'a'.repeat(64)+'.json')
+  mkdirSync(dir,{recursive:true});a.usbBusy(true)
+  await f.ctl.command({action:'disconnect'});a.usbBusy(true,{journal,ids:[first,second]})
+  await f.ctl.command({action:'connect',url:address})
+  const cycle=()=>{f.ui.usbBusy(true);f.ui.usbBusy(false);return f.status().upgradeBusy}
+  const done=id=>({id,done:true})
+  writeFileSync(join(dir,'usb-recovery-'+ 'b'.repeat(64)+'.json'),JSON.stringify([done(first),done(second)]))
+  assert.equal(cycle(),true,'同一标识出现在其他日志中不作数')
+  for(const content of ['{','[]',JSON.stringify([done(first),done(other)]),JSON.stringify([done(first),done(first)]),
+    JSON.stringify([done(first),{id:second,done:false}]),JSON.stringify([done(first),done(second),{id:other}])]){
+    writeFileSync(journal,content);assert.equal(cycle(),true)
+  }
+  writeFileSync(journal,JSON.stringify([done(second),done(first)]))
+  f.ui.usbBusy(true);assert.equal(f.status().upgradeBusy,true,'当前活动会话不能被历史回执解锁')
+  f.ui.usbBusy(false);assert.equal(f.status().upgradeBusy,false)
 })
 
 test('原生托盘恢复不重放未完成的换服和首次绑定',()=>{

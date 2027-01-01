@@ -1,4 +1,4 @@
-# CloudWork Server · Linux x64 · 0.5.22
+# CloudWork Server · Linux · 0.5.22
 
 解压后进入 `cloudwork-server` 目录，以普通用户启动。包内已附 Node.js 24.22.3 和依赖。
 
@@ -149,7 +149,7 @@ Linux 服务器自身也是可选端点。在「服务器设置」中分别控�
 
 USB/IP 代码、helper、服务 unit 和 Windows 运行库均属于 CloudWork 发布包的一部分，运行期不从网络下载或另行安装 usbip。Linux 导入需要系统已有 `vhci-hcd`；导出需要 `usbip-host`。CloudWork 通过受限 helper 按需管理应用内置能力，不提升普通用户权限，也不应将 USB/IP 原生端口暴露到不可信网络。Windows 包内随附 CloudWork 编译的 USB/IP 助手源码绑定产物和七个经审阅的签名驱动，由助手直接调用 SetupAPI/DeviceIoControl；不启动或安装独立的 `usbip`/`usbipd` 产品服务。可执行文件存在不代表驱动或权限就绪。
 
-Windows 安装包自带独立 USB 助手。右键托盘图标，进入「USB 组件」检查状态；安装、修复或移除助手时，先断开连接，再在本机确认管理员授权。首次开启「接收远端 USB 设备」时，系统按需提示安装接收主控。普通客户端升级、卸载均保留已安装的助手。
+Windows 服务端与普通客户端内置相同的 USB 组件。只做中继无需安装系统驱动。需要本机参与时，在本机托盘选择「本机 USB 组件」（服务端）或「USB 组件」（客户端）。维护共用的系统服务前，先归还设备、断开客户端并停止本机服务端。仅在本机明确同意后才申请管理员授权。普通升级、卸载保留系统服务。
 
 **从旧版升级**：仅当 Linux 服务器本机也要导出或接收 USB 时，才需要支持 `cleanupV: 2` 的系统助手。仅替换应用目录不会更新它。先归还全部租约并确认原机设备恢复，再由管理员按下文步骤更新助手。Windows 客户端之间经 Hub 中继不要求 Linux 本机启用 USB。
 
@@ -181,10 +181,14 @@ CloudWork 不注册或启动监听所有 IPv4 接口的独立 `usbipd` unit；Li
 
 0.5.13 增加 `file_push`、`file_pull` 和 `browser_upload`。两端交换目录默认为各自用户的 `Downloads/CloudWork`，可通过 `CW_FILE_ROOT`（服务器）与 `CW_DEVICE_FILE_ROOT`（客户端）分别设置。普通文件传输需开启终端权限。浏览器上传从服务器交换目录取文件，需启用浏览器授权并在升级后重新加载扩展，详见上述指南。
 
-### OpenSSH 后台命令
+### SSH 后台命令
 
-Linux 服务器需安装 `/usr/bin/ssh`（Debian/Ubuntu 的 `openssh-client`）。0.5.22 长期绑定和临时协助均可通过签名验证的 WSS 提供 `ssh_exec`。本机明文调试连接不提供 SSH；临时协助还要求双端支持权限协议 V2。选择「仅终端」不会限制终端命令的能力。
+已发布的 v0.5.9 Linux 服务端需要系统 `/usr/bin/ssh`。跨平台开发版改用内置 ssh2，服务端和设备端均不依赖系统 SSH 工具；管理员另行使用 SSH 隧道访问管理页不受此变化影响。
 
-重新选机后调用 `ssh_exec`，例如 `{"command":"Get-PnpDevice -PresentOnly -Class Ports | Select-Object FriendlyName,Status | ConvertTo-Json -Compress","timeoutMs":10000}`。命令以非交互 Windows PowerShell 运行，工作目录为用户主目录，不保留上次的变量或目录。每台设备同时执行一条 SSH 命令，与 CUA 独立。返回 `exitCode`、`stdout`、`stderr`、`timedOut`、`truncated`；标准输出和错误各保留前 32 KiB，默认 30 秒，可设 1–60 秒。暂停、断线、撤销设备或协助到期将中断通道并尝试停止命令，不能撤销已产生的副作用，不要自动重放。
+长期绑定和临时协助均可通过签名验证的 WSS 提供 `ssh_exec`。本机明文调试连接不提供 SSH；临时协助还要求双端支持权限协议 V2。选择「仅终端」不会限制终端命令的能力。
 
-Linux 端调用系统 OpenSSH，通过一次性本机回环端口桥接到现有设备连接。Windows 端使用 ssh2 在内存中接受一次 exec，由配对通道交换临时 Ed25519 公钥，严格核验主机密钥。无需 Windows OpenSSH Server、系统账号配置或新防火墙规则。不提供交互终端、SFTP 或端口转发。
+先用 `select_device` 确认设备。跨平台开发版会返回 `platform` 和 `shell`，旧设备可能没有这两个字段。Windows 使用非交互 PowerShell，例如 `{"command":"Get-Location","timeoutMs":10000}`；Linux 和 macOS 使用 `/bin/sh`，例如 `{"command":"pwd","timeoutMs":10000}`。
+
+每条命令都从当前用户的主目录启动，不保留上次的变量或目录。每台设备同时执行一条 SSH 命令，与 CUA 独立。返回 `exitCode`、`stdout`、`stderr`、`timedOut`、`truncated`；标准输出和错误各保留前 32 KiB，默认 30 秒，可设 1–60 秒。暂停、断线、撤销设备或协助到期将中断通道并尝试停止命令，不能撤销已产生的副作用，不要自动重放。
+
+跨平台双端通过已有的配对通道交换临时 Ed25519 公钥，核验主机密钥，在内存中建立单次 exec 通道。设备无需 SSH Server、系统账号配置或新防火墙规则。不提供交互终端、SFTP 或端口转发。

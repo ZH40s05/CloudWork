@@ -61,6 +61,27 @@ export function previewRouter({live,now,json,management}){
   function trusted(p){
     return live.get(p.id)===p.peer&&open(p.peer.socket)&&p.peer.enabled&&p.peer.policy.ssh&&!p.peer.handoff?.()&&now()<p.until
   }
+  // Live counters only: no peer identifiers, tickets, frames or disconnected history.
+  // One source per group, at most 32 open viewers, four per group.
+  function diagnostics(){
+    const sources=[],seen=new Set()
+    let activeViewers=0
+    for(const {p} of viewers.values()){
+      if(seen.has(p)||!open(p.source)||!trusted(p))continue
+      seen.add(p)
+      const audience=[]
+      for(const s of p.watchers){
+        const v=viewers.get(s)
+        if(v.cover||!open(s)||v.until<=now()||!v.valid())continue
+        const {dropped,...counts}=v.stats
+        audience.push({...counts,dropped:{...dropped},waitingKey:v.needKey,sending:v.sending})
+      }
+      if(!audience.length)continue
+      activeViewers+=audience.length
+      sources.push({...p.stats,edge:p.edge,viewers:audience})
+    }
+    return {activeSources:sources.length,activeViewers,sources}
+  }
   function describe(peer,budget){
     const p=peer?.preview
     const allowed=!!p?.allowed&&trusted(p)
@@ -168,7 +189,7 @@ export function previewRouter({live,now,json,management}){
     clearTimeout(p.resizeTimer);p.resizeTimer=null
     clearTimeout(p.keyTimer);p.keyTimer=null;clearTimeout(p.startTimer);p.nextKey=p.nextSlow=0
     if(running&&!sourceFailed)notify(p,'stop')
-    const source=p.source;p.source=null;source?.terminate()
+    const source=p.source;p.source=null;p.stats=null;source?.terminate()
   }
   function disable(p,sourceFailed=false){
     if(!p)return
@@ -204,7 +225,9 @@ export function previewRouter({live,now,json,management}){
       return
     }
     clearTimeout(p.keyTimer);p.keyTimer=null
-    p.nextKey=now()+1000;notify(p,'key')
+    // A congested socket cannot use a keyframe until its in-flight write drains.
+    if(![...p.watchers].some(s=>{const v=viewers.get(s);return v.needKey&&!v.sending}))return
+    p.nextKey=now()+1000;p.stats.keyRequests++;notify(p,'key')
   }
   // Detach before the next source frame. Keep only the downstream socket long
   // enough for WebCodecs to drain one IDR; it cannot resume capture or control.
@@ -222,7 +245,8 @@ export function previewRouter({live,now,json,management}){
     // Verify exclusivity on redemption as well as when issuing tickets.
     if(viewers.size>=32||p.watchers.size>=4||(control&&p.controller))throw Error()
     if(control)p.controller=s
-    const v={p,valid,edge,cover,until:now()+(cover?10000:watchTTL),needKey:true,sending:false}
+    const v={p,valid,edge,cover,until:now()+(cover?10000:watchTTL),needKey:true,sending:false,
+      stats:{bytes:0,frames:0,keyframes:0,maxSendMs:0,dropped:{congestion:0,waitingKey:0}}}
     // Static desktops can go minutes without a frame. Expired logins must still stop capture.
     function checkSession(){
       if(!viewers.has(s))return
@@ -261,6 +285,7 @@ export function previewRouter({live,now,json,management}){
   function publish(s,{p}){
     if(p.source||!p.watchers.size)throw Error()
     p.source=s
+    p.stats={sourceBytes:0,sourceFrames:0,keyframes:0,sequenceGaps:0,slowSignals:0,keyRequests:0}
     s.once('close',()=>{if(p.source===s)disable(p,true)})
     p.startTimer=setTimeout(()=>stop(p),ticketTTL).unref()
     p.edge=target(p)
@@ -273,30 +298,49 @@ export function previewRouter({live,now,json,management}){
       if(time-window>=1000){window=time;size=count=0}
       if(++count>120||(size+=raw.length)>8*maxPreviewFrame)throw Error()
       const {key,seq}=parseFrame(raw)
-      if(key){clearTimeout(p.startTimer);clearTimeout(p.keyTimer);p.keyTimer=null}
+      p.stats.sourceBytes+=raw.length;p.stats.sourceFrames++
+      if(key){
+        p.stats.keyframes++
+        clearTimeout(p.startTimer);clearTimeout(p.keyTimer);p.keyTimer=null
+      }
       const gap=last===undefined||seq!==((last+1)>>>0);last=seq
-      let missing=false,slow=false,saved=false
+      if(gap&&p.stats.sourceFrames>1)p.stats.sequenceGaps++
+      let missing=false,blocked=0,saved=false
       for(const viewer of p.watchers){
         const v=viewers.get(viewer)
         if(!open(viewer)||v.until<=time||!v.valid()){remove(viewer);continue}
         // A slow viewer cannot hold back any other viewer. Retain no pending frame;
         // after missing a reference the next decodable frame must be an IDR.
-        if(v.sending||(!v.cover&&viewer.bufferedAmount>0)){v.needKey=slow=true;continue}
-        if(!key&&(v.needKey||gap)){v.needKey=missing=true;continue}
+        if(v.sending||(!v.cover&&viewer.bufferedAmount>0)){
+          v.needKey=true;v.stats.dropped.congestion++;blocked++
+          if(!v.sending)missing=true
+          continue
+        }
+        if(!key&&(v.needKey||gap)){v.stats.dropped.waitingKey++;v.needKey=missing=true;continue}
         if(v.cover){
           if(!saved){saveCover(p,raw);saved=true}
           remove(viewer,true);deliver(viewer,raw)
           continue
         }
         v.started=true;v.needKey=false;v.sending=true
+        const length=raw.length
         viewer.send(raw,{binary:true},error=>{
           v.sending=false
           if(error)remove(viewer)
-          else if(v.needKey&&viewers.has(viewer))requestKey(p)
+          else if(viewers.has(viewer)){
+            v.stats.frames++;v.stats.bytes+=length
+            if(key)v.stats.keyframes++
+            v.stats.maxSendMs=Math.max(v.stats.maxSendMs,now()-time)
+            if(v.needKey)requestKey(p)
+          }
         })
       }
-      if(slow&&time>=p.nextSlow){p.nextSlow=time+1000;send(s,{op:'slow'})}
-      if(missing||slow)requestKey(p)
+      // A source-wide downgrade is expensive. Only signal when ALL live viewers
+      // were blocked on this frame. A cover neither triggers nor vetoes adaptation.
+      if(blocked&&blocked===audience(p)&&time>=p.nextSlow){
+        p.nextSlow=time+1000;p.stats.slowSignals++;send(s,{op:'slow'})
+      }
+      if(missing)requestKey(p)
     }
   }
   function handshake(s,req,isSource){
@@ -335,7 +379,7 @@ export function previewRouter({live,now,json,management}){
     for(const socket of pending)socket.terminate()
     up.close();down.close()
   }
-  return {bind,describe,disable,prune,grant,revoke,authenticate,mint,upgrade,close,report(peer,msg){
+  return {bind,describe,diagnostics,disable,prune,grant,revoke,authenticate,mint,upgrade,close,report(peer,msg){
     const p=peer.preview
     if(!p)return
     if(msg.previewAllowed===true&&trusted(p))p.allowed=true

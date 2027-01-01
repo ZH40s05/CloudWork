@@ -100,9 +100,10 @@ test('桌面：Windows 服务端单行窗控，桌面客户端共享同一主面
     const recipe=read('deploy/'+build)
     assert.match(recipe,/clients\/flutter/);assert.match(recipe,/lib\/main\.dart/)
   }
+  const payload=read('deploy/server_payload.py')
+  for(const file of ['server/index.html','server/login.html'])assert.ok(payload.includes(file))
   for(const build of ['build-server.py','build-windows-server.py']){
-    const recipe=read('deploy/'+build)
-    for(const file of ['server/index.html','server/login.html'])assert.ok(recipe.includes(file))
+    assert.match(read('deploy/'+build),/from server_payload import MODULES/)
   }
 })
 
