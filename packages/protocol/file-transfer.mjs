@@ -1,3 +1,4 @@
+import {traffic} from './traffic-scheduler.mjs'
 import {hex,block,validSize} from './file-store.mjs'
 import {randomUUID} from 'node:crypto'
 const magic=Buffer.from('CWFILE1:'),header=magic.length+36+4
@@ -35,7 +36,10 @@ export function fileLane(socket){
       }
       const abort=()=>finish(null),timer=setTimeout(abort,45000).unref()
       waiting={id,finish};signal.addEventListener('abort',abort,{once:true})
-      try{socket.send(bytes)}catch{abort()}
+      try{
+        if(!payload.data)socket.send(bytes)
+        else if(!traffic(socket).enqueue(null,bytes,()=>waiting?.id===id&&!signal.aborted))abort()
+      }catch{abort()}
     })
   }
   return {receive,ask,stop:()=>waiting?.finish(null)}

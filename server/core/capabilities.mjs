@@ -19,6 +19,7 @@ export function usbDescriptor(value){
   const {platform,protocol,enabled,canImport,canExport,variant,builtin,components}=value
   const descriptor={platform:platform==='win32'?'win32':'linux',protocol,enabled,canImport,canExport,
     lifecycle:value.lifecycle===1?1:0}
+  if(platform==='win32'&&value.cdcV===1)descriptor.cdcV=1
   if(variant==='modern'||variant==='legacy')descriptor.variant=variant
   if(platform==='linux'&&typeof builtin==='boolean')descriptor.builtin=builtin
   if(typeof components?.client==='boolean'&&typeof components.server==='boolean'){

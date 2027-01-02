@@ -12,6 +12,7 @@ MODULES = [
     'packages/protocol/update-transfer.mjs',
     'packages/client-core/files.mjs', 'packages/protocol/file-store.mjs', 'packages/protocol/file-transfer.mjs',
     'packages/protocol/ssh.mjs', 'packages/protocol/usb-endpoint.mjs', 'packages/protocol/usb.mjs',
+    'packages/protocol/traffic-scheduler.mjs',
 ]
 args = args_for('Client')
 if args.ui:

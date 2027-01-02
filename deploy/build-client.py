@@ -28,6 +28,7 @@ modules = ('clients/windows/CloudWork.cmd clients/windows/tray.mjs clients/windo
            'packages/browser-extension/channel.js packages/browser-extension/page.js packages/browser-extension/worker.js '
            'clients/windows/desktop-capture.mjs clients/windows/usb-maintenance.mjs '
            'packages/protocol/usb-windows-names.mjs '
+           'packages/protocol/traffic-scheduler.mjs '
            'packages/client-core/device.mjs packages/client-core/server-trust.mjs packages/client-core/tasks.mjs '
            'packages/monitor/monitor.mjs packages/monitor/monitor.ps1 '
            'packages/client-core/preview.mjs packages/protocol/preview.mjs '

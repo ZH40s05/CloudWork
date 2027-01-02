@@ -6,6 +6,7 @@ MODULES = [
     'server/hub.mjs', 'server/enrollment.mjs', 'server/permissions.mjs',
     'server/access-requests.mjs', 'server/usb.mjs', 'server/ssh.mjs',
     'packages/protocol/ssh.mjs', 'packages/protocol/usb.mjs', 'packages/protocol/usb-endpoint.mjs',
+    'packages/protocol/usb-perf.mjs', 'packages/protocol/usb-cdc.mjs', 'packages/protocol/traffic-scheduler.mjs',
     'server/advertise.mjs', 'server/sessions.mjs', 'server/cua-0.59.3.json',
     'server/identity.mjs', 'server/client-update.mjs', 'server/legacy-update.mjs',
     'server/update-cache.mjs', 'packages/protocol/update-transfer.mjs',

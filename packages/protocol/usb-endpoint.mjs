@@ -143,6 +143,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   let allowReceive=receiveEnabled===true
   const options=commands?{...commands,client:commands.client??'',server:commands.server??'',port,helper,canImport:allowReceive}:{port,helper,canImport:allowReceive}
   const descriptor=usbDescriptor(options)
+  if(descriptor.platform==='win32'&&descriptor.builtin)descriptor.cdcV=1
   const call=(file,args)=>helper?runHelper(helper,args):commands.run(file,args)
   const windows=descriptor.platform==='win32',leases=new Map(),probes=new Map()
   const available=descriptor.builtin||typeof commands?.run==='function'
@@ -338,7 +339,10 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
   function watch(lease,socket){
     lease.socket=socket
     socket.on('error',()=>socket.destroy())
-    socket.on('data',data=>{if(canUse(lease))send?.({binary:frame(lease.id,data)});else void release(lease.id).catch(()=>{})})
+    socket.on('data',data=>{
+      if(canUse(lease))send?.({binary:frame(lease.id,data),leaseId:lease.id,valid:()=>canUse(lease)})
+      else void release(lease.id).catch(()=>{})
+    })
     socket.once('close',()=>{
       if(lease.cancelled||!lease.ready)return
       const notify=canUse(lease)
@@ -395,6 +399,7 @@ export function usbManager({onLeases,enabled=false,receiveEnabled=false,independ
     check(lease)
     const server=createServer(socket=>{
       if(!canUse(lease)||!lease.attachStarted||lease.socket){socket.destroy();return}
+      socket.setNoDelay(true)
       watch(lease,socket)
     })
     lease.server=server

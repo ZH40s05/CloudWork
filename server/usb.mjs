@@ -1,6 +1,10 @@
 import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
-import {usbTools,newLease,unframe,validateUsb} from '../packages/protocol/usb.mjs'
-export function createUsbRouter({live,list,local,journal}={}){
+import {usbTools,newLease,unframe,validateUsb,frame} from '../packages/protocol/usb.mjs'
+import {createCdcBridge} from '../packages/protocol/usb-cdc.mjs'
+import {createUsbPerf} from '../packages/protocol/usb-perf.mjs'
+import {traffic} from '../packages/protocol/traffic-scheduler.mjs'
+export function createUsbRouter({live,list,local,journal,cdc=process.env.CW_USB_CDC??'auto'}={}){
+  const perf=createUsbPerf()
   const leases=new Map(),participants=new Map(),pending=new Map(),closing=new Map()
   const endpoint=id=>{const p=id==='server'?local:live.get(id);return p?.usbEnabled&&!p.usbPaused?p:undefined}
 
@@ -18,7 +22,7 @@ export function createUsbRouter({live,list,local,journal}={}){
     for(const row of Object.values(snapshot.stages)){
       for(const field of ['lastMs','maxMs','totalMs'])row[field]=Math.round(row[field]*100)/100
     }
-    return {...snapshot,pendingCleanup}
+    return {...snapshot,pendingCleanup,requests:perf.snapshot()}
   }
   function begin(name){
     const start=performance.now(),row=stages[name]
@@ -107,6 +111,8 @@ export function createUsbRouter({live,list,local,journal}={}){
     }catch(e){checked(false);throw e}
     checked(true)
     const lease=newLease(args),id=lease.leaseId,ends={source,target,opened:new Set()}
+    ends.inspect=['esp32s3','observe','auto'].includes(cdc)&&!source.temporary&&!target.temporary&&
+      [source,target].every(p=>p.usb.platform==='win32'&&(p.usb.cdcV===1||(cdc!=='auto'&&p.version==='0.6.1')))
     leases.set(id,lease);participants.set(id,ends)
     pending.set(id,new Set([args.source]))
     try{persist()}catch(e){finish(id);throw e}
@@ -135,6 +141,15 @@ export function createUsbRouter({live,list,local,journal}={}){
     if(!lease)throw Error('USB/IP 租约不存在')
     const retry=lease.state==='cleanup_failed'
     if(retry)stats.cleanupRetries++
+    if(ends?.bridge&&journal&&process.env.CW_USB_PERF_LOG==='1'){
+      // Optional latest-only snapshot. Diagnostics must never interfere with device recovery.
+      try{
+        const path=journal+'.perf'
+        writeFileSync(path+'.tmp',JSON.stringify({bridge:ends.bridge.snapshot(),requests:perf.snapshot()}),{mode:0o600,flag:'wx'})
+        renameSync(path+'.tmp',path)
+      }catch{}
+    }
+    ends?.bridge?.close()
     // A guest ID is single-use. Require explicit evidence on both ends even
     // for the first release; never infer native cleanup from a closed channel.
     const verify=retry||ends?.source.temporary||ends?.target.temporary
@@ -183,18 +198,32 @@ export function createUsbRouter({live,list,local,journal}={}){
     if(peer!==ends.source&&peer!==ends.target){stats.droppedFrames++;return false}
     if(ends.closing||!ends.opened.has(ends.target)||endpoint(lease.source)!==ends.source||endpoint(lease.target)!==ends.target||
        !ends.source.usb?.canExport||!ends.target.usb?.canImport){stats.droppedFrames++;return true}
-    const other=peer===ends.source?ends.target:ends.source
-    try{
-      if(other.receiveBinary)other.receiveBinary(packet)
-      else if(other.socket?.readyState!==1){stats.droppedFrames++;return true}
-      else if(other.socket.bufferedAmount>16*1024*1024){
+    const {leaseId}=packet
+    const authorized=()=>!ends.closing&&participants.get(leaseId)===ends&&
+      endpoint(lease.source)===ends.source&&endpoint(lease.target)===ends.target&&ends.source.usb?.canExport&&ends.target.usb?.canImport
+    const send=(other,payload)=>{
+      if(!authorized()||other.socket&&other.socket.readyState!==1){stats.droppedFrames++;return}
+      if(other.receiveBinary)other.receiveBinary({leaseId,payload})
+      else if(!other.socket||!traffic(other.socket).enqueue(leaseId,frame(leaseId,payload),authorized)){
         stats.droppedFrames++;stats.interruptions.backpressure++;stats.lastFailure='relay'
-        void release(packet.leaseId).catch(()=>{});return true
-      }else other.socket.send(data)
-    }catch(e){stats.droppedFrames++;stats.lastFailure='relay';throw e}
-    // Payload handed off at the Hub, not delivery. A local write(false) can mean buffered.
-    const direction=peer===ends.source?'toTarget':'toSource'
-    stats.bytes[direction]=Math.min(Number.MAX_SAFE_INTEGER,stats.bytes[direction]+packet.payload.length)
+        void release(leaseId).catch(()=>{});return
+      }
+      const direction=other===ends.target?'toTarget':'toSource'
+      stats.bytes[direction]=Math.min(Number.MAX_SAFE_INTEGER,stats.bytes[direction]+payload.length)
+    }
+    if(ends.inspect&&ends.bridge===undefined){
+      // Capture the lease, not the first data frame. Recheck grants again at dequeue.
+      ends.bridge=createCdcBridge({forward:b=>send(ends.source,b),deliver:b=>send(ends.target,b),
+        accelerate:cdc!=='observe',onSample:perf.record})
+    }
+    try{
+      if(ends.bridge){
+        if(peer===ends.target)ends.bridge.request(packet.payload)
+        else ends.bridge.response(packet.payload)
+      }else send(peer===ends.source?ends.target:ends.source,packet.payload)
+    }catch(e){
+      stats.droppedFrames++;stats.lastFailure='relay';void release(leaseId).catch(()=>{});throw e
+    }
     return true
   }
   function closed(peer,leaseId,error){

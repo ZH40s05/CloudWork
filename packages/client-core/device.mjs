@@ -1,3 +1,4 @@
+import {traffic} from '../protocol/traffic-scheduler.mjs'
 import {deviceAddress,verifiedTransport} from './server-trust.mjs'
 import {sshEndpoint} from './ssh.mjs'
 import {clientVersion,newer} from '../update.mjs'
@@ -423,7 +424,8 @@ export async function startDevice({dir=process.env.CW_HOME||'.cloudwork',manual,
     onLeases:ui?.usbBusy,isActive:()=>isActive('usb'),send:message=>{
       if(socket.readyState!==WebSocket.OPEN)return
       if(ending&&!['released','error'].includes(message.usb?.op))return
-      if(message.binary)socket.send(message.binary);else socket.send(JSON.stringify(message))
+      if(!message.binary)return socket.send(JSON.stringify(message))
+      if(!traffic(socket).enqueue(message.leaseId,message.binary,message.valid))socket.terminate()
     }})
   const cleanupUsb=(disconnected=false)=>{void usb.releaseAll({disconnected}).catch(e=>console.error('USB/IP 清理失败：'+e.message))}
   socket.on('close',()=>cleanupUsb(true))

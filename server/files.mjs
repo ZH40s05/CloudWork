@@ -1,3 +1,4 @@
+import {traffic} from '../packages/protocol/traffic-scheduler.mjs'
 import {randomUUID} from 'node:crypto'
 import {fileStore,transferRoot,hex,hash,block,maxFileBytes} from '../packages/protocol/file-store.mjs'
 import {metadata,message,operation} from '../packages/protocol/file-transfer.mjs'
@@ -59,7 +60,7 @@ export function transfers(live,root=transferRoot(false)){
         const out=await store.sink(a.target,m,owner,signal);handles.push(out)
         const resumed=out.offset;report(resumed)
         while(out.offset<total){
-          const length=Math.min(block,total-out.offset)
+          const length=Math.min(block,traffic(p.socket).blockSize(),total-out.offset)
           const r=await ask({op:'read',offset:out.offset,length})
           if(!Buffer.isBuffer(r.data)||r.offset!==out.offset||r.data.length!==length)fail()
           await out.write(r.offset,r.data);report(length)
@@ -82,7 +83,7 @@ export function transfers(live,root=transferRoot(false)){
         if(!Number.isSafeInteger(offset)||offset<0||offset>src.size)fail()
         report(offset)
         while(offset<src.size){
-          const data=await src.read(offset,Math.min(block,src.size-offset))
+          const data=await src.read(offset,Math.min(block,traffic(p.socket).blockSize(),src.size-offset))
           ack=await ask({data,offset});offset+=data.length
           if(ack.offset!==offset)fail()
           report(data.length)

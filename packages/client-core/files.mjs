@@ -1,3 +1,4 @@
+import {traffic} from '../protocol/traffic-scheduler.mjs'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileStore,transferRoot,staging,hex,fileName,maxFileBytes} from '../protocol/file-store.mjs'
@@ -99,7 +100,10 @@ export function fileEndpoint({socket,dir,dev,isActive,begin,browser,root=transfe
       if(reply?.done||j.ctrl.signal.aborted)await finish(j)
       busy=false
     }
-    if(!closed&&socket.readyState===1)socket.send(reply.data?frame(m.id,reply.offset,reply.data):message({...reply,id:m.id}))
+    if(!closed&&socket.readyState===1){
+      if(!reply.data)socket.send(message({...reply,id:m.id}))
+      else if(!traffic(socket).enqueue(null,frame(m.id,reply.offset,reply.data),()=>job===j&&allowed(j)))socket.terminate?.()
+    }
   }
   return {receive,check(){if(job&&!allowed(job))stop()},close(){closed=true;clearInterval(gc);stop()}}
 }
